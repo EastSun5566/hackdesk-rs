@@ -6,16 +6,21 @@
 
 mod common;
 
+use common::workbench::{read, update};
 use common::{click, drag, hover, press, redraw, release, text_system};
 use gpui::{
     AppContext, Focusable, HeadlessAppContext, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
     WindowHandle, point, px, size,
 };
 use hackdesk_rs::assets::Assets;
+use hackdesk_rs::hackmd::{Account, Request, Response, TokenOrigin, Transport, Workspace};
 use hackdesk_rs::keymap::{Platform, set_platform};
 use hackdesk_rs::settings_dialog::Page;
 use hackdesk_rs::workbench::Workbench;
+use serde_json::json;
+use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -92,7 +97,11 @@ impl Shots {
         );
         std::fs::create_dir_all(home.join(".hackdesk")).unwrap();
         std::fs::write(home.join(".hackdesk/settings.json"), settings).unwrap();
+        Self::over(home, mode, height)
+    }
 
+    /// The app over what is in `home`.
+    fn over(home: &Path, mode: &'static str, height: f32) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
             Arc::new(Assets),
@@ -313,6 +322,113 @@ fn dialogs(mode: &'static str) {
         run(&mut shots, command);
         shots.save(name, AWAY);
         shots.press("escape");
+    }
+}
+
+/// Answers as HackMD with a few notes and teams.
+struct FakeHackmd;
+
+impl Transport for FakeHackmd {
+    fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
+        let path = request.url.strip_prefix("https://api.hackmd.io/v1").unwrap();
+        let path = path.split('?').next().unwrap();
+        let (team, rest) = match path.strip_prefix("/teams/lab") {
+            Some(rest) => (Some("lab"), rest),
+            None => (None, path),
+        };
+        // November 20, 2026.
+        let day = |ago: i64| (1_795_132_800 - ago * 86_400) * 1000;
+        let note = |id, title: &str, tags: &[&str], ago| {
+            json!({"id": id, "title": title, "tags": tags, "lastChangedAt": day(ago),
+                "content": format!("# {title}\n"), "readPermission": "owner", "writePermission": "owner"})
+        };
+        let mut plan = note("plan", "Weekly plan", &["work", "planning"], 0);
+        plan["content"] = json!("# Weekly plan\n\nWhat to do this week.\n\n- [x] Sketch\n- [ ] Review\n");
+        plan["readPermission"] = json!("guest");
+        plan["writePermission"] = json!("signed_in");
+        let mut reading = note("reading", "Reading list", &["books"], 9);
+        reading["readPermission"] = json!("signed_in");
+        let mut api = note("api", "API draft", &["work"], 5);
+        api["folderPaths"] = json!([{"id": "f1", "name": "Projects", "parentId": null}]);
+        let notes = match team {
+            Some(_) => vec![note("talk", "Lab talk", &[], 2)],
+            None => vec![
+                plan,
+                note("retro", "Retro notes", &["work"], 3),
+                note("diary", "Diary", &[], 1),
+                reading,
+                api,
+            ],
+        };
+        let teams = [("lab", "Lab"), ("atlas", "Atlas"), ("design-guild", "Design guild")];
+        let body = match rest {
+            "/me" => json!({"id": "u1", "name": "Ada Lovelace", "userPath": "ada"}),
+            "/teams" => teams
+                .map(|(path, name)| json!({"id": format!("team-{path}"), "path": path, "name": name}))
+                .into(),
+            "/folders" if team.is_none() => json!([{"id": "f1", "name": "Projects", "parentId": null}]),
+            "/folders" => json!([]),
+            "/folders/folder-order" => json!({}),
+            "/notes" => notes.into(),
+            rest => {
+                let id = rest.strip_prefix("/notes/").expect("a note");
+                notes.into_iter().find(|n| n["id"] == id).expect("a known note")
+            }
+        };
+        let body = serde_json::to_vec(&body).unwrap();
+        Box::pin(ready(Ok(Response { status: 200, status_text: "OK".into(), headers: Vec::new(), body })))
+    }
+}
+
+#[test]
+fn hackmd_workspace() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in ["light", "dark"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let account = Account::new(Arc::new(FakeHackmd), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        shots.click((80., 66.), 1);
+        shots.save("23-switcher", AWAY);
+        shots.press("escape");
+        update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+        shots.save("23-my-workspace", AWAY);
+        shots.click((330., 110.), 1);
+        shots.save("23-view-options", AWAY);
+        shots.press("end");
+        shots.save("23-view-options-end", AWAY);
+        shots.press("escape");
+        for (filter, button) in [("work", 330.), ("Owner", 376.)] {
+            shots.click((button, 110.), 1);
+            let labels = read(&mut shots.cx, shots.window, |w, cx| w.menu().unwrap().read(cx).labels());
+            for _ in 0..=labels.iter().position(|l| l == filter).unwrap() {
+                shots.press("down");
+            }
+            shots.press("enter escape");
+            if filter == "work" {
+                update(&mut shots.cx, shots.window, |w, _, _| assert_eq!(w.finder_results().len(), 3));
+            }
+        }
+        shots.save("23-filtered", AWAY);
+    }
+}
+
+#[test]
+fn empty_lists() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in ["light", "dark"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        shots.click((376., 66.), 1);
+        shots.press("z z z");
+        shots.save("22-no-matches", AWAY);
+        std::fs::remove_dir_all(home.path().join("Studio notes")).unwrap();
+        std::fs::create_dir(home.path().join("Studio notes")).unwrap();
+        let mut shots = Shots::over(home.path(), mode, 900.);
+        shots.save("22-empty-vault", AWAY);
+        std::fs::remove_file(home.path().join(".hackdesk/settings.json")).unwrap();
+        let mut shots = Shots::over(home.path(), mode, 900.);
+        shots.save("22-no-vault", AWAY);
     }
 }
 

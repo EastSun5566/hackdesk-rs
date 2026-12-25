@@ -91,6 +91,7 @@ impl Workbench {
             return;
         };
         let (service, team, scope) = (account.service.clone(), team.clone(), self.scope());
+        self.not_loaded = false;
         self.loading = Some(cx.spawn(async move |this, cx| {
             let team = team.as_deref();
             let notes = service.notes(team).await;
@@ -102,7 +103,9 @@ impl Workbench {
                     if let Some(error) = notes.error() {
                         this.error(format!("Cannot read the notes: {error}"), cx);
                     }
-                    let notes = notes.into_data().unwrap_or_default();
+                    let notes = notes.into_data();
+                    this.not_loaded = notes.is_none();
+                    let notes = notes.unwrap_or_default();
                     this.show_tree(Tree::from_hackmd(&notes, &folders, &order), cx);
                 }
             })

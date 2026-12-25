@@ -233,7 +233,8 @@ impl Workbench {
     pub(super) fn open_first_note(&mut self, cx: &mut Context<Self>) {
         if self.desk.tabs.tabs().is_empty() && !self.desk.emptied {
             let mut notes: Vec<_> = self.tree.notes.iter().collect();
-            notes.sort_by(|a, b| self.sort.compare(a, b));
+            let sort = self.view().sort;
+            notes.sort_by(|a, b| sort.compare(a, b));
             if let Some(note) = notes.first().and_then(|n| self.note(&n.id)) {
                 self.desk.tabs.open_note(&note, None);
                 let recent = std::mem::take(&mut self.desk.recent);

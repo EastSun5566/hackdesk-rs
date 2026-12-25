@@ -10,7 +10,6 @@ use super::panes::{DragLabel, DraggedNote};
 use super::{MenuPlace, Workbench, folder_name};
 use crate::assets::Icon;
 use crate::finder;
-use crate::menu::Menu;
 use crate::scrollbar::{self, edge_fades, scrollbar};
 use crate::settings_dialog::Page;
 use crate::theme::{ActiveTheme, Theme};
@@ -84,6 +83,8 @@ pub(super) enum Item {
     #[default]
     Root,
     Folder(String),
+    /// A group of notes with this first tag.
+    Tag(String),
     Note(String),
 }
 
@@ -91,6 +92,7 @@ impl Item {
     fn of(row: &Row) -> Self {
         match &row.kind {
             RowKind::Folder { id, .. } => Self::Folder(id.clone()),
+            RowKind::Tag { tag, .. } => Self::Tag(tag.clone()),
             RowKind::Note { id, .. } => Self::Note(id.clone()),
         }
     }
@@ -212,7 +214,8 @@ impl Workbench {
             Item::Folder(id) if !self.desk.open_folders.contains(&id) => {
                 self.desk.open_folders.insert(id);
             }
-            Item::Root | Item::Folder(_) => {
+            Item::Tag(tag) if self.preferences.closed_tags.contains(&tag) => self.toggle_tag(&tag, cx),
+            Item::Root | Item::Folder(_) | Item::Tag(_) => {
                 let inside = self.items();
                 let at = inside.iter().position(|i| *i == self.sidebar.cursor).unwrap_or(0);
                 if let Some(next) = inside.get(at + 1)
@@ -231,6 +234,7 @@ impl Workbench {
         match self.sidebar.cursor.clone() {
             Item::Root => self.sidebar.root_closed = true,
             Item::Folder(id) if self.desk.open_folders.remove(&id) => {}
+            Item::Tag(tag) if !self.preferences.closed_tags.contains(&tag) => self.toggle_tag(&tag, cx),
             item => {
                 let parent = self.parent(&item);
                 self.move_cursor(parent, cx);
@@ -241,9 +245,15 @@ impl Workbench {
 
     fn parent(&self, item: &Item) -> Item {
         let parent = match item {
-            Item::Root => None,
+            Item::Root | Item::Tag(_) => None,
             Item::Folder(id) => self.tree.folder(id).and_then(|f| f.parent.clone()),
-            Item::Note(id) => self.tree.note(id).and_then(|n| n.folder.clone()),
+            Item::Note(id) => match self.tree.note(id) {
+                Some(note) if note.folder.is_none() && self.workspace.is_hackmd() => {
+                    let grouped = self.preferences.tag_groups;
+                    return if grouped { Item::Tag(note.first_tag().to_owned()) } else { Item::Root };
+                }
+                note => note.and_then(|n| n.folder.clone()),
+            },
         };
         parent.map_or(Item::Root, Item::Folder)
     }
@@ -256,12 +266,24 @@ impl Workbench {
                 self.desk.open_folders.insert(id.clone());
                 self.desk.selected_folder = Some(id);
             }
+            Item::Tag(tag) => self.toggle_tag(&tag, cx),
             Item::Note(id) => {
                 self.preview_note(&id, cx);
                 self.focus_opened(window, cx);
             }
         }
         cx.notify();
+    }
+
+    fn toggle_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        self.keep_preference(
+            |p| {
+                if !p.closed_tags.remove(tag) {
+                    p.closed_tags.insert(tag.to_owned());
+                }
+            },
+            cx,
+        );
     }
 
     /// Goes to the next row that starts with the letters typed, within 0.7 s of each other.
@@ -304,7 +326,14 @@ impl Workbench {
         cx.notify();
     }
 
-    fn step_result(&mut self, step: isize, cx: &mut Context<Self>) {
+    fn step_result(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.lists_results(cx) {
+            // Without a search, the tree is the list.
+            if step > 0 {
+                self.leave_for_tree(window, cx);
+            }
+            return;
+        }
         let len = self.finder_results.len() as isize;
         if len > 0 {
             self.finder_selected = (self.finder_selected as isize + step).rem_euclid(len) as usize;
@@ -320,27 +349,30 @@ impl Workbench {
         }
     }
 
-    /// Escape: clears the search, then goes back to the tree.
+    /// Escape: clears the search, then the filters, then goes back to the tree.
     fn clear_or_leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.finder.read(cx).text().is_empty() {
-            self.sidebar.leave_search();
-            self.sidebar.cursor_shown = true;
-            window.focus(&self.focus_handle, cx);
+            if self.view().is_filtered() {
+                return self.change_view(finder::View::clear_filters, cx);
+            }
+            self.leave_for_tree(window, cx);
         } else {
             self.finder.update(cx, |field, cx| field.set_text("", cx));
         }
         self.refresh_finder(cx);
     }
 
+    fn leave_for_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.leave_search();
+        self.sidebar.cursor_shown = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     // Drawing.
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let query = !self.finder.read(cx).text().trim().is_empty();
-        let content = if self.sidebar.searching && query {
-            self.render_results(cx)
-        } else {
-            self.render_tree(window, cx)
-        };
+        let content = self.render_notes(window, cx);
         let width = px(self.sidebar.width);
         div()
             .relative()
@@ -403,8 +435,12 @@ impl Workbench {
             return header.child(
                 div()
                     .key_context("NoteFinder")
-                    .on_action(cx.listener(|this, _: &FinderNext, _, cx| this.step_result(1, cx)))
-                    .on_action(cx.listener(|this, _: &FinderPrevious, _, cx| this.step_result(-1, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &FinderNext, window, cx| this.step_result(1, window, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &FinderPrevious, window, cx| this.step_result(-1, window, cx)),
+                    )
                     .on_action(cx.listener(|this, _: &FinderOpen, window, cx| this.open_result(window, cx)))
                     .on_action(
                         cx.listener(|this, _: &FinderLeave, window, cx| {
@@ -465,16 +501,38 @@ impl Workbench {
             .children(self.render_switcher(cx))
     }
 
+    /// The list of notes: the tree, results, or what says why there are none.
+    fn render_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let empty = self.tree.folders.is_empty() && self.tree.notes.is_empty();
+        if empty && self.is_loading() && self.workspace.is_hackmd() {
+            return self.render_loading(cx);
+        }
+        let results = self.lists_results(cx);
+        if !results && !empty {
+            return self.render_tree(window, cx);
+        }
+        let list = match self.finder_results.is_empty() {
+            true => self.render_no_notes(cx),
+            false => self.render_results(cx),
+        };
+        let header = (results || !self.workspace.is_hackmd()).then(|| self.render_list_header(cx));
+        div()
+            .id("notes")
+            .track_focus(&self.focus_handle)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(header)
+            .children(self.render_filters(cx))
+            .child(div().flex().flex_col().flex_1().min_h_0().pt(px(8.)).child(list))
+            .into_any_element()
+    }
+
     fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mac = Self::is_mac(cx);
         let rows = if self.sidebar.root_closed { Vec::new() } else { self.rows() };
         let count = rows.len();
-        let empty = count == 0 && !self.sidebar.root_closed;
-        let hint = match (self.is_loading(), self.workspace.is_hackmd() || self.root.is_some()) {
-            (true, _) => "Loading notes…",
-            (false, true) => "No notes yet",
-            (false, false) => "Choose a folder of Markdown files to begin.",
-        };
         let list = uniform_list(
             "tree-rows",
             count,
@@ -513,7 +571,7 @@ impl Workbench {
                 _ if this.workspace.is_hackmd() => {}
                 Item::Note(id) => this.ask_delete(&id, window, cx),
                 Item::Folder(id) => this.ask_delete_folder(&id, window, cx),
-                Item::Root => {}
+                Item::Root | Item::Tag(_) => {}
             }))
             .on_key_down(cx.listener(|this, event, _, cx| this.type_ahead(event, cx)))
             .flex()
@@ -521,7 +579,6 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .child(self.render_root(window, cx))
-            .when(empty, |d| d.child(ui::subtle(hint, cx).px(px(36.)).py(px(6.)).text_size(cx.theme().xs())))
             .child(div().relative().flex_1().min_h_0().child(list).child(fades))
             .child(bar)
             .into_any_element()
@@ -531,11 +588,13 @@ impl Workbench {
     fn render_root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.colors().clone();
         let local = !self.workspace.is_hackmd();
-        let label = if local { "Files" } else { "Folders" };
+        let (icon, name) = self.root_label();
+        let label = if local { "Files".into() } else { name };
         let selected = self.desk.selected_folder.is_none() && self.active_note_id().is_none();
         let ring = self.cursor_ring(&Item::Root, window);
         let action = |id: &'static str, icon, tip: &'static str, cx: &App| {
-            tree_button(id, icon, 28., cx).tooltip(ui::tooltip(tip, None))
+            let keys = (id == "new-note").then(|| self.keys(id, cx)).flatten();
+            tree_button(id, icon, 28., cx).tooltip(ui::tooltip(tip, keys.map(Into::into)))
         };
         let expand = if self.all_folders_open() {
             action("collapse-all", Icon::ChevronsDownUp, "Collapse all folders", cx)
@@ -543,15 +602,8 @@ impl Workbench {
             action("expand-all", Icon::ChevronsUpDown, "Expand all folders", cx)
         }
         .on_click(cx.listener(|this, _, _, cx| this.toggle_all_folders(cx)));
-        let view = self.menu.as_ref().filter(|m| m.place == MenuPlace::ViewOptions);
-        let view_open = view.is_some();
-        let view = div()
-            .relative()
-            .child(
-                action("view-options", Icon::SlidersHorizontal, "View options", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_view_options(window, cx))),
-            )
-            .children(view.map(|m| Menu::below(&m.menu, true)));
+        let view_open = self.menu.as_ref().is_some_and(|m| m.place == MenuPlace::ViewOptions);
+        let view = self.view_options_button(cx);
         let folder = action("new-folder", Icon::FolderPlus, "New Folder", cx).on_click(cx.listener(
             |this, _, window, cx| {
                 this.desk.selected_folder = None;
@@ -572,6 +624,9 @@ impl Workbench {
             .when(local, |d| d.child(folder))
             .child(note);
         let open = !self.sidebar.root_closed;
+        // Its menu keeps the row as it is under the pointer.
+        let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+        let icon = if view_open { arrow } else { icon };
         div()
             .id("root")
             .group("root")
@@ -586,10 +641,10 @@ impl Workbench {
             .pl(px(8.))
             .pr(px(8.))
             .rounded(px(Theme::RADIUS_SMALL))
-            .text_color(if selected { colors.text_default } else { colors.text_subtle })
+            .text_color(if selected || view_open { colors.text_default } else { colors.text_subtle })
             .when(view_open, |d| d.bg(colors.element_bg_hover))
             .hover(move |d| d.bg(colors.element_bg_hover).text_color(colors.text_emphasize))
-            .child(folder_icon("root", "toggle-root", open, 14, cx).on_click(cx.listener(
+            .child(arrow_icon("root", "toggle-root", icon, open, 14, cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     cx.stop_propagation();
                     this.sidebar.root_closed = !this.sidebar.root_closed;
@@ -648,7 +703,7 @@ impl Workbench {
             Item::Folder(id) => {
                 Some(id) == selected_folder.as_ref() && active_folder.as_ref() != Some(selected_folder)
             }
-            Item::Root => false,
+            Item::Root | Item::Tag(_) => false,
         };
         let guides = (0..=row.depth).map(|level| {
             div()
@@ -707,6 +762,9 @@ impl Workbench {
             });
         let pill = match &row.kind {
             RowKind::Folder { id, open } => self.folder_row(pill, index, id, *open, group.clone(), label, cx),
+            RowKind::Tag { tag, open, count } => {
+                self.tag_row(pill, index, tag, *open, *count, group.clone(), label, cx)
+            }
             RowKind::Note { id, updated_at } => self.note_row(pill, id, *updated_at, &row.label, label, cx),
         };
         div()
@@ -792,6 +850,34 @@ impl Workbench {
         }))
     }
 
+    /// A group of notes with the same first tag. It opens and closes like a folder, and nothing more.
+    #[allow(clippy::too_many_arguments)]
+    fn tag_row(
+        &self,
+        pill: gpui::Stateful<gpui::Div>,
+        index: usize,
+        tag: &str,
+        open: bool,
+        count: usize,
+        group: SharedString,
+        label: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (toggle, click) = (tag.to_owned(), tag.to_owned());
+        let small = div().flex_none().text_size(cx.theme().xs()).text_color(cx.colors().text_subtle);
+        let icon = arrow_icon(group, ("toggle", index), Icon::Tag, open, 14, cx);
+        pill.child(icon.on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_tag(&toggle, cx);
+        })))
+        .child(label)
+        .child(small.font_features(ui::even_digits()).child(count.to_string()))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.toggle_tag(&click, cx);
+            this.clicked(Item::Tag(click.clone()), window, cx);
+        }))
+    }
+
     fn note_row(
         &self,
         pill: gpui::Stateful<gpui::Div>,
@@ -827,65 +913,26 @@ impl Workbench {
     }
 
     fn render_results(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.colors().clone();
         let count = self.finder_results.len();
-        let view = self.menu.as_ref().filter(|m| m.place == MenuPlace::ViewOptions);
-        let heading = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(28.))
-            .mt(px(-6.))
-            .mb(px(12.))
-            .pl(px(16.))
-            .pr(px(10.))
-            .text_color(colors.text_subtle)
-            .child(ui::icon(Icon::Search, 14, colors.icon_subtle))
-            .child(div().ml(px(6.)).flex_1().child("Results"))
-            .child(
-                div()
-                    .mr(px(6.))
-                    .text_size(cx.theme().xs())
-                    .child(format!("{count} {}", if count == 1 { "result" } else { "results" })),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        tree_button("view-options", Icon::SlidersHorizontal, 28., cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_view_options(window, cx))),
-                    )
-                    .children(view.map(|m| Menu::below(&m.menu, true))),
-            );
         let rows: Vec<AnyElement> = (0..count).map(|i| self.render_result(i, cx)).collect();
-        div()
+        let list = div()
+            .id("results")
+            .track_scroll(&self.sidebar.results_scroll)
             .flex()
             .flex_col()
+            .gap(px(4.))
+            .size_full()
+            .overflow_y_scroll()
+            .pl(px(8.))
+            .pr(px(8.) + scrollbar::gutter(cx))
+            .children(rows);
+        div()
+            .relative()
             .flex_1()
             .min_h_0()
-            .child(heading)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("results")
-                            .track_scroll(&self.sidebar.results_scroll)
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .size_full()
-                            .overflow_y_scroll()
-                            .pl(px(8.))
-                            .pr(px(8.) + scrollbar::gutter(cx))
-                            .children(rows)
-                            .when(count == 0, |d| d.child(ui::subtle("No matching notes", cx).px(px(10.)))),
-                    )
-                    .child(list_fades(&self.sidebar.results_scroll, cx))
-                    .child(scrollbar("results-scrollbar", &self.sidebar.results_scroll)),
-            )
+            .child(list)
+            .child(list_fades(&self.sidebar.results_scroll, cx))
+            .child(scrollbar("results-scrollbar", &self.sidebar.results_scroll))
             .into_any_element()
     }
 
@@ -904,7 +951,7 @@ impl Workbench {
                 let runs = matches.into_iter().map(|range| (range, highlight));
                 div().truncate().child(StyledText::new(text).with_highlights(runs))
             }
-            None => div().truncate().child(SharedString::from(result.folder.clone())),
+            None => div().truncate().child(SharedString::from(result.about.clone())),
         };
         div()
             .id(("result", index))
@@ -929,7 +976,7 @@ impl Workbench {
                     ),
             )
             .child(date(result.updated_at, cx))
-            .children((index == self.finder_selected).then(|| cursor_ring(cx)))
+            .children((self.sidebar.searching && index == self.finder_selected).then(|| cursor_ring(cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1142,16 +1189,28 @@ fn folder_icon(
     size: u32,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
-    let color = cx.colors().icon_subtle;
-    let group = group.into();
     let folder = if open { Icon::FolderOpen } else { Icon::Folder };
+    arrow_icon(group, id, folder, open, size, cx)
+}
+
+/// An icon that turns into an arrow while the pointer is over its row.
+fn arrow_icon(
+    group: impl Into<SharedString>,
+    id: impl Into<gpui::ElementId>,
+    icon: Icon,
+    open: bool,
+    size: u32,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let (color, hovered) = (cx.colors().icon_subtle, cx.colors().text_default);
+    let group = group.into();
     let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     div()
         .id(id)
         .relative()
         .flex_none()
         .size(px(size as f32))
-        .child(div().group_hover(group.clone(), |d| d.invisible()).child(ui::icon(folder, size, color)))
+        .child(div().group_hover(group.clone(), |d| d.invisible()).child(ui::icon(icon, size, color)))
         .child(
             div()
                 .absolute()
@@ -1159,23 +1218,37 @@ fn folder_icon(
                 .left_0()
                 .invisible()
                 .group_hover(group, |d| d.visible())
-                .child(ui::icon(arrow, size, color)),
+                .group("tree-button")
+                .child(
+                    ui::icon(arrow, size, color).group_hover("tree-button", move |d| d.text_color(hovered)),
+                ),
         )
 }
 
-/// A quiet button in the tree.
+/// A quiet button in the tree: only its icon, which darkens under the pointer.
 fn tree_button(id: impl Into<gpui::ElementId>, icon: Icon, size: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let colors = cx.colors().clone();
+    tree_button_in(id, icon, size, cx.colors().icon_subtle, cx)
+}
+
+pub(super) fn tree_button_in(
+    id: impl Into<gpui::ElementId>,
+    icon: Icon,
+    size: f32,
+    color: gpui::Hsla,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let hovered = cx.colors().text_default;
     div()
         .id(id)
+        .group("tree-button")
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(size))
         .rounded(px(Theme::RADIUS_SMALL))
-        .hover(move |d| d.bg(colors.element_bg_hover))
-        .child(ui::icon(icon, 14, colors.icon_subtle))
+        .child(ui::icon(icon, 14, color).group_hover("tree-button", move |d| d.text_color(hovered)))
 }
 
 /// When a note changed, such as "Nov 20".
@@ -1183,7 +1256,12 @@ fn date(millis: Option<i64>, cx: &App) -> gpui::Div {
     let text = millis
         .and_then(|m| jiff::Timestamp::from_millisecond(m).ok())
         .map(|time| time.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d").to_string());
-    div().flex_none().text_size(cx.theme().xs()).text_color(cx.colors().text_subtle).children(text)
+    div()
+        .flex_none()
+        .font_features(ui::even_digits())
+        .text_size(cx.theme().xs())
+        .text_color(cx.colors().text_subtle)
+        .children(text)
 }
 
 /// The outline of the row the keyboard is on.

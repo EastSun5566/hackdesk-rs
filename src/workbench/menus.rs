@@ -1,4 +1,4 @@
-//! The menus of notes, folders, panes, the account and the view options, in HackDesk's order.
+//! The menus of notes, folders, panes and the account, in HackDesk's order.
 //! What this port cannot do yet is left out.
 
 use super::{MenuPlace, Workbench};
@@ -7,7 +7,6 @@ use crate::dialog::Dialog;
 use crate::menu::{Entry, Item};
 use crate::palette::Mode;
 use crate::settings_dialog::Page;
-use crate::tree::Sort;
 use gpui::{App, AppContext, Context, Pixels, Point, SharedString, Window};
 use hackdesk_workspace::{PaneId, TabId};
 
@@ -187,28 +186,6 @@ impl Workbench {
             entries.push(self.command_item("new-folder", None, cx));
         }
         self.open_menu(MenuPlace::At(at), entries, window, cx);
-    }
-
-    /// Where to search, and how the notes are sorted.
-    pub(super) fn open_view_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = false;
-        let mut entries = vec![Entry::Label("Search In".into())];
-        for (label, here) in [("Workspace", false), ("Current Folder", true)] {
-            let choose = Self::handler(cx, move |this, _, cx| {
-                this.search_folder_only = here;
-                this.refresh_finder(cx);
-            });
-            entries.push(Item::new(label, choose).checked(here == self.search_folder_only).into());
-        }
-        entries.extend([Entry::Separator, Entry::Label("Sort".into())]);
-        for sort in Sort::ALL {
-            let choose = Self::handler(cx, move |this, _, cx| {
-                this.sort = sort;
-                this.refresh_finder(cx);
-            });
-            entries.push(Item::new(sort.label(), choose).checked(sort == self.sort).into());
-        }
-        self.open_menu(MenuPlace::ViewOptions, entries, window, cx);
     }
 
     /// What to do with a pane and its tabs. Commands act on the pane once it is the active one.

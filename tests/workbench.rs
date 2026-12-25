@@ -3,8 +3,8 @@
 mod common;
 
 use common::workbench::{close_tabs, is_dirty, notices, open_note, read, rows, tabs, text, update};
-use common::{open_workbench, press, redraw};
-use gpui::{HeadlessAppContext, WindowHandle};
+use common::{click, open_workbench, press, redraw};
+use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
 use hackdesk_rs::tree::{NoteKind, RowKind};
 use hackdesk_rs::workbench::{Links, Workbench};
 use std::fs;
@@ -44,6 +44,21 @@ fn the_sidebar_lists_folders_first_then_the_newest_notes() {
     assert_eq!(rows(&mut cx, window), ["Projects", "  Ideas", "Plan", "alpha"]);
     let first = read(&mut cx, window, |w, _| w.rows()[0].kind.clone());
     assert!(matches!(first, RowKind::Folder { open: true, .. }), "{first:?}");
+}
+
+#[test]
+fn hidden_files_show_once_the_view_options_say_so() {
+    let dir = vault();
+    fs::create_dir(dir.path().join(".notes")).unwrap();
+    fs::write(dir.path().join(".notes/Secret.md"), "# Secret").unwrap();
+    let (mut cx, window) = open_workbench(dir.path());
+    assert_eq!(rows(&mut cx, window), ["Projects", "Plan", "alpha"]);
+    click(&mut cx, window, (302., 110.), MouseButton::Left, 1);
+    press(&mut cx, window, "down enter");
+    assert!(read(&mut cx, window, |w, _| w.menu().is_some()), "the menu stays open");
+    assert_eq!(rows(&mut cx, window), [".notes", "Projects", "Plan", "alpha"]);
+    press(&mut cx, window, "enter");
+    assert_eq!(rows(&mut cx, window), ["Projects", "Plan", "alpha"]);
 }
 
 #[test]

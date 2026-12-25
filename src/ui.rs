@@ -11,10 +11,16 @@ use crate::assets::Icon;
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::NoteKind;
 use gpui::{
-    AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, Render, SharedString, Stateful, StyleRefinement, Svg, Window, deferred, div, prelude::*,
-    px, svg,
+    AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontFeatures, FontWeight, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, Render, SharedString, Stateful, StyleRefinement, Svg, Window,
+    deferred, div, prelude::*, px, svg,
 };
+use std::sync::Arc;
+
+/// Digits of the same width, so numbers under each other line up.
+pub fn even_digits() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
 
 /// An icon at `size` pixels, in the text colour around it unless given one.
 pub fn icon(icon: Icon, size: u32, color: Hsla) -> Svg {

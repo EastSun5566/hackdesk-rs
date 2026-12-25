@@ -4,10 +4,11 @@
 //! follow the sort chosen in the view options. A Local Vault and a HackMD workspace both turn into
 //! a [`Tree`], so the sidebar does not know which one it shows.
 
-use crate::hackmd::{self, FolderOrder, FolderPath, folders::FolderNode};
+use crate::hackmd::{self, FolderOrder, FolderPath, Permission, folders::FolderNode};
 use crate::vault::{Snapshot, compare_names};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -16,7 +17,7 @@ pub struct Folder {
     pub parent: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Note {
     pub id: String,
     pub title: String,
@@ -25,6 +26,24 @@ pub struct Note {
     pub updated_at: Option<i64>,
     pub created_at: Option<i64>,
     pub kind: NoteKind,
+    pub tags: Vec<String>,
+    /// Who may read and write it, on HackMD.
+    pub permissions: Option<Permissions>,
+    /// What a search finds it by besides its title and folder.
+    pub words: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permissions {
+    pub read: Permission,
+    pub write: Permission,
+}
+
+impl Note {
+    /// The tag the note is grouped under; "" without one.
+    pub fn first_tag(&self) -> &str {
+        self.tags.iter().map(|tag| tag.trim()).find(|tag| !tag.is_empty()).unwrap_or_default()
+    }
 }
 
 /// What a note opens as. Lists show it as the note's icon.
@@ -37,7 +56,8 @@ pub enum NoteKind {
 }
 
 /// How notes are sorted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Sort {
     #[default]
     UpdatedNewest,
@@ -77,6 +97,37 @@ impl Sort {
     }
 }
 
+/// How groups of notes with the same tag are sorted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TagOrder {
+    Name,
+    /// By each group's newest note.
+    #[default]
+    UpdatedNewest,
+    UpdatedOldest,
+}
+
+impl TagOrder {
+    pub const ALL: [Self; 3] = [Self::Name, Self::UpdatedNewest, Self::UpdatedOldest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Tag A-Z",
+            Self::UpdatedNewest => "Recently updated",
+            Self::UpdatedOldest => "Oldest updated",
+        }
+    }
+}
+
+/// How to group the notes outside any folder by their first tag.
+#[derive(Clone, Copy, Debug)]
+pub struct TagGroups<'a> {
+    pub order: TagOrder,
+    /// The tags whose groups are closed; "" is the group of notes without one.
+    pub closed: &'a BTreeSet<String>,
+}
+
 /// A row of the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -88,8 +139,20 @@ pub struct Row {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowKind {
-    Folder { id: String, open: bool },
-    Note { id: String, updated_at: Option<i64> },
+    Folder {
+        id: String,
+        open: bool,
+    },
+    /// The notes outside any folder whose first tag is `tag`; "" for those without one.
+    Tag {
+        tag: String,
+        open: bool,
+        count: usize,
+    },
+    Note {
+        id: String,
+        updated_at: Option<i64>,
+    },
 }
 
 /// A workspace's folders and notes.
@@ -101,22 +164,24 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// A Local Vault folder's: folders by name.
-    pub fn from_vault(snapshot: &Snapshot) -> Self {
+    /// A Local Vault folder's: folders by name. Names that start with a dot are left out unless `hidden`.
+    pub fn from_vault(snapshot: &Snapshot, hidden: bool) -> Self {
+        let shown = |path: &str| hidden || !path.split('/').any(|part| part.starts_with('.'));
         let id = |path: &Option<String>| path.as_ref().map(|p| vault_folder_id(p));
         let mut folders: Vec<Folder> = snapshot
             .folders
             .iter()
+            .filter(|f| shown(&f.relative_path))
             .map(|f| Folder { id: f.id.clone(), name: f.name.clone(), parent: id(&f.parent_path) })
             .collect();
         folders.sort_by(|a, b| compare_names(&a.name, &b.name));
-        let notes = snapshot.notes.iter().map(|n| Note {
+        let notes = snapshot.notes.iter().filter(|n| shown(&n.relative_path)).map(|n| Note {
             id: n.id.clone(),
             title: n.title.clone(),
             folder: id(&n.parent_path),
             updated_at: n.updated_at_millis.map(|t| t as i64),
             created_at: n.created_at_millis.map(|t| t as i64),
-            kind: NoteKind::Note,
+            ..Note::default()
         });
         Self { folders, notes: notes.collect() }
     }
@@ -181,15 +246,20 @@ impl Tree {
     }
 
     /// The rows, top to bottom. Folders are closed unless `open` has them.
-    pub fn rows(&self, open: &HashSet<String>, sort: Sort) -> Vec<Row> {
+    pub fn rows(&self, open: &HashSet<String>, sort: Sort, groups: Option<TagGroups>) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut notes: Vec<&Note> = self.notes.iter().collect();
         notes.sort_by(|a, b| sort.compare(a, b));
-        self.add_rows(None, 0, open, &notes, &mut rows);
+        self.add_folders(None, 0, open, &notes, &mut rows);
+        let loose = notes.into_iter().filter(|n| n.folder.is_none());
+        match groups {
+            Some(groups) => add_tag_groups(loose.collect(), groups, &mut rows),
+            None => rows.extend(loose.map(|note| note_row(note, 0))),
+        }
         rows
     }
 
-    fn add_rows(
+    fn add_folders(
         &self,
         parent: Option<&str>,
         depth: usize,
@@ -202,13 +272,38 @@ impl Tree {
             let kind = RowKind::Folder { id: folder.id.clone(), open: is_open };
             rows.push(Row { depth, label: folder.name.clone(), kind });
             if is_open {
-                self.add_rows(Some(&folder.id), depth + 1, open, notes, rows);
+                self.add_folders(Some(&folder.id), depth + 1, open, notes, rows);
+                let inside = notes.iter().filter(|n| n.folder.as_ref() == Some(&folder.id));
+                rows.extend(inside.map(|note| note_row(note, depth + 1)));
             }
         }
-        for note in notes.iter().filter(|n| n.folder.as_deref() == parent) {
-            let kind = RowKind::Note { id: note.id.clone(), updated_at: note.updated_at };
-            let label = if note.title.trim().is_empty() { "Untitled".into() } else { note.title.clone() };
-            rows.push(Row { depth, label, kind });
+    }
+}
+
+fn note_row(note: &Note, depth: usize) -> Row {
+    let label = if note.title.trim().is_empty() { "Untitled".into() } else { note.title.clone() };
+    Row { depth, label, kind: RowKind::Note { id: note.id.clone(), updated_at: note.updated_at } }
+}
+
+fn add_tag_groups(notes: Vec<&Note>, groups: TagGroups, rows: &mut Vec<Row>) {
+    let mut by_tag: BTreeMap<&str, Vec<&Note>> = BTreeMap::new();
+    for note in notes {
+        by_tag.entry(note.first_tag()).or_default().push(note);
+    }
+    let label = |tag: &str| if tag.is_empty() { "Untagged".to_owned() } else { tag.to_owned() };
+    let newest = |notes: &[&Note]| notes.iter().filter_map(|n| n.updated_at).max();
+    let mut sorted: Vec<_> = by_tag.into_iter().collect();
+    match groups.order {
+        TagOrder::Name => sorted.sort_by(|a, b| compare_names(&label(a.0), &label(b.0))),
+        TagOrder::UpdatedNewest => sorted.sort_by_key(|(_, notes)| std::cmp::Reverse(newest(notes))),
+        TagOrder::UpdatedOldest => sorted.sort_by_key(|(_, notes)| newest(notes).unwrap_or(i64::MAX)),
+    }
+    for (tag, notes) in sorted {
+        let open = !groups.closed.contains(tag);
+        let kind = RowKind::Tag { tag: tag.to_owned(), open, count: notes.len() };
+        rows.push(Row { depth: 0, label: label(tag), kind });
+        if open {
+            rows.extend(notes.into_iter().map(|note| note_row(note, 1)));
         }
     }
 }
@@ -225,6 +320,9 @@ fn hackmd_note(note: &hackmd::Note, folder: Option<&str>) -> Note {
             hackmd::PublishType::Book => NoteKind::Book,
             _ => NoteKind::Note,
         },
+        tags: note.tags.clone(),
+        permissions: Some(Permissions { read: note.read_permission, write: note.write_permission }),
+        words: [&note.description, &note.short_id].map(String::as_str).join(" "),
     }
 }
 
@@ -249,7 +347,7 @@ mod tests {
             folder: folder.map(Into::into),
             updated_at: Some(updated),
             created_at: Some(created),
-            kind: NoteKind::Note,
+            ..Note::default()
         }
     }
 
@@ -272,7 +370,7 @@ mod tests {
 
     fn labels(open: &[&str], sort: Sort) -> Vec<String> {
         let open = open.iter().map(|s| s.to_string()).collect();
-        tree().rows(&open, sort).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.label)).collect()
+        tree().rows(&open, sort, None).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.label)).collect()
     }
 
     #[test]
@@ -283,6 +381,29 @@ mod tests {
         assert_eq!(labels(&[], Sort::TitleAToZ)[2..], ["Alpha", "beta", "zed"]);
         assert_eq!(labels(&[], Sort::TitleZToA)[2..], ["zed", "beta", "Alpha"]);
         assert_eq!(labels(&[], Sort::CreatedNewest)[2..], ["beta", "Alpha", "zed"]);
+    }
+
+    #[test]
+    fn notes_outside_folders_group_by_their_first_tag() {
+        let mut tree = tree();
+        for (id, tags) in [("1", ["work", "plan"]), ("2", [" ", "plan"]), ("4", ["work", ""])] {
+            let note = tree.notes.iter_mut().find(|n| n.id == id).unwrap();
+            note.tags = tags.map(str::to_owned).into();
+        }
+        let rows = |tree: &Tree, order, closed: &[&str]| {
+            let closed = closed.iter().map(|s| s.to_string()).collect();
+            let groups = TagGroups { order, closed: &closed };
+            let rows = tree.rows(&HashSet::new(), Sort::default(), Some(groups));
+            rows.iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.label)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&tree, TagOrder::Name, &[]), ["b", "a", "plan", ">Alpha", "work", ">zed", ">beta"]);
+        assert_eq!(rows(&tree, TagOrder::UpdatedNewest, &["work"]), ["b", "a", "work", "plan", ">Alpha"]);
+        assert_eq!(rows(&tree, TagOrder::UpdatedOldest, &["work"])[2..], ["plan", ">Alpha", "work"]);
+        tree.notes[0].tags.clear();
+        assert_eq!(
+            rows(&tree, TagOrder::Name, &["plan", "work"])[2..],
+            ["plan", "Untagged", ">beta", "work"]
+        );
     }
 
     #[test]

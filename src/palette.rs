@@ -570,7 +570,7 @@ mod tests {
             folder: folder.map(Into::into),
             updated_at: None,
             created_at: None,
-            kind: Default::default(),
+            ..Note::default()
         };
         Source {
             tree: Tree {

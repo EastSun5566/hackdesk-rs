@@ -5,12 +5,13 @@
 //! runs, Escape closes, and so does a click elsewhere.
 
 use crate::assets::Icon;
+use crate::scrollbar::{self, scrollbar};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
 use gpui::{
     Anchor, AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyBinding, Pixels, Point, Render, SharedString, Window, actions, anchored, deferred, div,
-    prelude::*, px,
+    IntoElement, KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Window, actions, anchored,
+    deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -50,6 +51,9 @@ pub struct Item {
     destructive: bool,
     /// Whether a choice is on; it then shows a check instead of an icon.
     checked: Option<bool>,
+    /// Choosing it turns something on or off, and the menu stays open for more.
+    toggles: bool,
+    count: Option<usize>,
     run: Handler,
 }
 
@@ -62,6 +66,8 @@ impl Item {
             enabled: true,
             destructive: false,
             checked: None,
+            toggles: false,
+            count: None,
             run: Rc::new(run),
         }
     }
@@ -91,6 +97,18 @@ impl Item {
         self.checked = Some(checked);
         self
     }
+
+    /// An option that is on or off. Choosing it keeps the menu open.
+    pub fn toggles(mut self, on: bool) -> Self {
+        self.toggles = true;
+        self.checked(on)
+    }
+
+    /// How many things the item stands for, at its end.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
 }
 
 impl From<Item> for Entry {
@@ -104,6 +122,8 @@ pub struct Menu {
     entries: Vec<Entry>,
     /// The highlighted item, by its place in `entries`.
     selected: Option<usize>,
+    max_height: f32,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<DismissEvent> for Menu {}
@@ -117,7 +137,13 @@ impl Focusable for Menu {
 impl Menu {
     /// A menu with the keyboard focus.
     pub fn open(entries: Vec<Entry>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let menu = cx.new(|cx| Self { focus_handle: cx.focus_handle(), entries, selected: None });
+        let menu = cx.new(|cx| Self {
+            focus_handle: cx.focus_handle(),
+            entries,
+            selected: None,
+            max_height: 600.,
+            scroll: ScrollHandle::new(),
+        });
         window.focus(&menu.focus_handle(cx), cx);
         menu
     }
@@ -145,6 +171,17 @@ impl Menu {
     pub fn at(menu: &Entity<Self>, position: Point<Pixels>) -> AnyElement {
         let floating = anchored().position(position).snap_to_window_with_margin(px(4.)).child(menu.clone());
         deferred(floating).with_priority(2).into_any_element()
+    }
+
+    /// Scrolls the items once they are taller than `height` pixels.
+    pub fn limit_height(&mut self, height: f32) {
+        self.max_height = height;
+    }
+
+    /// Shows other items in the open menu.
+    pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        self.entries = entries;
+        cx.notify();
     }
 
     /// The items' names, top to bottom.
@@ -175,6 +212,7 @@ impl Menu {
             None => enabled.len() - 1,
         };
         self.selected = Some(enabled[next]);
+        self.scroll.scroll_to_item(enabled[next]);
         cx.notify();
     }
 
@@ -184,7 +222,9 @@ impl Menu {
             return;
         }
         let run = item.run.clone();
-        cx.emit(DismissEvent);
+        if !item.toggles {
+            cx.emit(DismissEvent);
+        }
         // Once the menu is gone and focus is back where it was, so the action can move it.
         window.defer(cx, move |window, cx| run(window, cx));
     }
@@ -206,14 +246,22 @@ impl Menu {
             .id(("item", index))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(if item.toggles { 8. } else { 6. }))
             .px(px(20.))
             .py(px(6.))
             .text_color(text)
             .when(selected, |d| d.bg(colors.element_bg_hover))
             .when(!item.enabled, |d| d.opacity(0.5))
             .children(mark)
-            .child(item.label.clone())
+            .child(div().min_w_0().truncate().child(item.label.clone()))
+            .children(item.count.map(|count| {
+                div()
+                    .ml_auto()
+                    .flex_none()
+                    .font_features(ui::even_digits())
+                    .text_color(colors.text_subtle)
+                    .child(count.to_string())
+            }))
             .when_some(item.keys.clone(), |d, keys| {
                 d.child(
                     div()
@@ -254,8 +302,20 @@ impl Render for Menu {
                 .into_any_element(),
         });
         let rows: Vec<AnyElement> = rows.collect();
+        // As tall as `render_item` and the rows above make them, with the border and padding.
+        let height: f32 = entries.iter().map(|e| if matches!(e, Entry::Separator) { 13. } else { 32. }).sum();
+        let scrolls = height + 14. > self.max_height;
+        let rows = div()
+            .id("menu-items")
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .max_h(px(self.max_height - 2.))
+            .py(px(6.))
+            .when(scrolls, |d| d.pr(scrollbar::gutter(cx)))
+            .children(rows);
         div()
             .id("menu")
+            .relative()
             .key_context("Menu")
             .track_focus(&self.focus_handle)
             .occlude()
@@ -277,9 +337,6 @@ impl Render for Menu {
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .min_w(px(208.))
-            .max_h(px(600.))
-            .overflow_y_scroll()
-            .py(px(6.))
             .bg(colors.background_raised)
             .border_1()
             .border_color(colors.border_default)
@@ -289,6 +346,7 @@ impl Render for Menu {
             .text_size(cx.theme().menu())
             .line_height(px(20.))
             .text_color(colors.text_default)
-            .children(rows)
+            .child(rows)
+            .child(scrollbar("menu-scrollbar", &self.scroll))
     }
 }

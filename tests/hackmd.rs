@@ -3,9 +3,9 @@
 mod common;
 
 use common::workbench::{is_dirty, notices, read, rows, tabs, text, update};
-use common::{open_workbench, press, redraw};
+use common::{click, open_workbench, press, redraw};
 use futures::channel::oneshot;
-use gpui::{HeadlessAppContext, WindowHandle};
+use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
 use hackdesk_rs::settings_dialog::Page;
 use hackdesk_rs::workbench::Workbench;
@@ -108,7 +108,11 @@ impl FakeHackmd {
                 let list: Vec<Value> = notes
                     .iter()
                     .filter(|(_, n)| n.team == team)
-                    .map(|(id, n)| json!({"id": id, "title": n.title}))
+                    .map(|(id, n)| {
+                        let tags: &[&str] = if n.title == "Plan" { &["work", "2026"] } else { &[] };
+                        let read = if n.title == "Diary" { "owner" } else { "guest" };
+                        json!({"id": id, "title": n.title, "tags": tags, "readPermission": read})
+                    })
                     .collect();
                 json_response(Value::Array(list), None)
             }
@@ -179,6 +183,54 @@ fn open_plan(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) {
     update(cx, window, |w, window, cx| w.open_note("n1", window, cx));
 }
 
+/// Opens the View options and chooses an item, by its label.
+fn choose_view(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, x: f32, label: &str) {
+    if read(cx, window, |w, _| w.menu().is_none()) {
+        click(cx, window, (x, 110.), MouseButton::Left, 1);
+    }
+    let labels = read(cx, window, |w, cx| w.menu().unwrap().read(cx).labels());
+    let at = labels.iter().position(|l| l == label);
+    for _ in 0..=at.unwrap_or_else(|| panic!("{label:?} is not in {labels:?}")) {
+        press(cx, window, "down");
+    }
+    press(cx, window, "enter");
+}
+
+#[test]
+fn notes_group_by_tag_and_filter_by_tag_and_permission() {
+    let (dir, _fake, mut cx, window) = signed_in();
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    let mut shown = rows(&mut cx, window);
+    shown.sort();
+    assert_eq!(shown, ["  Diary", "  Plan", "Untagged", "work"]);
+
+    choose_view(&mut cx, window, 330., "Tag A-Z");
+    assert_eq!(rows(&mut cx, window), ["Untagged", "  Diary", "work", "  Plan"]);
+    press(&mut cx, window, "end left left");
+    assert_eq!(
+        rows(&mut cx, window),
+        ["Untagged", "  Diary", "work"],
+        "Left goes to the group and closes it"
+    );
+    choose_view(&mut cx, window, 330., "Group notes by first tag");
+    assert_eq!(rows(&mut cx, window), ["Diary", "Plan"]);
+    assert!(read(&mut cx, window, |w, _| w.menu().is_some()), "the menu stays open");
+    press(&mut cx, window, "escape");
+
+    let found = |cx: &mut HeadlessAppContext| {
+        read(cx, window, |w, _| w.finder_results().iter().map(|r| r.title.clone()).collect::<Vec<_>>())
+    };
+    choose_view(&mut cx, window, 330., "2026");
+    assert_eq!(found(&mut cx), ["Plan"]);
+    press(&mut cx, window, "escape");
+    let saved = hackdesk_rs::preferences::Preferences::load(dir.path());
+    assert_eq!(saved.views["hackmd:"].tags, ["2026"]);
+    choose_view(&mut cx, window, 376., "Reset View");
+    assert_eq!(found(&mut cx), [""; 0]);
+    choose_view(&mut cx, window, 330., "Owner");
+    assert_eq!(found(&mut cx), ["Diary"]);
+}
+
 #[test]
 fn the_switcher_lists_the_hackmd_workspaces_and_shows_their_notes() {
     let (_dir, _fake, mut cx, window) = signed_in();
@@ -186,12 +238,12 @@ fn the_switcher_lists_the_hackmd_workspaces_and_shows_their_notes() {
     assert_eq!(workspaces.iter().map(Workspace::name).collect::<Vec<_>>(), ["My Workspace", "Lab"]);
     let lab = workspaces[1].clone();
     update(&mut cx, window, |w, _, cx| w.switch_workspace(lab, cx));
-    assert_eq!(rows(&mut cx, window), ["Lab notes"]);
+    assert_eq!(rows(&mut cx, window), ["Untagged", "  Lab notes"]);
 
     update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
     let mut titles = rows(&mut cx, window);
     titles.sort();
-    assert_eq!(titles, ["Diary", "Plan"]);
+    assert_eq!(titles, ["  Diary", "  Plan", "Untagged", "work"]);
     update(&mut cx, window, |w, window, cx| w.open_note("n2", window, cx));
     assert_eq!(text(&mut cx, window), "# Diary\n");
 

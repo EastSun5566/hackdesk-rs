@@ -21,6 +21,7 @@ mod details;
 mod documents;
 mod hackmd;
 mod links;
+mod listing;
 mod menus;
 mod notes;
 mod page;
@@ -47,7 +48,7 @@ use crate::settings_dialog::{HackmdAccount, Page, SettingsDialog, SettingsDialog
 use crate::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme};
-use crate::tree::{NoteKind, Row, Sort, Tree};
+use crate::tree::{NoteKind, Row, TagGroups, Tree};
 use crate::ui;
 use crate::unsaved::Unsaved;
 use crate::vault::watch::Watcher;
@@ -131,9 +132,8 @@ pub struct Workbench {
     tree: Tree,
     /// Whether the text of a note opened before marks it as slides, by note id.
     slides_by_text: HashMap<String, bool>,
-    sort: Sort,
-    /// The sidebar's search looks only in the selected folder.
-    search_folder_only: bool,
+    /// Whether the notes of the HackMD workspace shown could not be read.
+    not_loaded: bool,
     pub desk: Desk,
     /// The desks of the workspaces not shown, by [`Self::scope`].
     other_desks: HashMap<String, Desk>,
@@ -227,8 +227,7 @@ impl Workbench {
             workspace: Workspace::Local,
             tree: Tree::default(),
             slides_by_text: HashMap::new(),
-            sort: Sort::default(),
-            search_folder_only: false,
+            not_loaded: false,
             desk: Desk::default(),
             other_desks: HashMap::new(),
             sidebar: Default::default(),
@@ -333,15 +332,14 @@ impl Workbench {
             let found = index.search(&query, &scope, None);
             self.text_matches = found.matches.into_iter().map(|m| (m.note_id, m.snippet)).collect();
         }
-        self.finder_results = finder::results(&self.tree, &query, &self.text_matches, self.sort);
-        if let (true, Some(folder)) = (self.search_folder_only, &self.desk.selected_folder) {
-            let tree = &self.tree;
-            self.finder_results.retain(|found| {
-                let place = tree.note(&found.note_id).and_then(|n| n.folder.as_deref());
-                tree.path(place).iter().any(|f| f.id == *folder)
-            });
+        let folder = self.current_folder();
+        let folder = folder.as_ref().map(Option::as_deref);
+        let found = finder::results(&self.tree, &query, &self.text_matches, &self.view(), folder);
+        let same = found.iter().map(|r| &r.note_id).eq(self.finder_results.iter().map(|r| &r.note_id));
+        self.finder_results = found;
+        if !same {
+            self.finder_selected = 0;
         }
-        self.finder_selected = 0;
         cx.notify();
     }
 
@@ -413,11 +411,17 @@ impl Workbench {
     }
 
     fn show_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.show_vault(cx);
+        self.reindex(cx);
+    }
+
+    /// Lists the open folder's notes, with the hidden ones if those are to be shown.
+    fn show_vault(&mut self, cx: &mut Context<Self>) {
         if !self.workspace.is_hackmd() {
-            let tree = self.snapshot.as_ref().map(Tree::from_vault).unwrap_or_default();
+            let hidden = self.preferences.hidden_files;
+            let tree = self.snapshot.as_ref().map(|s| Tree::from_vault(s, hidden)).unwrap_or_default();
             self.show_tree(tree, cx);
         }
-        self.reindex(cx);
     }
 
     /// Shows the workspace's folders and notes, and opens one if nothing was ever closed or opened.
@@ -534,7 +538,10 @@ impl Workbench {
 
     /// The tree's rows, top to bottom.
     pub fn rows(&self) -> Vec<Row> {
-        self.tree.rows(&self.desk.open_folders, self.sort)
+        let p = &self.preferences;
+        let groups = TagGroups { order: p.tag_order, closed: &p.closed_tags };
+        let groups = (p.tag_groups && self.workspace.is_hackmd()).then_some(groups);
+        self.tree.rows(&self.desk.open_folders, self.view().sort, groups)
     }
 
     /// What the window and the sidebar call the workspace shown.

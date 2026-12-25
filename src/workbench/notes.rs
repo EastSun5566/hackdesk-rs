@@ -356,7 +356,7 @@ impl Workbench {
         let name = match &item {
             Item::Note(id) => self.tree.note(id).map(|n| n.title.clone()),
             Item::Folder(id) => self.tree.folder(id).map(|f| f.name.clone()),
-            Item::Root => None,
+            Item::Root | Item::Tag(_) => None,
         };
         let Some(name) = name else { return };
         let field = cx.new(|cx| {

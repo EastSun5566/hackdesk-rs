@@ -3,8 +3,11 @@
 //! HackDesk keeps these in its web view's storage, apart from its settings file, so this app cannot
 //! share them. Everything the two apps do share is in [`crate::settings`].
 
+use crate::finder::View;
 use crate::theme::CodeTheme;
+use crate::tree::TagOrder;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -21,6 +24,14 @@ pub struct Preferences {
     /// The bar at the bottom of the window.
     pub status_line: bool,
     pub code_theme: CodeTheme,
+    /// Files and folders whose names start with a dot.
+    pub hidden_files: bool,
+    /// Notes outside any folder are grouped by their first tag, where notes have tags.
+    pub tag_groups: bool,
+    pub tag_order: TagOrder,
+    pub closed_tags: BTreeSet<String>,
+    /// How each workspace's notes are listed.
+    pub views: BTreeMap<String, View>,
 }
 
 /// What New Tab opens while a note is open.
@@ -41,6 +52,11 @@ impl Default for Preferences {
             tree_guides: true,
             status_line: true,
             code_theme: CodeTheme::Theme,
+            hidden_files: false,
+            tag_groups: true,
+            tag_order: TagOrder::default(),
+            closed_tags: BTreeSet::new(),
+            views: BTreeMap::new(),
         }
     }
 }
