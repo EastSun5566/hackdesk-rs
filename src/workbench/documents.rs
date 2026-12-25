@@ -358,6 +358,9 @@ impl Workbench {
             return;
         }
         let Some(text) = self.desk.text(tab) else { return };
+        if let Some(note) = tab.note() {
+            self.learn_kind(&note.id, &text);
+        }
         let (id, scope) = (tab.id, self.scope());
         let workbench = cx.weak_entity();
         let editor = cx.new(|cx| {
@@ -396,6 +399,9 @@ impl Workbench {
     fn edited(&mut self, scope: &str, tab: TabId, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         self.typed(cx);
         let content = editor.read(cx).doc.text.clone();
+        if let Some(note) = self.desk.tabs.tab(tab).and_then(|t| t.note().cloned()) {
+            self.learn_kind(&note.id, &content);
+        }
         let Some(desk) = self.desk_mut(scope) else { return };
         let Some(open) = desk.tabs.tab(tab).cloned() else { return };
         let mut draft = desk.tabs.draft(&open).cloned().unwrap_or_else(|| Draft {

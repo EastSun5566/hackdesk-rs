@@ -24,6 +24,16 @@ pub struct Note {
     /// Milliseconds since 1970.
     pub updated_at: Option<i64>,
     pub created_at: Option<i64>,
+    pub kind: NoteKind,
+}
+
+/// What a note opens as. Lists show it as the note's icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoteKind {
+    #[default]
+    Note,
+    Slides,
+    Book,
 }
 
 /// How notes are sorted.
@@ -106,6 +116,7 @@ impl Tree {
             folder: id(&n.parent_path),
             updated_at: n.updated_at_millis.map(|t| t as i64),
             created_at: n.created_at_millis.map(|t| t as i64),
+            kind: NoteKind::Note,
         });
         Self { folders, notes: notes.collect() }
     }
@@ -146,6 +157,11 @@ impl Tree {
 
     pub fn folder(&self, id: &str) -> Option<&Folder> {
         self.folders.iter().find(|f| f.id == id)
+    }
+
+    /// What the icon of a note says it is.
+    pub fn kind(&self, id: &str) -> NoteKind {
+        self.note(id).map_or(NoteKind::Note, |n| n.kind)
     }
 
     pub fn note(&self, id: &str) -> Option<&Note> {
@@ -204,6 +220,11 @@ fn hackmd_note(note: &hackmd::Note, folder: Option<&str>) -> Note {
         folder: folder.map(str::to_owned),
         updated_at: note.updated_at_millis,
         created_at: note.created_at_millis,
+        kind: match note.publish_type {
+            hackmd::PublishType::Slide => NoteKind::Slides,
+            hackmd::PublishType::Book => NoteKind::Book,
+            _ => NoteKind::Note,
+        },
     }
 }
 
@@ -228,6 +249,7 @@ mod tests {
             folder: folder.map(Into::into),
             updated_at: Some(updated),
             created_at: Some(created),
+            kind: NoteKind::Note,
         }
     }
 

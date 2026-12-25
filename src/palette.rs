@@ -167,7 +167,7 @@ fn notes(source: &Source, query: &str) -> Vec<Item> {
             let place = if places[i].is_empty() { "Root" } else { &places[i] };
             Item {
                 group: "Notes",
-                icon: Some(Icon::FileText),
+                icon: Some(ui::note_icon(notes[i].kind)),
                 title: notes[i].title.clone(),
                 detail: format!("{} · {place}", source.workspace),
                 shortcut: None,
@@ -564,6 +564,7 @@ mod tests {
             folder: folder.map(Into::into),
             updated_at: None,
             created_at: None,
+            kind: Default::default(),
         };
         Source {
             tree: Tree {

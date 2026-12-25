@@ -39,12 +39,13 @@ use crate::hackmd::{Account, Team, User, Workspace};
 use crate::keymap::{self, Platform, Run};
 use crate::menu::Menu;
 use crate::palette::{Palette, PaletteEvent, Source, Target};
+use crate::search::front_matter::has_slide_type;
 use crate::search::{NoteIndex, NoteIndexOptions, ReadNotes, Scope};
 use crate::settings::{AppSettings, Update};
 use crate::settings_dialog::{HackmdAccount, SettingsDialog, SettingsDialogEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme};
-use crate::tree::{Row, Sort, Tree};
+use crate::tree::{NoteKind, Row, Sort, Tree};
 use crate::ui;
 use crate::unsaved::Unsaved;
 use crate::vault::watch::Watcher;
@@ -123,6 +124,8 @@ pub struct Workbench {
     workspace: Workspace,
     /// The folders and notes of the workspace shown.
     tree: Tree,
+    /// Whether the text of a note opened before marks it as slides, by note id.
+    slides_by_text: HashMap<String, bool>,
     sort: Sort,
     /// The sidebar's search looks only in the selected folder.
     search_folder_only: bool,
@@ -215,6 +218,7 @@ impl Workbench {
             snapshot: None,
             workspace: Workspace::Local,
             tree: Tree::default(),
+            slides_by_text: HashMap::new(),
             sort: Sort::default(),
             search_folder_only: false,
             desk: Desk::default(),
@@ -410,9 +414,27 @@ impl Workbench {
     /// Shows the workspace's folders and notes, and opens one if nothing was ever closed or opened.
     fn show_tree(&mut self, tree: Tree, cx: &mut Context<Self>) {
         self.tree = tree;
+        for note in self.tree.notes.iter_mut().filter(|n| n.kind == NoteKind::Note) {
+            if self.slides_by_text.get(&note.id) == Some(&true) {
+                note.kind = NoteKind::Slides;
+            }
+        }
         self.refresh_finder(cx);
         self.open_first_note(cx);
         cx.notify();
+    }
+
+    /// Looks at the text of an open note for whether it is slides. A list of notes comes without their text,
+    /// so this is how it learns.
+    fn learn_kind(&mut self, note_id: &str, text: &str) {
+        let slides = has_slide_type(text);
+        let before = self.slides_by_text.insert(note_id.to_owned(), slides).unwrap_or(false);
+        if before != slides
+            && let Some(note) = self.tree.notes.iter_mut().find(|n| n.id == note_id)
+            && note.kind != NoteKind::Book
+        {
+            note.kind = if slides { NoteKind::Slides } else { NoteKind::Note };
+        }
     }
 
     /// Names the workspace shown, among the desks.

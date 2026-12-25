@@ -299,7 +299,7 @@ impl Workbench {
         });
         let notes = recent.into_iter().enumerate().map(|(i, note)| {
             let id = note.id.clone();
-            row(("recent", i).into(), Icon::FileText, 14, note.title.clone()).on_click(cx.listener(
+            row(("recent", i).into(), ui::note_icon(note.kind), 14, note.title.clone()).on_click(cx.listener(
                 move |this, _, window, cx| {
                     if let Some(note) = this.note(&id) {
                         this.desk.tabs.open_in_place(&note, None, None);

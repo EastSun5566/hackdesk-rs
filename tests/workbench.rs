@@ -5,7 +5,7 @@ mod common;
 use common::workbench::{close_tabs, is_dirty, notices, open_note, read, rows, tabs, text, update};
 use common::{open_workbench, press, redraw};
 use gpui::{HeadlessAppContext, WindowHandle};
-use hackdesk_rs::tree::RowKind;
+use hackdesk_rs::tree::{NoteKind, RowKind};
 use hackdesk_rs::workbench::{Links, Workbench};
 use std::fs;
 
@@ -331,4 +331,18 @@ fn note_details_list_the_notes_that_link_here() {
     assert!(!open(&mut cx));
     press(&mut cx, window, "x");
     assert!(text(&mut cx, window).contains('x'));
+}
+
+#[test]
+fn a_note_marked_as_slides_has_their_icon_once_it_was_open() {
+    let dir = vault();
+    fs::write(dir.path().join("Talk.md"), "---\ntype: slide\n---\n# Hi").unwrap();
+    let (mut cx, window) = open_workbench(dir.path());
+    close_tabs(&mut cx, window);
+    let id = common::workbench::note_id(&mut cx, window, "Talk");
+    open_note(&mut cx, window, "Talk");
+    let kind = |cx: &mut HeadlessAppContext| read(cx, window, |w, _| w.tree().kind(&id));
+    assert_eq!(kind(&mut cx), NoteKind::Slides);
+    update(&mut cx, window, |w, _, cx| w.rescan(cx));
+    assert_eq!(kind(&mut cx), NoteKind::Slides);
 }

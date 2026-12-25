@@ -96,6 +96,7 @@ mod tests {
             folder: folder.map(Into::into),
             updated_at: Some(updated),
             created_at: None,
+            kind: Default::default(),
         }
     }
 

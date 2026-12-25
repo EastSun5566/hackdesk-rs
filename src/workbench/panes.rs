@@ -12,6 +12,7 @@ use crate::assets::Icon;
 use crate::menu::Menu;
 use crate::scrollbar::edge_fades;
 use crate::theme::{ActiveTheme, Theme};
+use crate::tree::NoteKind;
 use crate::ui;
 use gpui::{
     AnyElement, App, Axis, Bounds, Context, DragMoveEvent, Entity, IntoElement, KeyBinding, MouseButton,
@@ -623,7 +624,7 @@ impl Workbench {
             })
             .when(ringed, |d| d.border_color(colors.focus_ring))
             .child(ui::icon(
-                Icon::FileText,
+                ui::note_icon(tab.note().map_or(NoteKind::Note, |n| self.tree.kind(&n.id))),
                 14,
                 if selected { colors.text_default } else { colors.text_subtle },
             ))

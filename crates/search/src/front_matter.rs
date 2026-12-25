@@ -27,6 +27,12 @@ pub fn split_front_matter(markdown: &str) -> FrontMatter {
     }
 }
 
+/// Whether a note's front matter marks it as slides: `type: slide`.
+pub fn has_slide_type(markdown: &str) -> bool {
+    static TYPE: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?m)^type:\s*["']?slide["']?\s*$"#));
+    markdown.starts_with("---") && split_front_matter(markdown).yaml.is_some_and(|yaml| TYPE.is_match(&yaml))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +43,12 @@ mod tests {
         assert_eq!(note, FrontMatter { yaml: Some("title: Plan".into()), body: "Body".into() });
         assert_eq!(split_front_matter("---\ntags: a\n...").body, "");
         assert_eq!(split_front_matter("Text\n---\na\n---\n").yaml, None);
+    }
+
+    #[test]
+    fn a_note_says_it_is_slides_in_its_front_matter() {
+        assert!(has_slide_type("---\ntitle: Talk\ntype: 'slide'\n---\n# Hi"));
+        assert!(!has_slide_type("---\ntype: slides\n---\n"));
+        assert!(!has_slide_type("# Hi\ntype: slide"));
     }
 }

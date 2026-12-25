@@ -10,6 +10,7 @@
 use crate::assets::Icon;
 use crate::text_field::TextField;
 use crate::theme::{ActiveTheme, Theme};
+use crate::tree::NoteKind;
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
     MouseButton, MouseDownEvent, Render, SharedString, Stateful, Svg, Window, deferred, div, prelude::*, px,
@@ -78,6 +79,15 @@ pub fn button(
             .border_color(gpui::transparent_black())
             .text_color(colors.text_subtle)
             .hover(move |b| b.bg(colors.element_bg_hover).text_color(colors.text_emphasize)),
+    }
+}
+
+/// A note's icon: a page, slides or a book.
+pub fn note_icon(kind: NoteKind) -> Icon {
+    match kind {
+        NoteKind::Note => Icon::FileText,
+        NoteKind::Slides => Icon::Presentation,
+        NoteKind::Book => Icon::BookOpen,
     }
 }
 

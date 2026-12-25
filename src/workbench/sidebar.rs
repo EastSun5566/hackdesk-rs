@@ -798,7 +798,7 @@ impl Workbench {
         let colors = cx.colors().clone();
         let (click, menu) = (id.to_owned(), id.to_owned());
         let dragged = DraggedNote { id: id.to_owned(), title: title.to_owned().into() };
-        pill.child(ui::icon(Icon::FileText, 14, colors.icon_subtle))
+        pill.child(ui::icon(ui::note_icon(self.tree.kind(id)), 14, colors.icon_subtle))
             .child(label)
             .child(date(updated_at, cx))
             .on_drag(dragged, |note, _, _, cx| DragLabel::show(note.title.clone(), cx))
@@ -912,7 +912,7 @@ impl Workbench {
             .rounded(px(Theme::RADIUS_SMALL))
             .text_color(colors.text_subtle)
             .hover(move |d| d.bg(colors.background_hover).text_color(colors.text_emphasize))
-            .child(ui::icon(Icon::FileText, 16, colors.icon_subtle))
+            .child(ui::icon(ui::note_icon(self.tree.kind(&result.note_id)), 16, colors.icon_subtle))
             .child(
                 div()
                     .flex_1()
