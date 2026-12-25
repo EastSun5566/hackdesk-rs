@@ -347,12 +347,12 @@ impl Editor {
         self.vertical(1, true, w, cx);
     }
     fn home(&mut self, _: &Home, w: &mut Window, cx: &mut Context<Self>) {
-        self.to_line_edge(true, false, w, cx);
+        self.go_line_edge(true, false, w, cx);
     }
     fn end(&mut self, _: &End, w: &mut Window, cx: &mut Context<Self>) {
-        self.to_line_edge(false, false, w, cx);
+        self.go_line_edge(false, false, w, cx);
     }
-    fn to_line_edge(&mut self, start: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn go_line_edge(&mut self, start: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
         let line = self.doc.line_bounds(self.doc.cursor());
         self.go(if start { line.start } else { line.end }, extend, w, cx);
     }
@@ -641,8 +641,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_down))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(|this, _: &SelectHome, w, cx| this.to_line_edge(true, true, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectEnd, w, cx| this.to_line_edge(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectHome, w, cx| this.go_line_edge(true, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectEnd, w, cx| this.go_line_edge(false, true, w, cx)))
             .on_action(cx.listener(|this, _: &WordLeft, w, cx| {
                 this.go(this.doc.word_left(this.doc.cursor()), false, w, cx)
             }))
