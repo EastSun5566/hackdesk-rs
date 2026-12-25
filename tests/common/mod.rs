@@ -1,6 +1,9 @@
 //! A headless GPUI app with real text shaping and, where available, a GPU renderer.
 
-use gpui::{AppContext, Focusable, HeadlessAppContext, WindowHandle, px, size};
+use gpui::{
+    AppContext, Focusable, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
+};
 use hackdesk_rs::assets::Assets;
 use hackdesk_rs::editor::Editor;
 use hackdesk_rs::workbench::Workbench;
@@ -53,6 +56,41 @@ pub fn press<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, k
     }
 }
 
+/// Click at a point of the window, `count` times in a row, with the left or the right button.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
+pub fn click<V: 'static>(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<V>,
+    (x, y): (f32, f32),
+    button: MouseButton,
+    count: usize,
+) {
+    let position = point(px(x), px(y));
+    let modifiers = Modifiers::default();
+    let mut send = |event: PlatformInput| {
+        cx.update_window(window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+    };
+    send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }));
+    for click_count in 1..=count {
+        let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+        send(PlatformInput::MouseDown(down));
+        send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }));
+    }
+    redraw(cx, window);
+}
+
+/// Move the pointer without pressing a button.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
+pub fn hover<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, (x, y): (f32, f32)) {
+    let position = point(px(x), px(y));
+    let event = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(event), cx)
+    })
+    .unwrap();
+    redraw(cx, window);
+}
+
 /// Open a workbench over the folder `root`, and draw it. Its settings are read from `root` too,
 /// and are the defaults unless a test saves them.
 #[allow(dead_code, reason = "each test binary compiles this module; not all of them use it")]
@@ -82,4 +120,73 @@ pub fn open_workbench_with(
         .unwrap();
     redraw(&mut cx, window);
     (cx, window)
+}
+
+/// Questions to ask, and things to do to, the workbench in a window.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use every one")]
+pub mod workbench {
+    use super::{HeadlessAppContext, WindowHandle, Workbench, redraw};
+    use gpui::{App, Context, Window};
+
+    pub fn read<R>(
+        cx: &mut HeadlessAppContext,
+        window: WindowHandle<Workbench>,
+        f: impl FnOnce(&Workbench, &App) -> R,
+    ) -> R {
+        cx.update(|app| f(window.read(app).unwrap(), app))
+    }
+
+    pub fn update<R>(
+        cx: &mut HeadlessAppContext,
+        window: WindowHandle<Workbench>,
+        f: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
+    ) -> R {
+        let result = cx.update(|app| window.update(app, f).unwrap());
+        redraw(cx, window);
+        result
+    }
+
+    /// The titles of the open tabs, in order.
+    pub fn tabs(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
+        read(cx, window, |w, _| w.desk.titles())
+    }
+
+    /// The sidebar's rows, two spaces in for each level.
+    pub fn rows(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
+        read(cx, window, |w, _| {
+            w.rows().into_iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.label)).collect()
+        })
+    }
+
+    pub fn notices(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
+        read(cx, window, |w, _| w.notices().into_iter().map(str::to_owned).collect())
+    }
+
+    /// The text in the active tab's editor.
+    pub fn text(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> String {
+        read(cx, window, |w, app| w.active_editor().expect("a note is open").read(app).doc.text.clone())
+    }
+
+    /// The active tab has unsaved text.
+    pub fn is_dirty(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> bool {
+        read(cx, window, |w, _| w.desk.is_dirty(w.desk.tabs.active_tab().expect("a tab is open")))
+    }
+
+    /// The id of the note called `title`.
+    pub fn note_id(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, title: &str) -> String {
+        read(cx, window, |w, _| w.tree().notes.iter().find(|n| n.title == title).unwrap().id.clone())
+    }
+
+    /// Opens the note called `title` in a tab of its own, with the keyboard in it.
+    pub fn open_note(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, title: &str) {
+        let id = note_id(cx, window, title);
+        update(cx, window, |w, window, cx| w.open_note(&id, window, cx));
+    }
+
+    /// Closes every tab. A window over a folder starts with its first note open.
+    pub fn close_tabs(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) {
+        while let Some(tab) = read(cx, window, |w, _| w.desk.tabs.active_tab().map(|t| t.id)) {
+            update(cx, window, |w, window, cx| w.close_tab(tab, window, cx));
+        }
+    }
 }

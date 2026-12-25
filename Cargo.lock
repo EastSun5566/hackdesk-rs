@@ -2959,6 +2959,7 @@ dependencies = [
  "hackdesk-settings",
  "hackdesk-theme",
  "hackdesk-vault",
+ "hackdesk-workspace",
  "image",
  "jiff 0.2.46",
  "katex-native",

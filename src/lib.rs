@@ -16,6 +16,8 @@
 //! - `editor`: the GPUI view and element that draw it all and take input.
 //! - `finder`: the Note Finder's results.
 //! - `hackmd`: the HackMD account and its token, through `hackdesk-hackmd`.
+//! - `keymap`: the keys that run commands, from the command table and the settings.
+//! - `menu`: a menu beside a button or at the pointer.
 //! - `palette`: Quick Open and the command palette.
 //! - `rich`: Mermaid diagrams and math drawn as pictures.
 //! - `settings`: HackDesk's settings file, through `hackdesk-settings`.
@@ -23,6 +25,7 @@
 //! - `text_field`: a one-line text box.
 //! - `theme`: the colours, fonts and sizes every view draws with, from the settings.
 //! - `ui`: buttons, inputs, list rows, panels and overlays, styled from the theme.
+//! - `tree`: the sidebar's rows, sorted and nested. No GUI.
 //! - `workbench`: a window's sidebar, tabs and editors over a Local Vault folder or a HackMD
 //!   workspace.
 
@@ -38,22 +41,35 @@ pub mod dialog;
 pub mod editor;
 pub mod finder;
 pub mod hackmd;
+pub mod keymap;
+pub mod menu;
 pub mod palette;
 pub mod rich;
 pub mod settings;
 pub mod settings_dialog;
 pub mod text_field;
 pub mod theme;
+pub mod tree;
 pub mod ui;
 pub mod workbench;
+
+gpui::actions!(app, [Quit]);
 
 /// Loads the built-in fonts and binds every key. Call it once, before opening a window; icons
 /// also need [`assets::Assets`] as the app's asset source.
 pub fn init(cx: &mut gpui::App) {
     assets::load_fonts(cx);
+    keymap::bind(&Default::default(), &Default::default(), cx);
+}
+
+/// The keys each view handles itself.
+fn bind_view_keys(cx: &mut gpui::App) {
+    let quit = if keymap::platform(cx) == keymap::Platform::Mac { "cmd-q" } else { "ctrl-q" };
+    cx.bind_keys([gpui::KeyBinding::new(quit, Quit, None)]);
     editor::bind_keys(cx);
     text_field::bind_keys(cx);
     workbench::bind_keys(cx);
+    menu::bind_keys(cx);
     palette::bind_keys(cx);
     settings_dialog::bind_keys(cx);
     dialog::bind_keys(cx);

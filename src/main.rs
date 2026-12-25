@@ -6,19 +6,30 @@
 //! Set `HACKDESK_RS_HOME` to use the settings in another folder than your home folder.
 //! The modules are described in `lib.rs`.
 
-use gpui::{App, AppContext, Bounds, Focusable, KeyBinding, WindowBounds, WindowOptions, actions, px, size};
+use gpui::{
+    App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    point, px, size,
+};
+use hackdesk_rs::Quit;
 use hackdesk_rs::assets::Assets;
 use hackdesk_rs::editor::Editor;
 use hackdesk_rs::hackmd::Account;
 use hackdesk_rs::workbench::Workbench;
 use std::path::PathBuf;
 
-actions!(app, [Quit]);
-
-macro_rules! secondary {
-    ($keys:literal) => {
-        if cfg!(target_os = "macos") { concat!("cmd-", $keys) } else { concat!("ctrl-", $keys) }
-    };
+/// The workbench draws its own title row: over the system's traffic lights on a Mac, and with its own
+/// buttons elsewhere.
+fn workbench_frame(options: WindowOptions) -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.), px(12.))),
+            ..Default::default()
+        }),
+        window_decorations: Some(WindowDecorations::Client),
+        window_min_size: Some(size(px(360.), px(220.))),
+        ..options
+    }
 }
 
 fn main() {
@@ -30,10 +41,9 @@ fn main() {
 
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         hackdesk_rs::init(cx);
-        cx.bind_keys([KeyBinding::new(secondary!("q"), Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
+        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         let options =
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         match path {
@@ -47,7 +57,7 @@ fn main() {
                 .detach();
             }
             folder => {
-                cx.open_window(options, move |window, cx| {
+                cx.open_window(workbench_frame(options), move |window, cx| {
                     let workbench = cx.new(|cx| {
                         let mut workbench = Workbench::new(&home, folder, cx);
                         workbench.set_account(Account::connect(&home), cx);

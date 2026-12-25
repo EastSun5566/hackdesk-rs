@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::workbench::{close_tabs, open_note, tabs, text, update};
 use common::{open_workbench, press, redraw};
 use gpui::{HeadlessAppContext, WindowHandle};
 use hackdesk_rs::workbench::Workbench;
@@ -49,15 +50,12 @@ fn results(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<
     })
 }
 
-fn tab_titles(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
-    cx.update(|app| window.read(app).unwrap().tabs.iter().map(|t| t.title.clone()).collect())
-}
-
 #[test]
 fn slash_from_the_sidebar_finds_notes_by_title_and_text() {
     let dir = vault();
     let (mut cx, window) = open_workbench(dir.path());
     wait_for_index(&mut cx, window);
+    close_tabs(&mut cx, window);
     press(&mut cx, window, "/ b u d g e t");
     let found = results(&mut cx, window);
     // Newest first: Trip matches by its text, Budget by its title (and text).
@@ -66,7 +64,7 @@ fn slash_from_the_sidebar_finds_notes_by_title_and_text() {
     assert!(found[1].starts_with("Budget: "), "{found:?}");
 
     press(&mut cx, window, "down enter");
-    assert_eq!(tab_titles(&mut cx, window), ["Budget"]);
+    assert_eq!(tabs(&mut cx, window), ["Budget"]);
 }
 
 #[test]
@@ -74,34 +72,26 @@ fn escape_clears_the_finder_and_slash_still_types_in_a_note() {
     let dir = vault();
     let (mut cx, window) = open_workbench(dir.path());
     wait_for_index(&mut cx, window);
+    close_tabs(&mut cx, window);
     press(&mut cx, window, "/ i d e");
     assert_eq!(results(&mut cx, window).len(), 1);
     press(&mut cx, window, "enter");
-    assert_eq!(tab_titles(&mut cx, window), ["Ideas"]);
+    assert_eq!(tabs(&mut cx, window), ["Ideas"]);
 
     // The note has the keyboard now; the query is still there until Escape in the finder.
     press(&mut cx, window, "/");
-    let text = cx.update(|app| window.read(app).unwrap().tabs[0].editor.read(app).doc.text.clone());
-    assert!(text.contains('/'), "{text:?}");
+    assert!(text(&mut cx, window).contains('/'));
     let query = cx.update(|app| window.read(app).unwrap().finder().read(app).text().to_owned());
     assert_eq!(query, "ide");
 
-    cx.update(|app| {
-        window
-            .update(app, |w, window, cx| {
-                let field = w.finder().clone();
-                window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx);
-            })
-            .unwrap()
-    });
+    update(&mut cx, window, |w, window, cx| w.run("search-notes", window, cx));
     press(&mut cx, window, "escape");
     let query = cx.update(|app| window.read(app).unwrap().finder().read(app).text().to_owned());
     assert_eq!(query, "");
     assert!(results(&mut cx, window).is_empty());
-    // Back in the note.
+    // The search is closed and the tree has the keyboard.
     press(&mut cx, window, "q");
-    let text = cx.update(|app| window.read(app).unwrap().tabs[0].editor.read(app).doc.text.clone());
-    assert!(text.contains('q'), "{text:?}");
+    assert!(!text(&mut cx, window).contains('q'));
 }
 
 #[test]
@@ -109,26 +99,12 @@ fn a_saved_note_is_found_by_its_new_text() {
     let dir = vault();
     let (mut cx, window) = open_workbench(dir.path());
     wait_for_index(&mut cx, window);
-    cx.update(|app| {
-        window
-            .update(app, |w, window, cx| {
-                let id = w.snapshot().unwrap().notes.iter().find(|n| n.title == "Ideas").unwrap().id.clone();
-                w.open_note(&id, window, cx);
-            })
-            .unwrap()
-    });
+    open_note(&mut cx, window, "Ideas");
     press(&mut cx, window, "z e b r a");
     press(&mut cx, window, SAVE);
     wait_for_index(&mut cx, window);
 
-    cx.update(|app| {
-        window
-            .update(app, |w, window, cx| {
-                let field = w.finder().clone();
-                window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx);
-            })
-            .unwrap()
-    });
+    update(&mut cx, window, |w, window, cx| w.run("search-notes", window, cx));
     press(&mut cx, window, "z e b");
     let found = results(&mut cx, window);
     assert_eq!(found.len(), 1, "{found:?}");

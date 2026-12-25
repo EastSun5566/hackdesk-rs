@@ -1,0 +1,376 @@
+//! What each command does here, and whether it can run now.
+//!
+//! The command table (`hackdesk-commands`) has every HackDesk command. [`AVAILABLE`] lists the ones
+//! this port can run; menus, the palette and the leader menu leave out the rest.
+
+use super::{ToastKind, Workbench};
+use crate::hackmd::Workspace;
+use crate::keymap;
+use crate::palette::Mode;
+use crate::settings::{EditorMode, KeyboardNavigation, ThemeMode, ThemePreset, Update};
+use gpui::{App, Context, Focusable, Window};
+use hackdesk_commands::keys::{Overrides, shown};
+use hackdesk_commands::{Feature, VAULT_FEATURES};
+use hackdesk_workspace::Direction;
+
+/// The commands this port can run.
+const AVAILABLE: &[&str] = &[
+    "open-leader-menu",
+    "focus-next-region",
+    "focus-previous-region",
+    "new-tab",
+    "new-note",
+    "new-folder",
+    "rename-folder",
+    "delete-folder",
+    "save-note",
+    "import-markdown-note",
+    "open-note-web-editor",
+    "rename-note",
+    "duplicate-note",
+    "move-note-to-folder",
+    "reveal-note-in-finder",
+    "copy-note-link",
+    "copy-markdown-link",
+    "copy-note-content",
+    "delete-note",
+    "close-tab",
+    "close-other-tabs",
+    "close-tabs-to-right",
+    "reopen-last-closed-tab",
+    "move-tab-left",
+    "move-tab-right",
+    "split-pane-right",
+    "split-pane-down",
+    "toggle-pane-zoom",
+    "equalize-panes",
+    "move-tab-to-other-pane",
+    "focus-next-tab",
+    "focus-previous-tab",
+    "focus-next-pane",
+    "focus-previous-pane",
+    "focus-pane-left",
+    "focus-pane-down",
+    "focus-pane-up",
+    "focus-pane-right",
+    "open-settings",
+    "toggle-theme",
+    "open-quick-open",
+    "toggle-navigator",
+    "toggle-key-hints",
+    "refresh",
+    "search-notes",
+    "show-view-options",
+    "navigate-back",
+    "navigate-forward",
+    "change-local-vault",
+    "reveal-vault-in-finder",
+    "focus-workspace",
+    "focus-navigator",
+    "focus-editor",
+    "hackdesk.export.markdown",
+    "hackdesk.palette.show",
+    "use-theme-mode.light",
+    "use-theme-mode.dark",
+    "use-theme-mode.system",
+    "use-theme.hackmd-neo",
+    "use-theme.solarized",
+    "use-theme.catppuccin",
+    "use-theme.dracula",
+    "use-theme.gruvbox",
+    "use-theme.noctis",
+];
+
+/// Whether this port can run the command at all.
+pub fn is_available(id: &str) -> bool {
+    AVAILABLE.contains(&id)
+}
+
+/// What HackMD workspaces can do here so far.
+const HACKMD_SO_FAR: &[Feature] = &[Feature::NewNotes];
+
+impl Workbench {
+    /// The state that decides which commands can run.
+    pub(super) fn command_context(&self, _: &App) -> hackdesk_commands::Context {
+        let tabs = &self.desk.tabs;
+        let active = tabs.active_tab();
+        let pane = tabs.active_pane();
+        let at = pane.tabs.iter().position(|t| Some(*t) == pane.active).unwrap_or(0);
+        let hackmd = self.workspace.is_hackmd();
+        let features = if hackmd { HACKMD_SO_FAR } else { VAULT_FEATURES };
+        let has_workspace = hackmd || self.root.is_some();
+        hackdesk_commands::Context {
+            editor_mode: match self.settings.as_ref().map(|s| s.saved().editor.mode).unwrap_or_default() {
+                EditorMode::Standard => "standard",
+                EditorMode::Emacs => "emacs",
+                EditorMode::Vim => "vim",
+                EditorMode::Helix => "helix",
+                EditorMode::Kakoune => "kakoune",
+            }
+            .into(),
+            workspace_problem: (!has_workspace).then(|| "Choose a local folder first.".into()),
+            workspace_features: features.to_vec(),
+            note_features: features.to_vec(),
+            can_start_draft: has_workspace,
+            can_modify_selected_folder: !hackmd && self.desk.selected_folder.is_some(),
+            selected_note_id: self.active_note_id(),
+            active_tab_is_draft: active.is_some_and(|t| t.is_draft()),
+            note_dirty: active.is_some_and(|t| self.desk.is_dirty(t)),
+            is_saving_note: active.is_some_and(|t| self.desk.is_saving(t)),
+            open_tab_count: tabs.tabs().len(),
+            active_pane_tab_count: pane.tabs.len(),
+            active_pane_tabs_to_left_count: at,
+            active_pane_tabs_to_right_count: pane.tabs.len().saturating_sub(at + 1),
+            navigation_back_count: tabs.can_go_back().into(),
+            navigation_forward_count: tabs.can_go_forward().into(),
+            recently_closed_tab_count: tabs.recently_closed().len(),
+            pane_count: tabs.panes().len(),
+            pane_zoomed: tabs.zoomed().is_some(),
+            inspector_collapsed: true,
+            has_local_vault: self.root.is_some(),
+            key_hints_visible: self.keyboard_navigation().key_hints_visible,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn shortcut_overrides(&self) -> Overrides {
+        self.settings.as_ref().map(|s| s.saved().shortcuts.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn keyboard_navigation(&self) -> KeyboardNavigation {
+        self.settings.as_ref().map(|s| s.saved().keyboard_navigation.clone()).unwrap_or_default()
+    }
+
+    /// A command's first keys, as menus and tooltips show them.
+    pub(super) fn keys(&self, id: &str, cx: &App) -> Option<String> {
+        let characters = self.keyboard_navigation().character_shortcuts_enabled;
+        let command = hackdesk_commands::get(id);
+        let keys = shown(command, &self.shortcut_overrides(), characters, keymap::platform(cx))?;
+        keys.split(", ").next().map(str::to_owned)
+    }
+
+    /// Why a command cannot run now, or `None` when it can.
+    pub(super) fn disabled(&self, id: &str, cx: &App) -> Option<String> {
+        hackdesk_commands::get(id).disabled_reason(&self.command_context(cx)).map(|r| r.into_owned())
+    }
+
+    /// Runs a command, or says why it cannot run now.
+    pub fn run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys do not reach past an open dialog.
+        if self.dialog.is_some() || self.settings_dialog.is_some() {
+            return;
+        }
+        if !is_available(id) {
+            return self.notice(ToastKind::Info, "This command is not in this version yet.", cx);
+        }
+        if let Some(reason) = self.disabled(id, cx) {
+            // Keys pressed with nothing to act on are not worth a word.
+            if id != "save-note" && id != "close-tab" {
+                self.notice(ToastKind::Info, reason, cx);
+            }
+            return;
+        }
+        let active = self.active_tab_id();
+        match id {
+            "open-leader-menu" => self.open_leader(window, cx),
+            "focus-next-region" => self.focus_region(1, window, cx),
+            "focus-previous-region" => self.focus_region(-1, window, cx),
+            "new-tab" => {
+                self.desk.tabs.open_blank(None);
+                self.settle(cx);
+                window.focus(&self.tabs_focus, cx);
+            }
+            "new-note" => self.new_draft(window, cx),
+            "new-folder" => self.ask_new_folder(None, window, cx),
+            "rename-folder" => {
+                if let Some(folder) = self.desk.selected_folder.clone() {
+                    self.ask_rename_folder(&folder, window, cx);
+                }
+            }
+            "delete-folder" => {
+                if let Some(folder) = self.desk.selected_folder.clone() {
+                    self.ask_delete_folder(&folder, window, cx);
+                }
+            }
+            "import-markdown-note" => self.import_markdown(cx),
+            "rename-note" => {
+                if let Some(id) = self.active_note_id() {
+                    self.ask_rename(&id, window, cx);
+                }
+            }
+            "duplicate-note" => {
+                if let Some(id) = self.active_note_id() {
+                    self.duplicate_note(&id, window, cx);
+                }
+            }
+            "move-note-to-folder" => {
+                if let Some(id) = self.active_note_id() {
+                    self.open_palette(Mode::MoveNote(id), window, cx);
+                }
+            }
+            "reveal-note-in-finder" => {
+                if let Some(id) = self.active_note_id() {
+                    self.reveal_note_file(&id, cx);
+                }
+            }
+            "open-note-web-editor" => self.open_on_hackmd(cx),
+            "copy-note-link" => self.copy_link(false, cx),
+            "copy-markdown-link" => self.copy_link(true, cx),
+            "delete-note" => {
+                if let Some(id) = self.active_note_id() {
+                    self.ask_delete(&id, window, cx);
+                }
+            }
+            "open-settings" => self.open_settings(window, cx),
+            "toggle-theme" => {
+                let mode = if cx.global::<crate::theme::Theme>().colors.dark {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                };
+                self.use_theme_mode(mode, cx);
+            }
+            "open-quick-open" => self.open_palette(Mode::QuickOpen, window, cx),
+            "hackdesk.palette.show" => self.open_palette(Mode::Commands, window, cx),
+            "toggle-navigator" => {
+                self.sidebar.collapsed = !self.sidebar.collapsed;
+                if self.sidebar.collapsed && !self.editor_is_focused(window, cx) {
+                    self.focus_content(window, cx);
+                }
+            }
+            "toggle-key-hints" => {
+                let navigation = self.keyboard_navigation();
+                let visible = !navigation.key_hints_visible;
+                let navigation = KeyboardNavigation { key_hints_visible: visible, ..navigation };
+                self.save_settings(
+                    Update { keyboard_navigation: Some(navigation), ..Default::default() },
+                    cx,
+                );
+            }
+            "refresh" => match self.workspace {
+                Workspace::Local => self.rescan(cx),
+                _ => self.load_notes(cx),
+            },
+            "search-notes" => self.search_notes(window, cx),
+            "show-view-options" => self.open_view_options(window, cx),
+            "navigate-back" | "navigate-forward" => {
+                match id {
+                    "navigate-back" => self.desk.tabs.go_back(),
+                    _ => self.desk.tabs.go_forward(),
+                }
+                self.after_tab_change(window, cx);
+            }
+            "change-local-vault" => self.choose_vault(cx),
+            "reveal-vault-in-finder" => {
+                if let Some(root) = &self.root {
+                    cx.reveal_path(root);
+                }
+            }
+            "focus-workspace" => self.open_switcher(window, cx),
+            "focus-navigator" => {
+                self.sidebar.collapsed = false;
+                self.sidebar.leave_search();
+                self.sidebar.cursor_shown = true;
+                window.focus(&self.focus_handle, cx);
+            }
+            "focus-editor" => self.focus_content(window, cx),
+            "focus-next-tab" | "focus-previous-tab" => {
+                self.desk.tabs.step_tab(if id == "focus-next-tab" { 1 } else { -1 });
+                self.after_tab_change(window, cx);
+            }
+            "reopen-last-closed-tab" => {
+                self.desk.tabs.reopen_closed();
+                self.after_tab_change(window, cx);
+            }
+            "split-pane-right" | "split-pane-down" => {
+                let direction = if id == "split-pane-right" { Direction::Right } else { Direction::Down };
+                self.desk.tabs.split(direction, None);
+                self.after_tab_change(window, cx);
+            }
+            "toggle-pane-zoom" => {
+                self.desk.tabs.toggle_zoom(None);
+                self.settle(cx);
+            }
+            "equalize-panes" => {
+                self.desk.tabs.equalize(None);
+                self.settle(cx);
+            }
+            "move-tab-to-other-pane" => {
+                self.desk.tabs.move_to_next_pane(None);
+                self.after_tab_change(window, cx);
+            }
+            "focus-next-pane" | "focus-previous-pane" => {
+                self.desk.tabs.focus_next_pane(if id == "focus-next-pane" { 1 } else { -1 });
+                self.after_tab_change(window, cx);
+            }
+            "focus-pane-left" | "focus-pane-right" | "focus-pane-up" | "focus-pane-down" => {
+                self.desk.tabs.focus_towards(match id {
+                    "focus-pane-left" => Direction::Left,
+                    "focus-pane-right" => Direction::Right,
+                    "focus-pane-up" => Direction::Up,
+                    _ => Direction::Down,
+                });
+                self.after_tab_change(window, cx);
+            }
+            "use-theme-mode.light" => self.use_theme_mode(ThemeMode::Light, cx),
+            "use-theme-mode.dark" => self.use_theme_mode(ThemeMode::Dark, cx),
+            "use-theme-mode.system" => self.use_theme_mode(ThemeMode::System, cx),
+            "use-theme.hackmd-neo" => self.use_theme(ThemePreset::HackmdNeo, cx),
+            "use-theme.solarized" => self.use_theme(ThemePreset::Solarized, cx),
+            "use-theme.catppuccin" => self.use_theme(ThemePreset::Catppuccin, cx),
+            "use-theme.dracula" => self.use_theme(ThemePreset::Dracula, cx),
+            "use-theme.gruvbox" => self.use_theme(ThemePreset::Gruvbox, cx),
+            "use-theme.noctis" => self.use_theme(ThemePreset::Noctis, cx),
+            _ => {
+                let Some(tab) = active else { return };
+                match id {
+                    "save-note" => self.save(tab, cx),
+                    "copy-note-content" => self.copy_content(tab, cx),
+                    "hackdesk.export.markdown" => self.export_markdown(tab, cx),
+                    "close-tab" => self.close_tab(tab, window, cx),
+                    "close-other-tabs" => self.close_other_tabs(tab, window, cx),
+                    "close-tabs-to-right" => self.close_tabs_to_right(tab, window, cx),
+                    "move-tab-left" => self.shift_tab(tab, -1, cx),
+                    "move-tab-right" => self.shift_tab(tab, 1, cx),
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Call after a command changed the active tab: shows it, and gives it the keyboard unless the
+    /// tab bar has it.
+    pub(super) fn after_tab_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(cx);
+        if !self.tabs_focus.is_focused(window) || self.active_editor().is_some() {
+            self.focus_content(window, cx);
+        }
+    }
+
+    fn use_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        let appearance = crate::settings::Appearance { theme: mode, ..settings.saved().appearance.clone() };
+        self.save_settings(Update { appearance: Some(appearance), ..Default::default() }, cx);
+    }
+
+    fn use_theme(&mut self, preset_id: ThemePreset, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        let appearance = crate::settings::Appearance { preset_id, ..settings.saved().appearance.clone() };
+        self.save_settings(Update { appearance: Some(appearance), ..Default::default() }, cx);
+    }
+
+    /// Moves the keyboard between the sidebar, the tab bar and the note.
+    fn focus_region(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut regions = Vec::new();
+        if !self.sidebar.collapsed {
+            regions.push(self.focus_handle.clone());
+        }
+        regions.push(self.tabs_focus.clone());
+        regions.extend(self.active_editor().map(|e| e.focus_handle(cx)));
+        let at = regions.iter().position(|r| r.is_focused(window)).unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(regions.len() as isize) as usize;
+        self.sidebar.cursor_shown = regions[next] == self.focus_handle;
+        window.focus(&regions[next], cx);
+    }
+}

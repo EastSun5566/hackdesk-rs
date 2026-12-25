@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::workbench::{close_tabs, is_dirty, notices, open_note, tabs, text};
 use common::{open_workbench_with, press, redraw};
 use gpui::{Focusable, HeadlessAppContext, WindowHandle};
 use hackdesk_rs::settings::{AppSettings, EditorMode, ThemeMode};
@@ -62,13 +63,13 @@ fn the_window_title_saves_as_it_is_typed_but_never_empty() {
     });
     press(&mut cx, window, "backspace backspace backspace backspace backspace backspace backspace backspace");
     assert_eq!(saved(home.path()).title, "H", "an empty title is not saved");
-    assert_eq!(cx.update(|app| window.read(app).unwrap().status().map(str::to_owned)), None);
+    assert!(notices(&mut cx, window).is_empty());
     press(&mut cx, window, "N o t e s");
     assert_eq!(saved(home.path()).title, "Notes");
 
     press(&mut cx, window, "escape");
     assert!(!dialog_is_open(&mut cx, window));
-    let title = cx.update(|app| window.read(app).unwrap().title(app));
+    let title = cx.update(|app| window.read(app).unwrap().title());
     assert_eq!(title, "Notes");
 }
 
@@ -138,7 +139,7 @@ fn folders_chosen_in_the_settings_open_in_the_workbench() {
 }
 
 #[test]
-fn switching_folders_saves_open_notes_first_and_keeps_a_note_that_cannot_be_saved() {
+fn each_folder_keeps_its_tabs_and_unsaved_text() {
     let home = tempfile::tempdir().unwrap();
     let (a, b) = (folder(&["Alpha"]), folder(&["Beta"]));
     let (mut cx, window) = open_workbench_with(home.path(), None);
@@ -147,37 +148,25 @@ fn switching_folders_saves_open_notes_first_and_keeps_a_note_that_cannot_be_save
     let b_path = b.path().to_str().unwrap().to_owned();
     with_dialog(&mut cx, window, |d, cx| d.choose_folder(&a_path, cx));
     press(&mut cx, window, "escape");
-
-    let open_alpha = |cx: &mut HeadlessAppContext| {
-        cx.update(|app| {
-            window
-                .update(app, |w, window, cx| {
-                    let id = w.snapshot().unwrap().notes[0].id.clone();
-                    w.open_note(&id, window, cx);
-                })
-                .unwrap()
-        });
-        redraw(cx, window);
-    };
-    open_alpha(&mut cx);
+    close_tabs(&mut cx, window);
+    open_note(&mut cx, window, "Alpha");
     press(&mut cx, window, "x");
+
     press(&mut cx, window, SETTINGS);
     with_dialog(&mut cx, window, |d, cx| d.choose_folder(&b_path, cx));
     assert_eq!(note_titles(&mut cx, window), ["Beta"]);
-    assert!(fs::read_to_string(a.path().join("Alpha.md")).unwrap().contains('x'), "saved before switching");
+    assert_eq!(tabs(&mut cx, window), ["Beta"], "a folder opens with its first note");
+    assert_eq!(
+        fs::read_to_string(a.path().join("Alpha.md")).unwrap(),
+        "# Alpha\n",
+        "nothing saved by itself"
+    );
 
-    // A note changed on disk cannot be saved, so the folder stays.
-    let b_id = saved(home.path()).local_vault.vaults[1].id.clone();
     let a_id = saved(home.path()).local_vault.vaults[0].id.clone();
     with_dialog(&mut cx, window, |d, cx| d.open_vault(&a_id, cx));
-    press(&mut cx, window, "escape");
-    open_alpha(&mut cx);
-    press(&mut cx, window, "y");
-    fs::write(a.path().join("Alpha.md"), "changed elsewhere").unwrap();
-    press(&mut cx, window, SETTINGS);
-    with_dialog(&mut cx, window, |d, cx| d.open_vault(&b_id, cx));
-    assert_eq!(note_titles(&mut cx, window), ["Alpha"]);
-    assert_eq!(cx.update(|app| window.read(app).unwrap().tabs.len()), 1);
+    assert_eq!(tabs(&mut cx, window), ["Alpha"]);
+    assert_eq!(text(&mut cx, window), "x# Alpha\n");
+    assert!(is_dirty(&mut cx, window));
 }
 
 #[test]
@@ -186,15 +175,7 @@ fn a_folder_given_at_start_is_not_added_to_the_settings() {
     let a = folder(&["Alpha"]);
     let (mut cx, window) = open_workbench_with(home.path(), Some(a.path()));
     assert_eq!(note_titles(&mut cx, window), ["Alpha"]);
-    cx.update(|app| {
-        window
-            .update(app, |w, window, cx| {
-                let id = w.snapshot().unwrap().notes[0].id.clone();
-                w.open_note(&id, window, cx);
-            })
-            .unwrap()
-    });
-    assert_eq!(cx.update(|app| window.read(app).unwrap().tabs.len()), 1, "the folder's notes open");
+    assert_eq!(tabs(&mut cx, window), ["Alpha"]);
     press(&mut cx, window, SETTINGS);
     with_dialog(&mut cx, window, |d, cx| d.show(Page::Vault, cx));
     assert!(saved(home.path()).local_vault.vaults.is_empty());

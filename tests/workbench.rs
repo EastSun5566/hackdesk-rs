@@ -1,186 +1,257 @@
-//! The workbench over a Local Vault folder: the sidebar tree, tabs, and saving.
+//! The workbench over a Local Vault folder: the sidebar tree, tabs, panes, the palette, and saving.
 
 mod common;
 
-use common::{open_workbench, press, redraw};
+use common::workbench::{close_tabs, is_dirty, notices, open_note, read, rows, tabs, text, update};
+use common::{open_workbench, press};
 use gpui::{HeadlessAppContext, WindowHandle};
-use hackdesk_rs::workbench::{RowKind, Workbench};
+use hackdesk_rs::tree::RowKind;
+use hackdesk_rs::workbench::Workbench;
 use std::fs;
+
+const QUICK_OPEN: &str = if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" };
+const COMMANDS: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
+const CLOSE: &str = if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" };
+const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
+const NEW_TAB: &str = if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" };
+const LEADER: &str = if cfg!(target_os = "macos") { "cmd-j" } else { "ctrl-j" };
 
 fn vault() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    // Written newest last, so the folder's most-recent-first order differs from name order.
-    fs::write(dir.path().join("alpha.md"), "alpha").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(dir.path().join("Plan.md"), "# Plan\n").unwrap();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(20));
     fs::create_dir(dir.path().join("Projects")).unwrap();
     fs::write(dir.path().join("Projects/Ideas.md"), "ideas").unwrap();
+    pause();
+    fs::write(dir.path().join("alpha.md"), "alpha").unwrap();
+    pause();
+    fs::write(dir.path().join("Plan.md"), "# Plan\n").unwrap();
     dir
 }
 
-fn labels(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
-    cx.update(|app| {
-        window
-            .read(app)
-            .unwrap()
-            .rows()
-            .into_iter()
-            .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
-            .collect()
-    })
-}
-
-fn note_id(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, title: &str) -> String {
-    cx.update(|app| {
-        let snapshot = window.read(app).unwrap().snapshot().unwrap();
-        snapshot.notes.iter().find(|n| n.title == title).unwrap().id.clone()
-    })
-}
-
-fn open(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, title: &str) {
-    let id = note_id(cx, window, title);
-    cx.update(|app| window.update(app, |w, window, cx| w.open_note(&id, window, cx)).unwrap());
-    redraw(cx, window);
+/// The workbench over [`vault`], with no tab open.
+fn empty() -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Workbench>) {
+    let dir = vault();
+    let (mut cx, window) = open_workbench(dir.path());
+    close_tabs(&mut cx, window);
+    (dir, cx, window)
 }
 
 #[test]
-fn the_sidebar_lists_folders_first_then_notes_by_name() {
+fn the_sidebar_lists_folders_first_then_the_newest_notes() {
+    let (_dir, mut cx, window) = empty();
+    assert_eq!(rows(&mut cx, window), ["Projects", "Plan", "alpha"]);
+    update(&mut cx, window, |w, _, cx| w.toggle_folder("local-folder:Projects", cx));
+    assert_eq!(rows(&mut cx, window), ["Projects", "  Ideas", "Plan", "alpha"]);
+    let first = read(&mut cx, window, |w, _| w.rows()[0].kind.clone());
+    assert!(matches!(first, RowKind::Folder { open: true, .. }), "{first:?}");
+}
+
+#[test]
+fn a_folder_opens_with_its_first_note_and_stays_empty_once_that_is_closed() {
     let dir = vault();
     let (mut cx, window) = open_workbench(dir.path());
-    assert_eq!(labels(&mut cx, window), ["Projects", "alpha", "Plan"]);
-    cx.update(|app| window.update(app, |w, _, cx| w.toggle_folder("Projects", cx)).unwrap());
-    assert_eq!(labels(&mut cx, window), ["Projects", "  Ideas", "alpha", "Plan"]);
-    let open = cx.update(|app| window.read(app).unwrap().rows()[0].kind.clone());
-    assert_eq!(open, RowKind::Folder { path: "Projects".into(), open: true });
+    assert_eq!(tabs(&mut cx, window), ["Plan"]);
+    press(&mut cx, window, CLOSE);
+    assert!(tabs(&mut cx, window).is_empty());
 }
 
 #[test]
 fn a_note_opens_once_in_a_tab_and_tabs_cycle_and_close() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    open(&mut cx, window, "Plan");
-    open(&mut cx, window, "alpha");
-    open(&mut cx, window, "Plan");
-    let tabs = |cx: &mut HeadlessAppContext| {
-        cx.update(|app| {
-            let w = window.read(app).unwrap();
-            (w.tabs.iter().map(|t| t.title.clone()).collect::<Vec<_>>(), w.active)
-        })
-    };
-    assert_eq!(tabs(&mut cx), (vec!["Plan".into(), "alpha".into()], Some(0)));
+    let (_dir, mut cx, window) = empty();
+    for title in ["Plan", "alpha", "Plan"] {
+        open_note(&mut cx, window, title);
+    }
+    let active = |cx: &mut HeadlessAppContext| text(cx, window);
+    let titles = tabs(&mut cx, window);
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert_eq!(active(&mut cx), "# Plan\n");
     press(&mut cx, window, "ctrl-tab");
-    assert_eq!(tabs(&mut cx).1, Some(1));
-    press(&mut cx, window, "ctrl-w");
-    assert_eq!(tabs(&mut cx), (vec!["Plan".into()], Some(0)));
+    assert_eq!(active(&mut cx), "alpha");
+    press(&mut cx, window, CLOSE);
+    assert_eq!(tabs(&mut cx, window), ["Plan"]);
+    assert_eq!(active(&mut cx), "# Plan\n");
+}
+
+#[test]
+fn a_note_previewed_from_the_sidebar_gives_its_tab_to_the_next() {
+    let (_dir, mut cx, window) = empty();
+    for (title, expected) in [("Plan", "Plan"), ("alpha", "alpha")] {
+        let id = common::workbench::note_id(&mut cx, window, title);
+        update(&mut cx, window, |w, _, cx| w.preview_note(&id, cx));
+        assert_eq!(tabs(&mut cx, window), [expected]);
+    }
+    // Choosing it again keeps it.
+    let id = common::workbench::note_id(&mut cx, window, "alpha");
+    update(&mut cx, window, |w, _, cx| w.preview_note(&id, cx));
+    let id = common::workbench::note_id(&mut cx, window, "Plan");
+    update(&mut cx, window, |w, _, cx| w.preview_note(&id, cx));
+    assert_eq!(tabs(&mut cx, window).len(), 2);
 }
 
 #[test]
 fn typing_then_saving_writes_the_note() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    open(&mut cx, window, "alpha");
-    press(&mut cx, window, "end ! ctrl-s");
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "end !");
+    assert!(is_dirty(&mut cx, window));
+    press(&mut cx, window, SAVE);
     assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "alpha!");
+    assert!(!is_dirty(&mut cx, window));
     // Saved again later, over the revision the first save left.
-    press(&mut cx, window, "? ctrl-s");
+    press(&mut cx, window, "?");
+    press(&mut cx, window, SAVE);
     assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "alpha!?");
 }
 
 #[test]
 fn a_note_changed_on_disk_is_not_overwritten() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    open(&mut cx, window, "alpha");
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "end !");
     fs::write(dir.path().join("alpha.md"), "changed elsewhere").unwrap();
-    press(&mut cx, window, "end ! ctrl-s ctrl-w");
+    press(&mut cx, window, SAVE);
     assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "changed elsewhere");
-    // The tab stays open with its edit, rather than losing it.
-    let open_tabs = cx.update(|app| window.read(app).unwrap().tabs.len());
-    assert_eq!(open_tabs, 1);
+    assert!(is_dirty(&mut cx, window));
+    assert_eq!(text(&mut cx, window), "alpha!");
+
+    // Reloading takes the file's text.
+    let tab = read(&mut cx, window, |w, _| w.desk.tabs.active_tab().unwrap().id);
+    update(&mut cx, window, |w, _, cx| w.reload(tab, cx));
+    assert_eq!(text(&mut cx, window), "changed elsewhere");
+    assert!(!is_dirty(&mut cx, window));
+}
+
+#[test]
+fn closing_a_tab_with_unsaved_text_asks_first() {
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "x");
+    press(&mut cx, window, CLOSE);
+    assert!(read(&mut cx, window, |w, _| w.dialog().is_some()));
+    press(&mut cx, window, "escape");
+    assert_eq!(tabs(&mut cx, window), ["alpha"]);
+    // The note has the keyboard again.
+    press(&mut cx, window, "y");
+    assert_eq!(text(&mut cx, window), "xyalpha");
+
+    press(&mut cx, window, CLOSE);
+    press(&mut cx, window, "enter");
+    assert!(tabs(&mut cx, window).is_empty());
+    assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "alpha");
+}
+
+#[test]
+fn a_split_shows_the_note_beside_itself_and_both_follow_an_edit() {
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    let split = if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" };
+    press(&mut cx, window, split);
+    assert_eq!(read(&mut cx, window, |w, _| w.desk.tabs.panes().len()), 2);
+    // Closing the new pane's only tab closes the pane.
+    press(&mut cx, window, CLOSE);
+    assert_eq!(read(&mut cx, window, |w, _| w.desk.tabs.panes().len()), 1);
+}
+
+#[test]
+fn a_new_tab_is_blank_until_a_note_opens_in_it() {
+    let (_dir, mut cx, window) = empty();
+    press(&mut cx, window, NEW_TAB);
+    assert_eq!(tabs(&mut cx, window), ["New Tab"]);
+    open_note(&mut cx, window, "alpha");
+    assert_eq!(tabs(&mut cx, window), ["alpha"]);
+}
+
+#[test]
+fn the_leader_menu_runs_a_command_two_keys_away() {
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, LEADER);
+    let level = read(&mut cx, window, |w, app| w.leader_level(app).map(|l| l.title.join(" ")));
+    assert_eq!(level.as_deref(), Some("Commands"));
+    press(&mut cx, window, "t");
+    let level = read(&mut cx, window, |w, app| w.leader_level(app).map(|l| l.title.join(" ")));
+    assert_eq!(level.as_deref(), Some("Commands Tab"));
+    press(&mut cx, window, "escape");
+    assert!(read(&mut cx, window, |w, app| w.leader_level(app).is_none()));
+    press(&mut cx, window, "z");
+    assert_eq!(text(&mut cx, window), "zalpha", "the note has the keyboard again");
 }
 
 fn palette_titles(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
-    cx.update(|app| {
-        let workbench = window.read(app).unwrap();
-        let palette = workbench.palette().expect("the palette is open").read(app);
+    read(cx, window, |w, app| {
+        let palette = w.palette().expect("the palette is open").read(app);
         palette.items.iter().map(|i| format!("{}: {}", i.group, i.title)).collect()
     })
 }
 
 fn palette_is_open(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> bool {
-    cx.update(|app| window.read(app).unwrap().palette().is_some())
+    read(cx, window, |w, _| w.palette().is_some())
 }
 
 #[test]
 fn quick_open_lists_recent_notes_and_opens_the_one_typed() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    press(&mut cx, window, if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
-    // Most recently changed first; no folders until something is typed.
-    assert_eq!(palette_titles(&mut cx, window), ["Notes: Ideas", "Notes: Plan", "Notes: alpha"]);
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    close_tabs(&mut cx, window);
+    press(&mut cx, window, QUICK_OPEN);
+    // The one that opened by itself does not count.
+    assert_eq!(palette_titles(&mut cx, window), ["Recent notes: alpha"]);
 
     press(&mut cx, window, "p r o j");
-    assert_eq!(palette_titles(&mut cx, window), ["Notes: Ideas", "Folders: Projects"]);
+    let found = palette_titles(&mut cx, window);
+    assert!(
+        found.contains(&"Notes: Ideas".into()) && found.contains(&"Folders: Projects".into()),
+        "{found:?}"
+    );
     press(&mut cx, window, "backspace backspace backspace l");
     assert_eq!(palette_titles(&mut cx, window)[0], "Notes: Plan");
     press(&mut cx, window, "enter");
 
     assert!(!palette_is_open(&mut cx, window));
-    let titles =
-        cx.update(|app| window.read(app).unwrap().tabs.iter().map(|t| t.title.clone()).collect::<Vec<_>>());
-    assert_eq!(titles, ["Plan"]);
+    assert_eq!(tabs(&mut cx, window), ["Plan"]);
     // Typing goes to the note again.
     press(&mut cx, window, "x");
-    let text = cx.update(|app| window.read(app).unwrap().tabs[0].editor.read(app).doc.text.clone());
-    assert!(text.contains('x'), "{text:?}");
+    assert!(text(&mut cx, window).contains('x'));
 }
 
 #[test]
 fn quick_open_reveals_a_folder_and_escape_closes_it() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    press(&mut cx, window, if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
+    let (_dir, mut cx, window) = empty();
+    press(&mut cx, window, QUICK_OPEN);
     press(&mut cx, window, "escape");
     assert!(!palette_is_open(&mut cx, window));
 
-    press(&mut cx, window, if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
-    press(&mut cx, window, "p r o j down enter");
-    assert_eq!(labels(&mut cx, window), ["Projects", "  Ideas", "alpha", "Plan"]);
+    press(&mut cx, window, QUICK_OPEN);
+    press(&mut cx, window, "p r o j");
+    let folder = palette_titles(&mut cx, window).iter().position(|t| t == "Folders: Projects").unwrap();
+    for _ in 0..folder {
+        press(&mut cx, window, "down");
+    }
+    press(&mut cx, window, "enter");
+    assert_eq!(rows(&mut cx, window), ["Projects", "  Ideas", "Plan", "alpha"]);
 }
 
 #[test]
-fn the_command_palette_runs_commands_and_goes_back_from_quick_open() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    open(&mut cx, window, "alpha");
-    open(&mut cx, window, "Plan");
-    let command_palette = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
-
-    press(&mut cx, window, command_palette);
-    assert_eq!(palette_titles(&mut cx, window)[0], "Commands: Quick Open");
-    // Quick Open from the commands; Escape goes back to them, and again closes the palette.
-    press(&mut cx, window, "enter");
-    assert_eq!(palette_titles(&mut cx, window)[0], "Notes: Ideas");
-    press(&mut cx, window, "escape");
-    assert_eq!(palette_titles(&mut cx, window)[0], "Commands: Quick Open");
+fn the_command_palette_runs_commands() {
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    open_note(&mut cx, window, "Plan");
+    press(&mut cx, window, COMMANDS);
+    assert_eq!(palette_titles(&mut cx, window)[0], "Commands: New Tab");
     press(&mut cx, window, "escape");
     assert!(!palette_is_open(&mut cx, window));
 
-    press(&mut cx, window, command_palette);
-    press(&mut cx, window, "c l o s e enter");
-    let titles =
-        cx.update(|app| window.read(app).unwrap().tabs.iter().map(|t| t.title.clone()).collect::<Vec<_>>());
-    assert_eq!(titles, ["alpha"]);
+    press(&mut cx, window, COMMANDS);
+    press(&mut cx, window, "c l o s e space t a b enter");
+    assert_eq!(tabs(&mut cx, window), ["alpha"]);
+    assert!(notices(&mut cx, window).is_empty());
 }
 
 #[test]
 fn closing_the_palette_gives_the_keyboard_back_to_the_note() {
-    let dir = vault();
-    let (mut cx, window) = open_workbench(dir.path());
-    open(&mut cx, window, "alpha");
-    press(&mut cx, window, if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, QUICK_OPEN);
     press(&mut cx, window, "q escape y");
-    let text = cx.update(|app| window.read(app).unwrap().tabs[0].editor.read(app).doc.text.clone());
-    assert_eq!(text.matches('y').count(), 1, "{text:?}");
-    assert!(!text.contains('q'), "{text:?}");
+    assert_eq!(text(&mut cx, window), "yalpha");
 }

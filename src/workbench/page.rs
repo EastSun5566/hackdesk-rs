@@ -1,0 +1,324 @@
+//! What a pane shows under its tabs: a note's header and editor, the New Tab page, or why there is
+//! no note.
+
+use super::documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Document, Sync};
+use super::{MenuPlace, Workbench};
+use crate::assets::Icon;
+use crate::menu::Menu;
+use crate::theme::{ActiveTheme, Theme};
+use crate::ui::{self, ButtonKind};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, MouseButton, SharedString, Window, div, prelude::*, px,
+};
+use hackdesk_workspace::{PaneId, Tab};
+
+impl Workbench {
+    /// The active tab of a pane.
+    pub(super) fn render_page(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(tab) = self.desk.tabs.pane_tab(pane).cloned() else { return self.render_no_note(cx) };
+        if tab.is_blank() {
+            return self.render_new_tab(cx);
+        }
+        let content = match (self.desk.editor(&tab), self.desk.document(&tab)) {
+            (Some(editor), _) => editor.clone().into_any_element(),
+            (None, Some(Document::Unreadable(error))) => {
+                let id = tab.id;
+                let retry = ui::button("read-again", "Try Again", ButtonKind::Default, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.read_again(id, cx)));
+                message(Icon::CircleAlert, "Cannot open this note", Some(error.clone()), cx)
+                    .child(retry)
+                    .into_any_element()
+            }
+            _ => message(Icon::FileText, "Loading note…", None, cx).into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.render_header(pane, &tab, window, cx))
+            .children(self.render_conflict(&tab, cx))
+            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+
+    /// Where the note is, and what to do with it. The buttons show under the pointer, and while
+    /// there is something to save.
+    fn render_header(
+        &self,
+        pane: PaneId,
+        tab: &Tab,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = cx.colors().clone();
+        let group: SharedString = format!("header-{}", pane.0).into();
+        let folder = match tab.note() {
+            Some(note) => self.tree.note(&note.id).and_then(|n| n.folder.clone()),
+            None => self.desk.selected_folder.clone(),
+        };
+        let mut places = vec![(self.workspace_name(), None)];
+        places.extend(self.tree.path(folder.as_deref()).iter().map(|f| (f.name.clone(), Some(f.id.clone()))));
+        let hover = colors.text_emphasize;
+        let crumbs = places.into_iter().enumerate().flat_map(|(i, (name, folder))| {
+            let crumb = div()
+                .id((gpui::ElementId::from(("crumb", i)), pane.0.to_string()))
+                .flex_none()
+                .max_w(px(200.))
+                .truncate()
+                .hover(move |d| d.text_color(hover))
+                .child(SharedString::from(name))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.show_folder(folder.as_deref(), window, cx)),
+                );
+            [crumb.into_any_element(), div().flex_none().opacity(0.6).child("/").into_any_element()]
+        });
+        let crumbs: Vec<AnyElement> = crumbs.collect();
+        let title = if tab.is_draft() { "Unsaved draft".into() } else { tab.title.clone() };
+        let dirty = self.desk.is_dirty(tab);
+        let saving = self.desk.is_saving(tab);
+        let menu = self.menu.as_ref().filter(|m| m.place == MenuPlace::Note(pane));
+        let menu_open = menu.is_some();
+        let problem =
+            self.desk.saved(tab).is_some_and(|s| matches!(s.sync, Sync::Failed(_) | Sync::Conflict));
+        let shown = dirty || saving || menu_open || problem;
+        let id = tab.id;
+        let tip = match (dirty, tab.is_draft()) {
+            (false, _) => "No unsaved note changes.",
+            (true, true) => "Save draft as note",
+            (true, false) => "Save note",
+        };
+        let save_color = if dirty { colors.primary_default } else { colors.text_subtle };
+        let save_icon = if saving { Icon::LoaderCircle } else { Icon::Save };
+        let can_save = dirty && !saving;
+        let save = div()
+            .id(("save", pane.0 as usize))
+            .flex()
+            .size(px(32.))
+            .items_center()
+            .justify_center()
+            .rounded(px(Theme::RADIUS_SMALL))
+            .when(can_save, |d| d.hover(move |d| d.bg(colors.element_bg_hover)))
+            .when(!can_save, |d| d.opacity(0.65))
+            .child(ui::icon(save_icon, 16, save_color))
+            .tooltip(ui::tooltip(tip, self.keys("save-note", cx).map(Into::into)))
+            .on_click(cx.listener(move |this, _, _, cx| this.save(id, cx)));
+        let more = div()
+            .relative()
+            .child(
+                ui::icon_button(("note-actions", pane.0 as usize), Icon::Ellipsis, 32., 16, true, cx)
+                    .when(menu_open, |b| b.bg(colors.element_bg_hover))
+                    .tooltip(ui::tooltip("More actions", None))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_note_actions(pane, window, cx)),
+                    ),
+            )
+            .children(menu.map(|m| Menu::below(&m.menu, true)));
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(8.))
+            .when(!shown, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
+            .child(save)
+            .when(!tab.is_draft(), |d| d.child(more));
+        div()
+            .group(group)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(50.))
+            .pl(px(16.))
+            .pr(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_color(colors.text_subtle)
+                    .children(crumbs)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(colors.text_default)
+                            .child(SharedString::from(title)),
+                    ),
+            )
+            .child(toolbar)
+    }
+
+    /// Says that a note changed where it is kept while it was edited here, and offers both texts.
+    fn render_conflict(&self, tab: &Tab, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.desk.saved(tab)?.sync, Sync::Conflict) {
+            return None;
+        }
+        let colors = cx.colors().clone();
+        let id = tab.id;
+        let hackmd = self.workspace.is_hackmd();
+        let (text, reload, copy) = match hackmd {
+            true => (CHANGED_ON_HACKMD, "Reload from HackMD", "Open as new draft"),
+            false => (CHANGED_ON_DISK, "Reload from disk", "Save as copy"),
+        };
+        let reload = ui::button("reload-note", reload, ButtonKind::Default, cx)
+            .h(px(28.))
+            .text_size(cx.theme().xs())
+            .on_click(cx.listener(move |this, _, _, cx| this.reload(id, cx)));
+        let copy = ui::button("keep-as-draft", copy, ButtonKind::Default, cx)
+            .h(px(28.))
+            .text_size(cx.theme().xs())
+            .on_click(cx.listener(move |this, _, window, cx| this.keep_as_draft(id, window, cx)));
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .mx(px(16.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_1()
+                .border_color(colors.warning_default.opacity(0.4))
+                .rounded(px(Theme::RADIUS))
+                .bg(colors.warning_soft)
+                .text_color(colors.warning_default)
+                .child(ui::icon(Icon::CircleAlert, 16, colors.warning_default))
+                .child(div().flex_1().min_w(px(160.)).child(text))
+                .child(reload)
+                .child(copy)
+                .into_any_element(),
+        )
+    }
+
+    /// A pane with no tabs.
+    fn render_no_note(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.root.is_none() && !self.workspace.is_hackmd() {
+            let choose = ui::button("choose-folder", "Choose Folder…", ButtonKind::Primary, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.choose_vault(cx)));
+            return message(
+                Icon::FolderOpen,
+                "Open a folder of notes",
+                Some("Markdown files in it stay where they are.".into()),
+                cx,
+            )
+            .child(choose)
+            .into_any_element();
+        }
+        let new = ui::button("empty-new-note", "New Note", ButtonKind::Primary, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.run("new-note", window, cx)));
+        let search = ui::button("empty-search", "Search Notes", ButtonKind::Default, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.search_notes(window, cx)));
+        message(Icon::FileText, "No note selected", None, cx)
+            .child(div().flex().gap(px(8.)).child(new).child(search))
+            .into_any_element()
+    }
+
+    /// The New Tab page: search, a new note, and the notes opened lately.
+    fn render_new_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors().clone();
+        let keys = |id: &str, cx: &mut Context<Self>| {
+            self.keys(id, cx)
+                .map(|keys| div().text_size(cx.theme().xs()).text_color(colors.text_subtle).child(keys))
+        };
+        let row = |id: gpui::ElementId, icon, size: u32, label: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(Theme::RADIUS_SMALL))
+                .hover(move |d| d.bg(colors.element_bg_hover))
+                .child(ui::icon(icon, size, colors.text_subtle))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+        };
+        let search = div()
+            .id("new-tab-search")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(36.))
+            .px(px(12.))
+            .border_1()
+            .border_color(colors.border_default)
+            .rounded(px(Theme::RADIUS_SMALL))
+            .text_color(colors.text_subtle)
+            .hover(move |d| d.bg(colors.element_bg_hover))
+            .child(ui::icon(Icon::Search, 16, colors.text_subtle))
+            .child(div().flex_1().child("Search notes"))
+            .children(keys("open-quick-open", cx))
+            .on_click(cx.listener(|this, _, window, cx| this.run("open-quick-open", window, cx)));
+        let new = row("new-tab-note".into(), Icon::Plus, 16, "New Note".into())
+            .children(keys("new-note", cx))
+            .on_click(cx.listener(|this, _, window, cx| this.run("new-note", window, cx)));
+        let recent: Vec<_> = self.desk.recent.iter().filter_map(|id| self.tree.note(id)).collect();
+        let heading = (!recent.is_empty()).then(|| {
+            div()
+                .px(px(12.))
+                .pt(px(12.))
+                .pb(px(4.))
+                .line_height(px(16.))
+                .text_size(cx.theme().xs())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors.text_subtle)
+                .child("Recently opened")
+        });
+        let notes = recent.into_iter().enumerate().map(|(i, note)| {
+            let id = note.id.clone();
+            row(("recent", i).into(), Icon::FileText, 14, note.title.clone()).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    if let Some(note) = this.note(&id) {
+                        this.desk.tabs.open_in_place(&note, None, None);
+                        this.settle(cx);
+                        this.focus_content(window, cx);
+                    }
+                },
+            ))
+        });
+        let notes: Vec<AnyElement> = notes.map(|n| n.into_any_element()).collect();
+        div()
+            .id("new-tab-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .justify_center()
+            .pt(px(96.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(384.))
+                    .gap(px(12.))
+                    .child(search)
+                    .child(new)
+                    .child(div().children(heading).children(notes)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, _| {})
+            .into_any_element()
+    }
+}
+
+/// An icon and a line or two in the middle of a pane.
+fn message(icon: Icon, title: &'static str, detail: Option<String>, cx: &gpui::App) -> gpui::Div {
+    let colors = cx.colors();
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(px(12.))
+        .px(px(24.))
+        .child(ui::icon(icon, 24, colors.icon_subtle))
+        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+        .children(detail.map(|d| ui::subtle(d, cx).text_size(cx.theme().xs())))
+}

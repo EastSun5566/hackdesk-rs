@@ -1,0 +1,273 @@
+//! The sidebar's tree: folders and notes, sorted and nested into rows. No GUI.
+//!
+//! Folders keep the order their workspace gives them and come before the notes beside them; notes
+//! follow the sort chosen in the view options. A Local Vault and a HackMD workspace both turn into
+//! a [`Tree`], so the sidebar does not know which one it shows.
+
+use crate::hackmd::{self, FolderOrder, FolderPath, folders::FolderNode};
+use crate::vault::{Snapshot, compare_names};
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub id: String,
+    pub title: String,
+    pub folder: Option<String>,
+    /// Milliseconds since 1970.
+    pub updated_at: Option<i64>,
+    pub created_at: Option<i64>,
+}
+
+/// How notes are sorted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    UpdatedNewest,
+    UpdatedOldest,
+    TitleAToZ,
+    TitleZToA,
+    CreatedNewest,
+}
+
+impl Sort {
+    pub const ALL: [Self; 5] =
+        [Self::UpdatedNewest, Self::UpdatedOldest, Self::TitleAToZ, Self::TitleZToA, Self::CreatedNewest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UpdatedNewest => "Recently updated",
+            Self::UpdatedOldest => "Oldest updated",
+            Self::TitleAToZ => "Title A-Z",
+            Self::TitleZToA => "Title Z-A",
+            Self::CreatedNewest => "Created newest",
+        }
+    }
+
+    /// Notes with the same time go by title, and those with the same title by time.
+    pub fn compare(self, a: &Note, b: &Note) -> Ordering {
+        let titles = || compare_names(&a.title, &b.title);
+        let updated = |n: &Note| n.updated_at.unwrap_or(0);
+        let created = |n: &Note| n.created_at.unwrap_or(0);
+        let newest = || updated(b).cmp(&updated(a));
+        match self {
+            Self::UpdatedNewest => newest().then_with(titles),
+            Self::UpdatedOldest => newest().reverse().then_with(titles),
+            Self::TitleAToZ => titles().then_with(newest),
+            Self::TitleZToA => titles().reverse().then_with(newest),
+            Self::CreatedNewest => created(b).cmp(&created(a)).then_with(titles),
+        }
+    }
+}
+
+/// A row of the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// 0 at the top level.
+    pub depth: usize,
+    pub label: String,
+    pub kind: RowKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Folder { id: String, open: bool },
+    Note { id: String, updated_at: Option<i64> },
+}
+
+/// A workspace's folders and notes.
+#[derive(Clone, Debug, Default)]
+pub struct Tree {
+    /// In the order to show them, among folders with the same parent.
+    pub folders: Vec<Folder>,
+    pub notes: Vec<Note>,
+}
+
+impl Tree {
+    /// A Local Vault folder's: folders by name.
+    pub fn from_vault(snapshot: &Snapshot) -> Self {
+        let id = |path: &Option<String>| path.as_ref().map(|p| vault_folder_id(p));
+        let mut folders: Vec<Folder> = snapshot
+            .folders
+            .iter()
+            .map(|f| Folder { id: f.id.clone(), name: f.name.clone(), parent: id(&f.parent_path) })
+            .collect();
+        folders.sort_by(|a, b| compare_names(&a.name, &b.name));
+        let notes = snapshot.notes.iter().map(|n| Note {
+            id: n.id.clone(),
+            title: n.title.clone(),
+            folder: id(&n.parent_path),
+            updated_at: n.updated_at_millis.map(|t| t as i64),
+            created_at: n.created_at_millis.map(|t| t as i64),
+        });
+        Self { folders, notes: notes.collect() }
+    }
+
+    /// A HackMD workspace's: folders in the order saved on HackMD.
+    pub fn from_hackmd(notes: &[hackmd::Note], folders: &[hackmd::Folder], order: &FolderOrder) -> Self {
+        let paths: Vec<FolderPath> = folders
+            .iter()
+            .map(|f| FolderPath {
+                id: f.id.clone(),
+                name: f.name.clone(),
+                icon: f.icon.clone(),
+                color: f.color.clone(),
+                parent_id: f.parent_id.clone(),
+                client_id: f.client_id.clone(),
+            })
+            .collect();
+        let tree = hackmd::folders::build_folder_tree(notes, &paths, Some(order));
+        let mut all = Self::default();
+        for root in &tree.roots {
+            all.add_hackmd(root, None);
+        }
+        all.notes.extend(tree.unfiled.notes.iter().map(|n| hackmd_note(n.note, None)));
+        all
+    }
+
+    fn add_hackmd(&mut self, node: &FolderNode, parent: Option<&str>) {
+        self.folders.push(Folder {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            parent: parent.map(str::to_owned),
+        });
+        self.notes.extend(node.notes.iter().map(|n| hackmd_note(n.note, Some(&node.id))));
+        for child in &node.children {
+            self.add_hackmd(child, Some(&node.id));
+        }
+    }
+
+    pub fn folder(&self, id: &str) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+
+    pub fn note(&self, id: &str) -> Option<&Note> {
+        self.notes.iter().find(|n| n.id == id)
+    }
+
+    /// A folder and the folders around it, outermost first. Empty for no folder.
+    pub fn path(&self, folder: Option<&str>) -> Vec<&Folder> {
+        let mut path = Vec::new();
+        let mut next = folder.and_then(|id| self.folder(id));
+        while let Some(folder) = next {
+            path.push(folder);
+            next = folder.parent.as_deref().and_then(|id| self.folder(id));
+        }
+        path.reverse();
+        path
+    }
+
+    /// The rows, top to bottom. Folders are closed unless `open` has them.
+    pub fn rows(&self, open: &HashSet<String>, sort: Sort) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut notes: Vec<&Note> = self.notes.iter().collect();
+        notes.sort_by(|a, b| sort.compare(a, b));
+        self.add_rows(None, 0, open, &notes, &mut rows);
+        rows
+    }
+
+    fn add_rows(
+        &self,
+        parent: Option<&str>,
+        depth: usize,
+        open: &HashSet<String>,
+        notes: &[&Note],
+        rows: &mut Vec<Row>,
+    ) {
+        for folder in self.folders.iter().filter(|f| f.parent.as_deref() == parent) {
+            let is_open = open.contains(&folder.id);
+            let kind = RowKind::Folder { id: folder.id.clone(), open: is_open };
+            rows.push(Row { depth, label: folder.name.clone(), kind });
+            if is_open {
+                self.add_rows(Some(&folder.id), depth + 1, open, notes, rows);
+            }
+        }
+        for note in notes.iter().filter(|n| n.folder.as_deref() == parent) {
+            let kind = RowKind::Note { id: note.id.clone(), updated_at: note.updated_at };
+            let label = if note.title.trim().is_empty() { "Untitled".into() } else { note.title.clone() };
+            rows.push(Row { depth, label, kind });
+        }
+    }
+}
+
+fn hackmd_note(note: &hackmd::Note, folder: Option<&str>) -> Note {
+    Note {
+        id: note.id.clone(),
+        title: note.title.clone(),
+        folder: folder.map(str::to_owned),
+        updated_at: note.updated_at_millis,
+        created_at: note.created_at_millis,
+    }
+}
+
+/// The id of a Local Vault folder, by its path in the vault.
+pub fn vault_folder_id(relative_path: &str) -> String {
+    format!("local-folder:{relative_path}")
+}
+
+/// The path in the vault of a folder id from [`vault_folder_id`].
+pub fn vault_folder_path(id: &str) -> Option<&str> {
+    id.strip_prefix("local-folder:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(id: &str, title: &str, folder: Option<&str>, updated: i64, created: i64) -> Note {
+        Note {
+            id: id.into(),
+            title: title.into(),
+            folder: folder.map(Into::into),
+            updated_at: Some(updated),
+            created_at: Some(created),
+        }
+    }
+
+    fn tree() -> Tree {
+        let folder = |id: &str, parent: Option<&str>| Folder {
+            id: id.into(),
+            name: id.into(),
+            parent: parent.map(Into::into),
+        };
+        Tree {
+            folders: vec![folder("b", None), folder("a", None), folder("b1", Some("b"))],
+            notes: vec![
+                note("1", "beta", None, 1, 9),
+                note("2", "Alpha", None, 1, 8),
+                note("3", "", Some("b1"), 5, 1),
+                note("4", "zed", None, 7, 1),
+            ],
+        }
+    }
+
+    fn labels(open: &[&str], sort: Sort) -> Vec<String> {
+        let open = open.iter().map(|s| s.to_string()).collect();
+        tree().rows(&open, sort).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.label)).collect()
+    }
+
+    #[test]
+    fn folders_keep_their_order_and_come_before_sorted_notes() {
+        assert_eq!(labels(&[], Sort::UpdatedNewest), ["b", "a", "zed", "Alpha", "beta"]);
+        assert_eq!(labels(&["b", "b1"], Sort::UpdatedNewest)[..3], ["b", ">b1", ">>Untitled"]);
+        assert_eq!(labels(&[], Sort::UpdatedOldest)[2..], ["Alpha", "beta", "zed"]);
+        assert_eq!(labels(&[], Sort::TitleAToZ)[2..], ["Alpha", "beta", "zed"]);
+        assert_eq!(labels(&[], Sort::TitleZToA)[2..], ["zed", "beta", "Alpha"]);
+        assert_eq!(labels(&[], Sort::CreatedNewest)[2..], ["beta", "Alpha", "zed"]);
+    }
+
+    #[test]
+    fn a_path_runs_from_the_outermost_folder() {
+        let tree = tree();
+        let names: Vec<_> = tree.path(Some("b1")).iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["b", "b1"]);
+        assert!(tree.path(None).is_empty());
+    }
+}

@@ -89,14 +89,13 @@ fn workbench_shot(mode: ThemeMode, name: &str) {
     cx.update(|app| {
         window
             .update(app, |w, window, cx| {
-                w.toggle_folder("Projects", cx);
-                let ids: Vec<String> = w.snapshot().unwrap().notes.iter().map(|n| n.id.clone()).collect();
-                for id in ids.iter().rev() {
-                    w.open_note(id, window, cx);
+                w.toggle_folder("local-folder:Projects", cx);
+                let mut notes = w.tree().notes.clone();
+                // The sample last, so it is the open one.
+                notes.sort_by_key(|n| n.title == "HackDesk on GPUI");
+                for note in notes {
+                    w.open_note(&note.id, window, cx);
                 }
-                let sample = w.tabs.iter().position(|t| t.title == "HackDesk on GPUI").unwrap();
-                let id = w.tabs[sample].note_id.clone();
-                w.open_note(&id, window, cx);
             })
             .unwrap()
     });
@@ -183,14 +182,17 @@ fn note_dialogs_screenshot() {
             .update(app, |w, window, cx| {
                 let id = w.snapshot().unwrap().notes[0].id.clone();
                 w.open_note(&id, window, cx);
-                w.ask_rename(window, cx);
+                w.ask_rename(&id, window, cx);
             })
             .unwrap()
     });
     common::redraw(&mut cx, window);
     save(&cx.capture_screenshot(window.into()).expect("headless renderer available"), "rename-note");
     common::press(&mut cx, window, "escape");
-    cx.update(|app| window.update(app, |w, window, cx| w.ask_delete(window, cx)).unwrap());
+    common::workbench::update(&mut cx, window, |w, window, cx| {
+        let id = w.active_note_id().unwrap();
+        w.ask_delete(&id, window, cx);
+    });
     common::redraw(&mut cx, window);
     save(&cx.capture_screenshot(window.into()).expect("headless renderer available"), "delete-note");
 }

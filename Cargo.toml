@@ -32,6 +32,7 @@ hackdesk-search = { path = "crates/search" }
 hackdesk-settings = { path = "crates/settings" }
 hackdesk-theme = { path = "crates/theme" }
 hackdesk-vault = { path = "crates/vault" }
+hackdesk-workspace = { path = "crates/workspace" }
 # The local time, for `[time=]` completions.
 jiff = "0.2"
 # Rich blocks drawn as pictures: Mermaid with pele-rs (a Rust port of the pele renderer HackDesk

@@ -5,7 +5,7 @@
 //! the choice ([`DialogEvent`]); the workbench does the work.
 
 use crate::text_field::TextField;
-use crate::theme::{ActiveTheme, Theme};
+
 use crate::ui::{self, ButtonKind};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton, Render,
@@ -33,9 +33,8 @@ pub struct Dialog {
     description: SharedString,
     /// The text box, for a dialog that asks for text.
     field: Option<Entity<TextField>>,
-    /// What the action applies to, such as a note's title, shown in a box.
-    detail: Option<SharedString>,
     action: SharedString,
+    cancel: SharedString,
     /// The action destroys something, so its button is red.
     destructive: bool,
 }
@@ -57,17 +56,16 @@ impl Dialog {
             title: title.into(),
             description: description.into(),
             field: Some(field),
-            detail: None,
             action: action.into(),
+            cancel: "Cancel".into(),
             destructive: false,
         }
     }
 
-    /// A dialog that asks to confirm an action that destroys `detail`.
+    /// A dialog that asks before an action that loses something.
     pub fn confirm(
         title: impl Into<SharedString>,
         description: impl Into<SharedString>,
-        detail: impl Into<SharedString>,
         action: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -76,10 +74,16 @@ impl Dialog {
             title: title.into(),
             description: description.into(),
             field: None,
-            detail: Some(detail.into()),
             action: action.into(),
+            cancel: "Cancel".into(),
             destructive: true,
         }
+    }
+
+    /// Names the button that changes nothing, such as "Keep Editing".
+    pub fn cancel_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.cancel = label.into();
+        self
     }
 
     /// The text box's text; empty without one.
@@ -116,19 +120,8 @@ impl Render for Dialog {
         let kind = if self.destructive { ButtonKind::Danger } else { ButtonKind::Primary };
         let action = ui::button("dialog-action", self.action.clone(), kind, cx)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.confirm_now(cx)));
-        let cancel = ui::button("dialog-cancel", "Cancel", ButtonKind::Default, cx)
+        let cancel = ui::button("dialog-cancel", self.cancel.clone(), ButtonKind::Default, cx)
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancelled)));
-        let detail = self.detail.clone().map(|detail| {
-            div()
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(Theme::RADIUS))
-                .border_1()
-                .border_color(cx.colors().border_default)
-                .bg(cx.colors().background_muted)
-                .truncate()
-                .child(detail)
-        });
         let field = self.field.clone().map(|field| ui::input(field, cx));
         ui::panel("dialog", cx)
             .key_context("Dialog")
@@ -142,7 +135,6 @@ impl Render for Dialog {
             .p(px(20.))
             .child(div().text_size(px(17.)).child(self.title.clone()))
             .child(ui::subtle(self.description.clone(), cx))
-            .children(detail)
             .children(field)
             .child(div().flex().justify_end().gap(px(8.)).child(cancel).child(action))
     }

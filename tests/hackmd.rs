@@ -2,23 +2,20 @@
 
 mod common;
 
+use common::workbench::{is_dirty, notices, read, rows, tabs, text, update};
 use common::{open_workbench, press, redraw};
 use futures::channel::oneshot;
 use gpui::{HeadlessAppContext, WindowHandle};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
-use hackdesk_rs::palette::Mode;
-use hackdesk_rs::workbench::{CHANGED_ON_HACKMD, LOCAL_ONLY, Workbench};
+use hackdesk_rs::workbench::Workbench;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-const SWITCH: &str = if cfg!(target_os = "macos") { "cmd-shift-o" } else { "ctrl-shift-o" };
 const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
-const QUICK_OPEN: &str = if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" };
 const NEW_NOTE: &str = if cfg!(target_os = "macos") { "cmd-n" } else { "ctrl-n" };
-const CLOSE: &str = if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" };
 
 /// A note on the fake HackMD: its team (`None` for My Workspace), title, content and version.
 #[derive(Clone)]
@@ -95,6 +92,17 @@ impl FakeHackmd {
             (Method::Get, "/teams") => {
                 json_response(json!([{"id": "lab-id", "path": "lab", "name": "Lab"}]), None)
             }
+            (Method::Get, "/folders") => json_response(json!([]), None),
+            (Method::Get, "/folders/folder-order") => json_response(json!({}), None),
+            (Method::Post, "/notes") => {
+                let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+                let content = body["content"].as_str().unwrap().to_owned();
+                notes.insert(
+                    "n9".into(),
+                    Stored { team, title: "Draft", content: content.clone(), version: 1 },
+                );
+                json_response(json!({"id": "n9", "title": "Draft", "content": content}), None)
+            }
             (Method::Get, "/notes") => {
                 let list: Vec<Value> = notes
                     .iter()
@@ -164,76 +172,39 @@ fn signed_in() -> (tempfile::TempDir, FakeHackmd, HeadlessAppContext, WindowHand
     (dir, fake, cx, window)
 }
 
-fn update<R>(
-    cx: &mut HeadlessAppContext,
-    window: WindowHandle<Workbench>,
-    f: impl FnOnce(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) -> R,
-) -> R {
-    let result = cx.update(|app| window.update(app, f).unwrap());
-    redraw(cx, window);
-    result
-}
-
-fn read<R>(
-    cx: &mut HeadlessAppContext,
-    window: WindowHandle<Workbench>,
-    f: impl FnOnce(&Workbench, &gpui::App) -> R,
-) -> R {
-    cx.update(|app| f(window.read(app).unwrap(), app))
-}
-
-fn labels(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Vec<String> {
-    read(cx, window, |w, _| w.rows().into_iter().map(|r| r.label).collect())
-}
-
-fn status(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Option<String> {
-    read(cx, window, |w, _| w.status().map(str::to_owned))
-}
-
-fn is_dirty(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> bool {
-    read(cx, window, |w, app| w.tabs[w.active.unwrap()].editor.read(app).is_dirty())
-}
-
 /// Switches to My Workspace and opens the note "Plan".
 fn open_plan(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) {
-    update(cx, window, |w, window, cx| w.switch_workspace(Workspace::personal(), window, cx));
+    update(cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
     update(cx, window, |w, window, cx| w.open_note("n1", window, cx));
 }
 
 #[test]
 fn the_switcher_lists_the_hackmd_workspaces_and_shows_their_notes() {
     let (_dir, _fake, mut cx, window) = signed_in();
-    let names =
-        read(&mut cx, window, |w, _| w.workspaces().iter().map(|w| w.name().to_owned()).collect::<Vec<_>>());
-    assert_eq!(names, ["Local Vault", "My Workspace", "Lab"]);
+    let workspaces = read(&mut cx, window, |w, _| w.hackmd_workspaces());
+    assert_eq!(workspaces.iter().map(Workspace::name).collect::<Vec<_>>(), ["My Workspace", "Lab"]);
+    let lab = workspaces[1].clone();
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(lab, cx));
+    assert_eq!(rows(&mut cx, window), ["Lab notes"]);
 
-    press(&mut cx, window, SWITCH);
-    let mode = read(&mut cx, window, |w, app| w.palette().map(|p| p.read(app).mode));
-    assert_eq!(mode, Some(Mode::Workspaces));
-    press(&mut cx, window, "down down enter");
-    assert_eq!(read(&mut cx, window, |w, _| w.workspace().name().to_owned()), "Lab");
-    assert_eq!(labels(&mut cx, window), ["Lab notes"]);
-
-    update(&mut cx, window, |w, window, cx| w.switch_workspace(Workspace::personal(), window, cx));
-    assert_eq!(labels(&mut cx, window), ["Plan", "Diary"]);
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    let mut titles = rows(&mut cx, window);
+    titles.sort();
+    assert_eq!(titles, ["Diary", "Plan"]);
     update(&mut cx, window, |w, window, cx| w.open_note("n2", window, cx));
-    let (title, text) = read(&mut cx, window, |w, app| {
-        let tab = &w.tabs[w.active.unwrap()];
-        (tab.title.clone(), tab.editor.read(app).doc.text.clone())
-    });
-    assert_eq!((title.as_str(), text.as_str()), ("Diary", "# Diary\n"));
+    assert_eq!(text(&mut cx, window), "# Diary\n");
 
-    update(&mut cx, window, |w, window, cx| w.switch_workspace(Workspace::Local, window, cx));
-    assert!(read(&mut cx, window, |w, _| w.tabs.is_empty()));
-    assert_eq!(labels(&mut cx, window), Vec::<String>::new());
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::Local, cx));
+    assert!(tabs(&mut cx, window).is_empty(), "each workspace has its own tabs");
+    assert!(rows(&mut cx, window).is_empty());
 }
 
 #[test]
 fn without_a_token_only_the_local_vault_is_offered() {
     let dir = tempfile::tempdir().unwrap();
     let (mut cx, window) = open_workbench(dir.path());
-    let names = read(&mut cx, window, |w, _| w.workspaces());
-    assert_eq!(names, [Workspace::Local]);
+    assert!(read(&mut cx, window, |w, _| w.account().is_none()));
+    assert_eq!(read(&mut cx, window, |w, _| w.workspace().clone()), Workspace::Local);
 }
 
 #[test]
@@ -244,7 +215,7 @@ fn a_save_sends_the_text_unless_the_note_changed_on_hackmd() {
     press(&mut cx, window, SAVE);
     assert_eq!(fake.content("n1"), "x# Plan\n");
     assert!(!is_dirty(&mut cx, window));
-    assert_eq!(status(&mut cx, window), None);
+    assert!(notices(&mut cx, window).is_empty());
 
     // The save read the note again for its new ETag, so a second save sends again.
     press(&mut cx, window, "y");
@@ -256,48 +227,33 @@ fn a_save_sends_the_text_unless_the_note_changed_on_hackmd() {
     press(&mut cx, window, SAVE);
     assert_eq!(fake.content("n1"), "theirs");
     assert!(is_dirty(&mut cx, window));
-    assert_eq!(status(&mut cx, window), Some(format!("Not saved: {CHANGED_ON_HACKMD}")));
+    assert_eq!(text(&mut cx, window), "xyz# Plan\n");
     let patches = fake.requests().iter().filter(|r| r.starts_with("Patch")).count();
     assert_eq!(patches, 2);
 }
 
 #[test]
-fn a_changed_tab_saves_before_it_closes_and_keeps_the_workspace_until_then() {
+fn unsaved_text_waits_in_its_workspace_while_another_is_open() {
     let (_dir, fake, mut cx, window) = signed_in();
     open_plan(&mut cx, window);
     press(&mut cx, window, "x");
-
-    update(&mut cx, window, |w, window, cx| w.switch_workspace(Workspace::Local, window, cx));
-    assert_eq!(read(&mut cx, window, |w, _| w.workspace().clone()), Workspace::personal());
-    assert_eq!(status(&mut cx, window).as_deref(), Some("Save the open notes before switching workspaces."));
-
-    press(&mut cx, window, CLOSE);
-    assert_eq!(fake.content("n1"), "x# Plan\n");
-    assert!(read(&mut cx, window, |w, _| w.tabs.is_empty()));
-
-    // A tab whose save fails stays open with its text.
-    update(&mut cx, window, |w, window, cx| w.open_note("n1", window, cx));
-    fake.edit_elsewhere("n1", "theirs");
-    press(&mut cx, window, "y");
-    press(&mut cx, window, CLOSE);
-    assert_eq!(read(&mut cx, window, |w, _| w.tabs.len()), 1);
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::Local, cx));
+    assert_eq!(fake.content("n1"), "# Plan\n");
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    assert_eq!(text(&mut cx, window), "x# Plan\n");
     assert!(is_dirty(&mut cx, window));
 }
 
 #[test]
-fn local_vault_actions_say_they_are_not_here_yet() {
-    let (_dir, _fake, mut cx, window) = signed_in();
+fn a_new_note_is_created_on_hackmd_when_it_is_saved() {
+    let (_dir, fake, mut cx, window) = signed_in();
     open_plan(&mut cx, window);
-    press(&mut cx, window, QUICK_OPEN);
-    assert!(read(&mut cx, window, |w, _| w.palette().is_none()));
-    assert_eq!(status(&mut cx, window).as_deref(), Some(LOCAL_ONLY));
-
-    update(&mut cx, window, |w, window, cx| w.switch_workspace(Workspace::Local, window, cx));
-    update(&mut cx, window, |w, window, cx| w.switch_workspace(Workspace::personal(), window, cx));
-    assert_eq!(status(&mut cx, window), None);
     press(&mut cx, window, NEW_NOTE);
-    assert!(read(&mut cx, window, |w, _| w.tabs.is_empty()));
-    assert_eq!(status(&mut cx, window).as_deref(), Some(LOCAL_ONLY));
+    press(&mut cx, window, "h i");
+    assert!(!fake.requests().iter().any(|r| r.starts_with("Post")));
+    press(&mut cx, window, SAVE);
+    assert_eq!(fake.content("n9"), "hi");
+    assert!(!is_dirty(&mut cx, window));
 }
 
 #[test]
@@ -317,13 +273,13 @@ fn edits_made_while_saving_stay_unsaved() {
     fake.hold();
     press(&mut cx, window, "x");
     press(&mut cx, window, SAVE);
-    assert_eq!(status(&mut cx, window).as_deref(), Some("Saving…"));
+    assert!(read(&mut cx, window, |w, _| w.desk.is_saving(w.desk.tabs.active_tab().unwrap())));
     press(&mut cx, window, "y");
     fake.release();
     redraw(&mut cx, window);
     assert_eq!(fake.content("n1"), "x# Plan\n");
     assert!(is_dirty(&mut cx, window));
-    assert_eq!(status(&mut cx, window), None);
+    assert!(notices(&mut cx, window).is_empty());
 }
 
 /// Writes `.local/shots/hackmd-workspace.png` and `settings-hackmd.png`.

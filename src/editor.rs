@@ -157,7 +157,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(pick("cmd-down", "ctrl-end"), DocumentEnd, editor),
         KeyBinding::new(pick("cmd-shift-up", "ctrl-shift-home"), SelectDocumentStart, editor),
         KeyBinding::new(pick("cmd-shift-down", "ctrl-shift-end"), SelectDocumentEnd, editor),
-        KeyBinding::new(secondary!("s"), Save, editor),
+        // In the workbench, saving is a command with keys of its own.
+        KeyBinding::new(secondary!("s"), Save, Some("Editor && !Workbench")),
         // CodeMirror's completion keys: Ctrl-Space on every platform, and Alt-` on macOS.
         KeyBinding::new("ctrl-space", ShowCompletions, editor),
         KeyBinding::new("alt-`", ShowCompletions, editor),
@@ -247,6 +248,31 @@ impl Editor {
             host: Box::new(LocalHost),
             lines,
         }
+    }
+
+    /// Shows `text`, as another tab of the same note has it now. The cursor stays where it was in
+    /// the text, and the change can be undone here too. Emits no event.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let old = &self.doc.text;
+        if old == text {
+            return;
+        }
+        // Only the part that differs changes, so a cursor outside it does not move.
+        let common = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            a.take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
+        };
+        let start = common(&mut old.chars().zip(text.chars()));
+        let end = common(&mut old[start..].chars().rev().zip(text[start..].chars().rev()));
+        let (old_end, new_end) = (old.len() - end, text.len() - end);
+        let cursor = match self.doc.cursor() {
+            cursor if cursor >= old_end => cursor - old_end + new_end,
+            cursor => cursor.min(start),
+        };
+        self.doc.replace(start..old_end, &text[start..new_end], crate::document::EditKind::Other);
+        self.doc.move_to(cursor, false);
+        self.menu = None;
+        self.analysis = markdown::analyze_cached(&self.doc.text, &mut self.lines);
+        cx.notify();
     }
 
     /// Lets completions read notes, tags and the user from the app.
@@ -685,10 +711,12 @@ impl Render for Editor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(
                 div()
-                    .max_w(px(760.))
+                    // HackDesk's column: 690 px of text, or the pane less 30 px on each side.
+                    .max_w(px(750.))
                     .mx_auto()
-                    .px(px(40.))
-                    .py(px(32.))
+                    .px(px(30.))
+                    .pt(px(24.))
+                    .pb(window.viewport_size().height * 0.36)
                     .child(EditorElement { editor: cx.entity() }),
             )
             .children(self.render_menu(cx))
