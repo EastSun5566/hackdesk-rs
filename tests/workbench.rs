@@ -317,7 +317,7 @@ fn closing_the_palette_gives_the_keyboard_back_to_the_note() {
 fn a_link_finds_the_other_notes_of_the_folder() {
     let (_dir, mut cx, window) = empty();
     open_note(&mut cx, window, "alpha");
-    press(&mut cx, window, "space [ x right ( I d e");
+    press(&mut cx, window, "end space [ x right ( I d e");
     press(&mut cx, window, "enter");
     assert_eq!(text(&mut cx, window), "alpha [x](./Projects/Ideas.md)");
 }
