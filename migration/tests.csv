@@ -429,7 +429,7 @@ app-and-os,unit,electron/src/main/dock-menu.test.ts,"buildDockMenuTemplate > lea
 app-and-os,unit,electron/src/main/dock-menu.test.ts,updateDockMenu > sets the dock menu on macOS,todo,
 app-and-os,unit,electron/src/main/dock-menu.test.ts,updateDockMenu > does nothing without a dock,todo,
 local-vault,unit,electron/src/main/folder-picker.test.ts,"folder picker > browses folders, resolving links and sorting dotfiles last",todo,
-local-vault,unit,electron/src/main/folder-picker.test.ts,folder picker > rejects picker paths that are not openable folders,todo,
+local-vault,unit,electron/src/main/folder-picker.test.ts,folder picker > rejects picker paths that are not openable folders,done,crates/vault/src/service/tests.rs::the_picker_refuses_paths_that_are_not_folders
 local-vault,unit,electron/src/main/folder-picker.test.ts,folder picker > creates one folder and rejects the rest,todo,
 app-and-os,unit,electron/src/main/global-shortcuts.test.ts,quick capture global shortcut > registers Control+Alt+H by default and toggles quick capture when triggered,todo,
 app-and-os,unit,electron/src/main/global-shortcuts.test.ts,quick capture global shortcut > logs a warning when registration fails without throwing,todo,
@@ -1219,56 +1219,56 @@ slides-and-books,unit,plugins/hackdesk.slides/render-slides.test.ts,"renderSlide
 slides-and-books,unit,plugins/hackdesk.slides/render-slides.test.ts,renderSlides > keeps speaker notes in a hidden aside,todo,
 slides-and-books,unit,plugins/hackdesk.slides/render-slides.test.ts,renderSlides > turns single newlines into line breaks unless the deck turns them off,todo,
 slides-and-books,unit,plugins/hackdesk.slides/themes.test.ts,has the themes the editor suggests,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > scans markdown notes, ignores hidden metadata, and rebuilds a manifest",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > scans with filesystem calls per folder and note, not per file or path segment",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > skips notes whose folder is swapped for a symlink after the folder was checked,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > creates notes with collision-safe names and preserves stable IDs after reads,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > loads note-relative images, URL-encoded filenames and parent folders without scanning notes",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > rejects unsafe paths, missing or non-image files and oversized images",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects symlink images and symlink directories,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > rejects stale note paths and vault identities, including a vault forgotten during a read",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > reads, saves and renames a note in a configured folder that is not active",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > creates notes and folders in the folder a call names, not the active one",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > measures what choosing a folder would scan, and stops at the limit",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > does not return an image that changes during its read,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > preserves IDs for external rename, move and folder rename across scans and reads",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rescans stale manifest paths inside read and write operations before watcher delivery,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > keeps a moved note ID when its old path is recreated with %s,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > does not confuse identical-content notes, copies, or delete-and-create operations",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > never matches hard links or a rename with changed content,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > keeps same-path IDs through normal edits and atomic replacement, then uses the refreshed identity for moves",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > does not guess missing or invalid file identities, but fills them on a successful same-path scan: %j",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > upgrades legacy manifest entries without changing IDs,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > skips an oversized Markdown file without hiding the rest of the vault, and keeps its ID",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > retries an unstable scan once and never writes a partial manifest,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > bounds overlapping file reads while still scanning every note,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > drains started reads before a failed scan releases the vault queue,todo,
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > scans markdown notes, ignores hidden metadata, and rebuilds a manifest",done,crates/vault/src/service/tests.rs::a_scan_lists_notes_skips_metadata_and_writes_the_manifest
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > scans with filesystem calls per folder and note, not per file or path segment",done,crates/vault/src/service/tests.rs::a_scan_makes_calls_per_folder_and_note_not_per_file_or_segment
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > skips notes whose folder is swapped for a symlink after the folder was checked,done,crates/vault/src/service/tests.rs::notes_in_a_folder_swapped_for_a_link_mid_scan_are_not_read
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > creates notes with collision-safe names and preserves stable IDs after reads,done,crates/vault/src/service/tests.rs::new_notes_get_free_names_and_keep_their_ids
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > loads note-relative images, URL-encoded filenames and parent folders without scanning notes",done,crates/vault/src/service/tests.rs::images_load_relative_to_the_note_without_reading_notes
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > rejects unsafe paths, missing or non-image files and oversized images",done,crates/vault/src/service/tests.rs::unsafe_missing_non_image_and_oversized_images_are_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects symlink images and symlink directories,done,crates/vault/src/service/tests.rs::images_through_links_are_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > rejects stale note paths and vault identities, including a vault forgotten during a read",done,crates/vault/src/service/tests.rs::stale_image_contexts_are_refused_even_mid_read
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > reads, saves and renames a note in a configured folder that is not active",done,crates/vault/src/service/tests.rs::notes_in_a_configured_folder_that_is_not_active_still_work
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > creates notes and folders in the folder a call names, not the active one",done,crates/vault/src/service/tests.rs::calls_that_name_a_folder_use_it_not_the_active_one
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > measures what choosing a folder would scan, and stops at the limit",done,crates/vault/src/service/tests.rs::measuring_counts_what_a_scan_would_read_and_stops_at_the_limit
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > does not return an image that changes during its read,done,crates/vault/src/service/tests.rs::an_image_that_changes_while_read_is_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > preserves IDs for external rename, move and folder rename across scans and reads",done,crates/vault/src/service/tests.rs::ids_survive_renames_and_moves_made_outside_hackdesk
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rescans stale manifest paths inside read and write operations before watcher delivery,done,crates/vault/src/service/tests.rs::reads_and_writes_rescan_a_stale_path
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > keeps a moved note ID when its old path is recreated with %s,done,crates/vault/src/service/tests.rs::a_moved_note_keeps_its_id_when_its_old_path_is_reused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > does not confuse identical-content notes, copies, or delete-and-create operations",done,crates/vault/src/service/tests.rs::identical_content_copies_and_recreated_files_get_their_own_ids
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > never matches hard links or a rename with changed content,done,crates/vault/src/service/tests.rs::hard_links_and_edited_renames_never_match
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > keeps same-path IDs through normal edits and atomic replacement, then uses the refreshed identity for moves",done,crates/vault/src/service/tests.rs::edits_and_atomic_replacement_keep_the_id_and_refresh_the_identity
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > does not guess missing or invalid file identities, but fills them on a successful same-path scan: %j",done,crates/vault/src/service/tests.rs::missing_or_invalid_identities_are_never_guessed_but_get_filled
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > upgrades legacy manifest entries without changing IDs,done,crates/vault/src/service/tests.rs::legacy_manifest_entries_are_upgraded_and_keep_their_ids
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > skips an oversized Markdown file without hiding the rest of the vault, and keeps its ID",done,crates/vault/src/service/tests.rs::an_oversized_note_is_skipped_alone_and_keeps_its_id
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > retries an unstable scan once and never writes a partial manifest,done,crates/vault/src/service/tests.rs::an_unstable_scan_retries_once_and_writes_no_manifest
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > bounds overlapping file reads while still scanning every note,done,crates/vault/src/service/tests.rs::at_most_16_notes_are_read_at_once
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > drains started reads before a failed scan releases the vault queue,done,crates/vault/src/service/tests.rs::a_failed_scan_waits_for_started_reads
 local-vault,unit,plugins/hackdesk.vault/files.test.ts,"the files of a Local Vault > reads many notes for search, and leaves out those it cannot",todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects stale writes when the file changed on disk,todo,
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects stale writes when the file changed on disk,done,crates/vault/src/service/tests.rs::a_save_is_refused_when_the_file_changed_on_disk
 local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > takes a file that already has the very text as written,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > writes atomically when the expected revision matches,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > saves a changed title and content in one operation,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > does not rename a note when its content cannot be written,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > moves deleted notes to the provided trash implementation,todo,
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > writes atomically when the expected revision matches,done,crates/vault/src/service/tests.rs::a_save_writes_when_the_revision_matches
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > saves a changed title and content in one operation,done,crates/vault/src/service/tests.rs::a_save_can_rename_too
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > does not rename a note when its content cannot be written,done,crates/vault/src/service/tests.rs::a_failed_save_does_not_rename
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > moves deleted notes to the provided trash implementation,done,crates/vault/src/service/tests.rs::deleted_notes_go_to_the_trash_given
 local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > reveals only paths inside a local vault,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > imports attachments beside the note and returns an encoded relative link,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > fails explicitly when the manifest is corrupt,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > returns the created folder identity when another parent has the same folder name,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects ignored folder names before changing the filesystem,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects root folder mutations for %j before changing files,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects reserved folder name %j before creating or renaming,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects a child path that resolves to the canonical vault root,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects dot segments in mutation parent paths before changing files,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > allows creating at the root and moving children into it,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > preserves descendant note ids when a folder is renamed,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > serializes scans and manifest mutations for the same vault,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > continues queued vault operations after an earlier operation fails,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects mutations through a symlink inside the vault,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects linked destinations before creating directories or moving notes,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects a linked attachment directory without writing outside the vault,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects linked manifest storage without changing external metadata,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects symlink aliases inside the vault and linked folder deletion,todo,
-local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > does not recreate a missing configured vault path,todo,
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > imports attachments beside the note and returns an encoded relative link,done,crates/vault/src/service/tests.rs::attachments_go_beside_the_note_with_an_encoded_link
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > fails explicitly when the manifest is corrupt,done,crates/vault/src/service/tests.rs::a_corrupt_manifest_is_an_error
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > returns the created folder identity when another parent has the same folder name,done,crates/vault/src/service/tests.rs::a_created_folder_is_found_by_its_full_path
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects ignored folder names before changing the filesystem,done,crates/vault/src/service/tests.rs::skipped_folder_names_are_refused_before_any_change
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects root folder mutations for %j before changing files,done,crates/vault/src/service/tests.rs::the_root_itself_cannot_be_renamed_moved_or_deleted
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects reserved folder name %j before creating or renaming,done,crates/vault/src/service/tests.rs::dot_names_are_refused_before_creating_or_renaming
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects a child path that resolves to the canonical vault root,done,crates/vault/src/service/tests.rs::a_child_that_resolves_to_the_root_is_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects dot segments in mutation parent paths before changing files,done,crates/vault/src/service/tests.rs::dot_segments_in_parent_paths_are_refused_before_any_change
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > allows creating at the root and moving children into it,done,crates/vault/src/service/tests.rs::folders_and_notes_can_be_created_at_and_moved_to_the_root
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > preserves descendant note ids when a folder is renamed,done,crates/vault/src/service/tests.rs::renaming_a_folder_keeps_the_ids_inside
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > serializes scans and manifest mutations for the same vault,done,crates/vault/src/service/tests.rs::scans_and_changes_to_one_folder_run_one_at_a_time
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > continues queued vault operations after an earlier operation fails,done,crates/vault/src/service/tests.rs::a_failed_operation_does_not_block_the_next
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects mutations through a symlink inside the vault,done,crates/vault/src/service/tests.rs::changes_through_a_link_in_the_folder_are_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects linked destinations before creating directories or moving notes,done,crates/vault/src/service/tests.rs::linked_destinations_are_refused_before_creating_or_moving
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects a linked attachment directory without writing outside the vault,done,crates/vault/src/service/tests.rs::a_linked_attachments_folder_is_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects linked manifest storage without changing external metadata,done,crates/vault/src/service/tests.rs::a_linked_manifest_folder_is_refused
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > rejects symlink aliases inside the vault and linked folder deletion,done,crates/vault/src/service/tests.rs::links_to_folders_inside_the_vault_are_refused_too
+local-vault,unit,plugins/hackdesk.vault/files.test.ts,the files of a Local Vault > does not recreate a missing configured vault path,done,crates/vault/src/service/tests.rs::a_missing_folder_is_not_recreated
 local-vault,unit,plugins/hackdesk.vault/main.test.ts,"the Local Vault > gives what a folder holds, by its id in Settings or its own",todo,
 local-vault,unit,plugins/hackdesk.vault/main.test.ts,"the Local Vault > follows a folder once it was read, and tells of what others change",todo,
 local-vault,unit,plugins/hackdesk.vault/main.test.ts,the Local Vault > follows no folder that cannot be read,todo,
@@ -1280,9 +1280,9 @@ local-vault,unit,plugins/hackdesk.vault/main.test.ts,the Local Vault > reads man
 local-vault,unit,plugins/hackdesk.vault/main.test.ts,"the Local Vault > hears nothing of its own change, and looks again when one failed",todo,
 local-vault,unit,plugins/hackdesk.vault/main.test.ts,the Local Vault > stops following only the folder that was removed,todo,
 local-vault,unit,plugins/hackdesk.vault/main.test.ts,the Local Vault > does not follow a removed folder again when a change there ends,todo,
-local-vault,unit,plugins/hackdesk.vault/watch.test.ts,watching a Local Vault > ignores scanner-excluded directories without scheduling a scan,todo,
-local-vault,unit,plugins/hackdesk.vault/watch.test.ts,watching a Local Vault > keeps conservative debounced scans for event filename %s,todo,
-local-vault,unit,plugins/hackdesk.vault/watch.test.ts,watching a Local Vault > refreshes once after filesystem events arrive while the watcher is paused,todo,
+local-vault,unit,plugins/hackdesk.vault/watch.test.ts,watching a Local Vault > ignores scanner-excluded directories without scheduling a scan,done,crates/vault/src/watch.rs::changes_in_skipped_folders_schedule_nothing
+local-vault,unit,plugins/hackdesk.vault/watch.test.ts,watching a Local Vault > keeps conservative debounced scans for event filename %s,done,crates/vault/src/watch.rs::other_changes_scan_150_ms_after_the_last_one
+local-vault,unit,plugins/hackdesk.vault/watch.test.ts,watching a Local Vault > refreshes once after filesystem events arrive while the watcher is paused,done,crates/vault/src/watch.rs::changes_while_paused_scan_once_on_resume
 js-build-and-release,unit,scripts/audit-electron-runtime.test.ts,"electronRuntimeAdvisories > blocks a vulnerable Electron on high or critical advisories, and lists the rest",dropped,"Electron build, packaging and release scripts; replaced by Rust packaging"
 js-build-and-release,unit,scripts/audit-electron-runtime.test.ts,electronRuntimeAdvisories > passes a patched Electron,dropped,"Electron build, packaging and release scripts; replaced by Rust packaging"
 js-build-and-release,unit,scripts/audit-electron-runtime.test.ts,electronRuntimeAdvisories > ignores advisories for any other package,dropped,"Electron build, packaging and release scripts; replaced by Rust packaging"
@@ -2425,7 +2425,7 @@ tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.plugins.test.tsx,what
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.plugins.test.tsx,a plugin that comes and goes while a note is open > leaves what other plugins show as it is,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.plugins.test.tsx,a plugin that comes and goes while a note is open > takes what it added to the editor with it,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.plugins.test.tsx,"a plugin that comes and goes while a note is open > has its fences drawn, and shown as code again",todo,
-tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > formats markdown image insertion with escaped alt text,todo,
+tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > formats markdown image insertion with escaped alt text,done,crates/document/src/images.rs::formats_image_insertion_with_escaped_alt_text
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > mounts a single CodeMirror editor with raw markdown as the source,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > publishes a ready content DOM so the initial ref callback can open search,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > keeps one live CodeMirror instance through the StrictMode setup and cleanup cycle,todo,
@@ -2471,7 +2471,7 @@ tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor >
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > previews unordered list markers with atomic-style hanging indent,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > previews ordered list markers as sequential numbers without changing source,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > renders tables as editable source-preserving table widgets,todo,
-tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > renders table cell inline markdown without changing the source,todo,
+tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > renders table cell inline markdown without changing the source,done,crates/markdown/src/tables.rs::renders_table_cell_inline_markdown_without_changing_the_source
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > commits table cell composition only after IME composition ends,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > flattens pasted table cell text and escapes pipes,todo,
 tabs-panes-windows,unit,src/pages/electron-home/NoteEditor.test.tsx,NoteEditor > keeps column alignment and cells beyond the header when a table cell is edited,todo,

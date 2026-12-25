@@ -68,6 +68,10 @@ From HackDesk `cc9cf25`.
 | **Total** | 228 | 3281 | 299 | 214 | 2996 |
 <!-- ledger:end -->
 
+The count is behind for the workbench. Its behaviour was ported by comparing both apps, and has
+tests of its own in `tests/` and `crates/workspace`, but most of those are not matched to their
+rows yet.
+
 ## Where each area goes
 
 The app becomes a Cargo workspace of small crates. Everything except `app` works without a window,
@@ -83,7 +87,10 @@ so most behaviour can be ported and tested before there is any UI for it.
 | `search` | The note index, text search, links between notes, the HackMD disk cache, fuzzy matching | search, links-templates-comments (note links) |
 | `ai` | AI providers (Claude CLI, Codex) and inline edits | editor-ai |
 | `agent-bridge` | The local server agents use to read notes and propose edits | agent-bridge |
-| `app` | GPUI views, windows, menus, shortcuts, OS integration | tabs-panes-windows, navigation-and-shortcuts, quick-capture, app-and-os, dictation, and the UI side of every other area |
+| `workspace` | Tabs, panes, open documents, unsaved text on disk, the save queue | tabs-panes-windows, saving-and-recovery |
+| `theme` | Colour tokens and the theme presets | settings-and-appearance |
+| `commands` | The commands, their keys and shortcuts | navigation-and-shortcuts |
+| `app` (the root crate) | GPUI views, windows, menus, shortcuts, OS integration | tabs-panes-windows, navigation-and-shortcuts, quick-capture, app-and-os, dictation, and the UI side of every other area |
 
 The prototype's document, Markdown analysis and display map now live in `crates/document` and
 `crates/markdown`; the root crate keeps the GPUI editor.
@@ -104,44 +111,40 @@ unit tests under them often test one way of building it.
 
 ## Known differences
 
-- **`app` (first outline)**
-  - `cargo run -- <folder>` opens the workbench over a Local Vault folder: sidebar tree, tabs,
-    editor and status line.
-  - Notes save on Save and when their tab closes. HackDesk's autosave, drafts and the prompt for
-    a note changed on disk are not ported yet: such a save is refused and the tab stays open.
-  - The folder is read on the main thread, and is not watched for changes yet.
-  - Quick Open (Cmd-P) and the command palette (Cmd-K, Cmd-Shift-P) rank with the ported fuzzy
-    search. Recent notes, Note Finder, matched-letter highlights and most commands are not ported
-    yet. The search box reads key presses, so it has no IME, cursor or selection yet.
-  - `cargo run` reads HackDesk's own settings file (`~/.hackdesk/settings.json`; set
-    `HACKDESK_RS_HOME` to use another folder) and opens its Local Vault folder. The settings
-    dialog (Cmd-,) lists HackDesk's pages; General (window title), Editor (mode), Appearance
-    (theme mode) and Vault (open, add, forget folders) work. The theme mode switches between a
-    light and a dark palette (HackMD Neo's dark tokens; System follows the OS); presets, custom
-    colours and typography are not applied yet. Editor modes are saved but not applied yet. Each change saves at once, as in HackDesk; the title saves on every key rather
-    than after a pause. Tokens are not supported yet: the keyring reads as unavailable.
-  - The Note Finder at the top of the sidebar (`/` from the sidebar, or Focus Note Finder) finds
-    notes by title, folder and text, with HackDesk's ordering and snippets. The note index is
-    kept in `~/.hackdesk/cache/notes-rs.sqlite`, not HackDesk's `notes.sqlite`, while this is a
-    prototype. It searches on every key, on the main thread, where HackDesk waits 150 ms and asks
-    its main process. The finder's filters, sort modes, folder scope and batched list are not
-    ported yet.
-  - Note actions: New Note (Cmd-N) makes "Untitled" in the open note's folder; Rename Note,
-    Move Note to Folder… and Delete Note act on the open note from the command palette. Rename
-    and move save the tab first and name its revision; delete asks, then uses the system trash.
-    HackDesk renames from the note's title field and starts a new note as an unsaved draft; here
-    rename uses a dialog and a new note is a file at once. The sidebar's context menu, drag and
-    drop, and folder actions are not ported yet.
-  - HackMD workspaces: the token comes from `HACKMD_API_TOKEN` or hackmd-cli's
-    `~/.hackmd/config.json`, read at start and never saved. HackDesk's own token is encrypted
-    with the system keyring, which is not ported, so it is not read. Settings › HackMD shows the
-    token's source and the signed-in user. Switch Workspace… (Cmd-Shift-O) is a palette list of
-    Local Vault, My Workspace and the teams, where HackDesk has a switcher in the sidebar. A
-    HackMD workspace lists its notes flat (no folders), opens them, and saves on Save and when
-    the tab closes. A save first checks the note's ETag and is refused if the note changed on
-    HackMD. When HackMD accepts a save without sending the note back, the note is read again
-    for its new ETag. History, folders, Quick Open, the Note
-    Finder, note actions, comments, sharing and offline drafts are not ported for HackMD yet.
+Checked against HackDesk `cc9cf25` (2.0.0-beta.16) by drawing the same screens in both apps, in
+light and dark mode (`tests/parity.rs`).
+
+- **Not ported yet**
+  - Slides (the view and Present), books, note templates, quick capture, AI, dictation and the
+    agent bridge.
+  - For HackMD notes: comments, note settings, sharing and versions. The service calls exist in
+    `crates/hackmd`; the note details show only backlinks.
+  - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
+  - Vim, Helix, Emacs and Kakoune modes, editing a table cell in place, and marking the matching
+    bracket. Settings keep the chosen mode, but the editor stays in the standard one.
+  - The tray, open at login, opening Markdown files from the file manager, and updates.
+  - Settings with nothing behind them are left out: app icon, offline copies, quick capture,
+    startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
+- **Plugins**
+  - What HackDesk's built-in plugins do is part of the app here. Its user plugins are TypeScript
+    and React, which this app cannot run. How plugins should work here is still open.
+- **Tokens**
+  - The HackMD token comes from `HACKMD_API_TOKEN` or hackmd-cli's `~/.hackmd/config.json`. It is
+    read at start and never saved. HackDesk's own token is encrypted with the system keyring, which
+    is not ported, so it is not read.
+- **Files**
+  - The note index is `~/.hackdesk/cache/notes-rs.sqlite`, not HackDesk's `notes.sqlite`, and what
+    HackDesk keeps in the browser's storage (views, pins, open folders) is in
+    `~/.hackdesk/native/`.
+- **Keyboard**
+  - Pinned teams and rows of the sidebar move with the pointer only.
+  - There is one cursor, so find has no "select all matches", and no "Go to line".
+- **Drawing**
+  - No letter spacing, which GPUI does not have. A line can wrap one word earlier.
+  - Pie charts and commit labels in git graphs look different: pele-rs follows pele 1.9, and
+    HackDesk uses 1.13.
+  - A table that is too wide gets narrower columns instead of scrolling.
+  - On Linux, emoji have one colour.
 
 Places where a ported crate does not do exactly what HackDesk does, and why.
 
@@ -192,7 +195,7 @@ Places where a ported crate does not do exactly what HackDesk does, and why.
   - Code fences, quotes and code lines come from pulldown-cmark instead of CodeMirror's syntax
     tree. Both follow CommonMark.
   - Code language names come from a table generated from `@codemirror/language-data`
-    (`xtask/scripts/code-languages.mjs`), so labels match. Highlighting is not ported yet.
+    (`xtask/scripts/code-languages.mjs`), so labels match.
   - Image sizes are computed by `image_box` instead of being set on an `<img>` element.
   - The editor draws HackMD's inline marks with HackDesk's theme, except what a run of one
     size cannot show: sub- and superscript and `<small>` are plain text, and `||spoiler||` is
@@ -225,6 +228,3 @@ Places where a ported crate does not do exactly what HackDesk does, and why.
     (and Alt-` on macOS) opens it, Up and Down move, Enter applies, Escape closes. Page Up and
     Page Down are not bound. The menu shows eight rows around the pick instead of scrolling.
   - Paste formats are not wired into the editor yet.
-  - Not ported yet: the editor's own tests (most of `MarkdownEditor.test.tsx`: widgets, editor
-    modes, search, the active line), rich previews (math, Mermaid, CSV), syntax highlighting and
-    local image URLs. They need the GPUI editor and come with it.

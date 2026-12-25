@@ -14,12 +14,11 @@ other line hides its Markdown punctuation (`**`, `# `, `](url)`), as HackDesk do
 
 ![The workbench in the dark theme](docs/workbench-dark.png)
 
-**Status: an early preview, not ready for daily use.** It opens a Local Vault folder or a HackMD
-workspace, edits and saves notes, and has Quick Open, the command palette, full-text search, note
-actions, part of the settings, and light and dark themes (Settings › Appearance; System follows
-the OS). Autosave, watching files for outside changes, panes, theme presets and much more are not
-ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the
-known differences.
+**Status: an early preview.** It opens a Local Vault folder or a HackMD workspace, and edits, saves
+and organizes notes with tabs, panes, Quick Open, the command palette, full-text search, an outline,
+backlinks and HackDesk's themes. Text that is not saved yet is kept on disk. Slides, AI, more than
+one window and the Vim-like modes are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every
+HackDesk test and the known differences.
 
 ## Run
 
