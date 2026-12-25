@@ -35,7 +35,7 @@ impl Workbench {
 
     /// Waits for a change on HackMD, runs `done` with its result, and reads the lists again. Another
     /// workspace shown meanwhile is left alone.
-    fn change_hackmd<T: 'static, E: Display + 'static>(
+    pub(super) fn change_hackmd<T: 'static, E: Display + 'static>(
         &mut self,
         failed: &'static str,
         change: impl Future<Output = Result<T, E>> + 'static,

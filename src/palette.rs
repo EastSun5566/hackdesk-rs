@@ -16,14 +16,14 @@ use crate::assets::Icon;
 use crate::keymap::Platform;
 use crate::scrollbar::{self, scrollbar};
 use crate::search::fuzzy::{FuzzySearch, SearchFields};
+use crate::search::highlight::find_match_ranges;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Sort, Tree};
 use crate::ui;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyBinding, MouseButton, Render, ScrollHandle, SharedString, Subscription, Window, actions, div,
-    prelude::*, px,
+    KeyBinding, MouseButton, Render, ScrollHandle, Subscription, Window, actions, div, prelude::*, px,
 };
 use hackdesk_commands::keys::{Overrides, shown};
 
@@ -378,6 +378,19 @@ impl Palette {
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.colors().clone();
         let item = &self.items[index];
+        let (title, meta, matched) = if index == self.selected && !item.disabled {
+            (colors.command_selected_title, colors.command_selected_meta, colors.command_selected_match)
+        } else {
+            (colors.command_item_title, colors.command_item_meta, colors.command_item_match)
+        };
+        // What matches is marked in titles and in the places of notes, but not in what offers to
+        // search for the text itself.
+        let marked = |text: &str, acronym: bool, marks: bool| {
+            let query = if marks { &self.query } else { "" };
+            ui::highlighted(text, find_match_ranges(text, query, acronym), matched)
+        };
+        let is_finder = matches!(item.target, Target::Finder(_));
+        let is_note = matches!(item.target, Target::Note(_));
         div()
             .id(("result", index))
             .flex()
@@ -396,7 +409,7 @@ impl Palette {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .children(item.icon.map(|icon| ui::icon(icon, 16, colors.text_subtle))),
+                    .children(item.icon.map(|icon| ui::icon(icon, 16, colors.icon_default))),
             )
             .child(
                 div()
@@ -404,7 +417,8 @@ impl Palette {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(SharedString::from(item.title.clone())),
+                    .text_color(title)
+                    .child(marked(&item.title, true, !is_finder)),
             )
             .when(!item.detail.is_empty(), |d| {
                 d.child(
@@ -413,8 +427,8 @@ impl Palette {
                         .max_w(px(220.))
                         .truncate()
                         .text_size(cx.theme().xs())
-                        .text_color(colors.text_subtle)
-                        .child(SharedString::from(item.detail.clone())),
+                        .text_color(meta)
+                        .child(marked(&item.detail, false, is_note)),
                 )
             })
             .children(item.shortcut.clone().map(|keys| {
@@ -422,7 +436,7 @@ impl Palette {
                     .flex_none()
                     .font_family(cx.theme().key_font())
                     .text_size(cx.theme().xs())
-                    .text_color(colors.text_subtle)
+                    .text_color(meta)
                     .child(keys)
             }))
             .children(item.current.then(|| ui::icon(Icon::Check, 16, colors.primary_default)))
@@ -474,8 +488,8 @@ impl Render for Palette {
                         .h(px(HEADING_HEIGHT))
                         .px(px(10.))
                         .text_size(cx.theme().xs())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors.text_subtle)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.command_item_meta)
                         .child(self.items[index].group),
                 );
             }
@@ -524,7 +538,7 @@ impl Render for Palette {
             .pl(px(16.))
             .pr(px(8.))
             .border_b_1()
-            .border_color(colors.border_default)
+            .border_color(colors.border_subtle)
             .child(div().w(px(20.)).flex().justify_center().child(ui::icon(
                 Icon::Search,
                 16,

@@ -1,6 +1,6 @@
 //! The dialogs of a HackMD note: who can read it and its links ([`ShareDialog`]), its tags, folder and
 //! description ([`NoteSettings`]), and its saved versions ([`VersionsDialog`]). [`CompareDialog`] is for
-//! any note that changed where it is kept.
+//! any note that changed where it is kept, and [`TemplatePicker`] starts a new one.
 //!
 //! The first two only collect changes. [`NoteDialogEvent`] asks the workbench to save them, which then
 //! calls `saved`; the dialog stays open and says so. The versions are read and named by their dialog.
@@ -9,11 +9,13 @@ mod compare;
 mod save_version;
 mod settings;
 mod share;
+mod templates;
 mod versions;
 
 pub use compare::{CompareDialog, ReadSource};
 pub use settings::NoteSettings;
 pub use share::ShareDialog;
+pub use templates::TemplatePicker;
 pub use versions::VersionsDialog;
 
 use crate::assets::Icon;
@@ -47,6 +49,8 @@ pub enum NoteDialogEvent {
         title: String,
         content: String,
     },
+    /// Start a new note from the template with this id.
+    UseTemplate(String),
 }
 
 /// A note's title, as a dialog names it.

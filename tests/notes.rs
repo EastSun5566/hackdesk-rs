@@ -203,3 +203,57 @@ fn a_note_that_cannot_be_read_again_keeps_its_edits() {
     assert_eq!(text(&mut cx, window), "alpha!");
     assert!(is_dirty(&mut cx, window));
 }
+
+fn picker(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Option<Vec<String>> {
+    read(cx, window, |w, app| match w.note_dialog()? {
+        NoteDialog::Templates(picker) => {
+            Some(picker.read(app).titles().into_iter().map(str::to_owned).collect())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_note_saved_as_a_template_starts_new_notes() {
+    let (dir, mut cx, window) = empty();
+    press(&mut cx, window, PALETTE);
+    press(&mut cx, window, "f r o m space t e m p l enter");
+    assert_eq!(picker(&mut cx, window), Some(vec![]), "no templates yet");
+    press(&mut cx, window, "escape");
+    assert_eq!(picker(&mut cx, window), None);
+
+    // The folder is created, and the template has the text not saved yet.
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "x");
+    update(&mut cx, window, |w, window, cx| w.run("save-as-template", window, cx));
+    assert_eq!(notices(&mut cx, window), ["Saved “alpha” to Templates."]);
+    assert_eq!(fs::read_to_string(dir.path().join("Templates/alpha.md")).unwrap(), "xalpha");
+    assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "alpha");
+    assert_eq!(tabs(&mut cx, window), ["alpha"], "the template is not opened");
+    open_note(&mut cx, window, "Ideas");
+    update(&mut cx, window, |w, window, cx| w.run("save-as-template", window, cx));
+
+    update(&mut cx, window, |w, window, cx| w.run("new-note-from-template", window, cx));
+    assert_eq!(picker(&mut cx, window).unwrap(), ["alpha", "Ideas"]);
+    press(&mut cx, window, "i d");
+    assert_eq!(picker(&mut cx, window).unwrap(), ["Ideas"]);
+    press(&mut cx, window, "backspace backspace down up up down enter");
+    assert_eq!(picker(&mut cx, window), None);
+    assert_eq!(text(&mut cx, window), "xalpha");
+    assert!(is_dirty(&mut cx, window), "it is a draft");
+    press(&mut cx, window, "y");
+    assert_eq!(text(&mut cx, window), "yxalpha", "the editor has the keyboard");
+}
+
+#[test]
+fn a_template_that_cannot_be_read_keeps_the_picker_open() {
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    update(&mut cx, window, |w, window, cx| w.run("save-as-template", window, cx));
+    update(&mut cx, window, |w, window, cx| w.run("new-note-from-template", window, cx));
+    fs::remove_file(dir.path().join("Templates/alpha.md")).unwrap();
+    press(&mut cx, window, "enter");
+    assert_eq!(picker(&mut cx, window).unwrap(), ["alpha"]);
+    assert_eq!(notices(&mut cx, window).len(), 2);
+    assert_eq!(tabs(&mut cx, window), ["alpha"]);
+}

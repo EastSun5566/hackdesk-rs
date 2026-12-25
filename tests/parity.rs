@@ -320,6 +320,34 @@ fn edits_table_cells() {
 }
 
 #[test]
+fn draws_templates_and_what_a_search_matches() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[CARDS, TABLE]);
+        let away = (700., 890.);
+        let run = |shots: &mut Shots, id: &'static str| {
+            common::workbench::update(&mut shots.cx, shots.window, |w, window, cx| w.run(id, window, cx))
+        };
+        for note in ["Welcome", "Table"] {
+            common::workbench::open_note(&mut shots.cx, shots.window, note);
+            run(&mut shots, "save-as-template");
+            if note == "Welcome" {
+                shots.save("34-saved", away);
+            }
+        }
+        shots.cx.advance_clock(Duration::from_secs(10));
+        run(&mut shots, "new-note-from-template");
+        shots.save("34-templates", away);
+        shots.press("z z");
+        shots.save("34-templates-search", away);
+        shots.press("escape cmd-k s p l");
+        shots.save("35-palette-query", away);
+        shots.press("escape cmd-p p r o j");
+        shots.save("35-open-query", away);
+    }
+}
+
+#[test]
 fn draws_note_cards() {
     for mode in modes() {
         let home = tempfile::tempdir().unwrap();

@@ -300,7 +300,7 @@ impl Workbench {
         );
     }
 
-    fn vault_id(&self) -> Option<String> {
+    pub(super) fn vault_id(&self) -> Option<String> {
         self.snapshot.as_ref().map(|s| s.vault_id.clone())
     }
 
@@ -481,7 +481,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn fail(&mut self, what: &str, error: &VaultError, cx: &mut Context<Self>) {
+    pub(super) fn fail(&mut self, what: &str, error: &VaultError, cx: &mut Context<Self>) {
         self.error(format!("{what} {error}"), cx);
     }
 

@@ -23,6 +23,8 @@ const AVAILABLE: &[&str] = &[
     "focus-previous-region",
     "new-tab",
     "new-note",
+    "new-note-from-template",
+    "save-as-template",
     "new-folder",
     "rename-folder",
     "delete-folder",
@@ -213,6 +215,7 @@ impl Workbench {
                 window.focus(&self.tabs_focus, cx);
             }
             "new-note" => self.new_draft(window, cx),
+            "new-note-from-template" => self.pick_template(window, cx),
             "show-note-versions" => self.open_versions(window, cx),
             "share-note" => self.open_share(window, cx),
             "note-settings" => self.open_note_settings(window, cx),
@@ -380,6 +383,7 @@ impl Workbench {
                 let Some(tab) = active else { return };
                 match id {
                     "save-note" => self.save(tab, cx),
+                    "save-as-template" => self.save_as_template(tab, cx),
                     "copy-note-content" => self.copy_content(tab, cx),
                     "hackdesk.export.markdown" => self.export_markdown(tab, cx),
                     "close-tab" => self.close_tab(tab, window, cx),

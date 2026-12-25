@@ -12,10 +12,11 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Folder, NoteKind};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontFeatures,
-    FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, SharedString,
-    Stateful, StyleRefinement, Svg, Transformation, Window, deferred, div, img, percentage, prelude::*, px,
-    rgba, svg,
+    FontWeight, HighlightStyle, Hsla, IntoElement, MouseButton, MouseDownEvent, ObjectFit, Render,
+    RenderImage, SharedString, Stateful, StyleRefinement, StyledText, Svg, Transformation, Window, deferred,
+    div, img, percentage, prelude::*, px, rgba, svg,
 };
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -545,6 +546,13 @@ pub fn date(millis: Option<i64>) -> String {
     let time = millis.and_then(|m| jiff::Timestamp::from_millisecond(m).ok());
     let shown = |t: jiff::Timestamp| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %-I:%M %p");
     time.map_or("No date".into(), |t| shown(t).to_string())
+}
+
+/// Text with the parts a search matched in bold, in `color`.
+pub fn highlighted(text: &str, matched: Vec<Range<usize>>, color: Hsla) -> StyledText {
+    let style =
+        HighlightStyle { color: Some(color), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    StyledText::new(text.to_owned()).with_highlights(matched.into_iter().map(|range| (range, style)))
 }
 
 /// Secondary text.

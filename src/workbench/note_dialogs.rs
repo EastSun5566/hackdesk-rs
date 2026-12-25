@@ -5,7 +5,7 @@ use super::{ToastKind, Workbench};
 use crate::dialog::Dialog;
 use crate::hackmd::{Error, Fetched, Note, UpdateNote};
 use crate::note_dialogs::{
-    CompareDialog, NoteDialogEvent, NoteSettings, ReadSource, ShareDialog, VersionsDialog,
+    CompareDialog, NoteDialogEvent, NoteSettings, ReadSource, ShareDialog, TemplatePicker, VersionsDialog,
 };
 use futures::FutureExt;
 use gpui::{
@@ -21,6 +21,7 @@ pub enum NoteDialog {
     Settings(Entity<NoteSettings>),
     Versions(Entity<VersionsDialog>),
     Compare(Entity<CompareDialog>),
+    Templates(Entity<TemplatePicker>),
 }
 
 impl NoteDialog {
@@ -30,6 +31,7 @@ impl NoteDialog {
             Self::Settings(dialog) => dialog.clone().into_any_element(),
             Self::Versions(dialog) => dialog.clone().into_any_element(),
             Self::Compare(dialog) => dialog.clone().into_any_element(),
+            Self::Templates(dialog) => dialog.clone().into_any_element(),
         }
     }
 
@@ -39,6 +41,7 @@ impl NoteDialog {
             Self::Settings(dialog) => dialog.focus_handle(cx),
             Self::Versions(dialog) => dialog.focus_handle(cx),
             Self::Compare(dialog) => dialog.focus_handle(cx),
+            Self::Templates(dialog) => dialog.focus_handle(cx),
         }
     }
 
@@ -47,7 +50,7 @@ impl NoteDialog {
         match self {
             Self::Share(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
             Self::Settings(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
-            Self::Versions(_) | Self::Compare(_) => {}
+            Self::Versions(_) | Self::Compare(_) | Self::Templates(_) => {}
         }
     }
 }
@@ -156,7 +159,7 @@ impl Workbench {
         }
     }
 
-    fn open_note_dialog<T: EventEmitter<NoteDialogEvent> + Focusable>(
+    pub(super) fn open_note_dialog<T: EventEmitter<NoteDialogEvent> + Focusable>(
         &mut self,
         note_id: String,
         dialog: NoteDialog,
@@ -179,10 +182,9 @@ impl Workbench {
                 }
                 NoteDialogEvent::OpenDraft { title, content } => {
                     this.note_dialog = None;
-                    this.desk.tabs.open_draft(Some(title), content, None);
-                    this.settle(cx);
-                    this.focus_content(window, cx);
+                    this.open_draft(title, content, window, cx)
                 }
+                NoteDialogEvent::UseTemplate(id) => this.use_template(id, window, cx),
             });
         self.close_popups();
         window.focus(&view.focus_handle(cx), cx);

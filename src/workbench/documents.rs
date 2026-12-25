@@ -196,7 +196,7 @@ impl Desk {
     }
 
     /// What a tab shows in its editor: its unsaved text, or else the note as it was saved.
-    fn text(&self, tab: &Tab) -> Option<String> {
+    pub(super) fn text(&self, tab: &Tab) -> Option<String> {
         match (self.tabs.draft(tab), &tab.kind) {
             (Some(draft), TabKind::Draft { .. }) => Some(draft.content.clone()),
             (Some(draft), _) if self.saved(tab).is_some() => Some(draft.content.clone()),
@@ -521,6 +521,19 @@ impl Workbench {
     /// Opens a new note that is saved only when asked to.
     pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.desk.tabs.open_draft(None, "", None);
+        self.settle(cx);
+        self.focus_content(window, cx);
+    }
+
+    /// Opens a new note with a title and text.
+    pub(super) fn open_draft(
+        &mut self,
+        title: &str,
+        content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.desk.tabs.open_draft(Some(title), content, None);
         self.settle(cx);
         self.focus_content(window, cx);
     }

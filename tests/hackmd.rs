@@ -1014,3 +1014,32 @@ fn the_links_copied_are_those_of_hackmd() {
     assert_eq!(copied(&mut cx, "copy-note-link"), "https://hackmd.io/n1");
     assert_eq!(copied(&mut cx, "copy-markdown-link"), "[Plan](https://hackmd.io/n1)");
 }
+
+#[test]
+fn a_note_saved_as_a_template_starts_new_notes_on_hackmd() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    let run = |cx: &mut HeadlessAppContext, id: &'static str| {
+        update(cx, window, |w, window, cx| w.run(id, window, cx));
+        redraw(cx, window);
+    };
+    run(&mut cx, "save-as-template");
+    assert_eq!(notices(&mut cx, window), ["Saved “Plan” to Templates."]);
+    let folder = fake.folders.lock().unwrap().values().next().cloned().unwrap();
+    assert_eq!(folder["name"], "Templates");
+    let in_folder = |fake: &FakeHackmd| {
+        let notes = fake.notes.lock().unwrap();
+        notes.values().filter(|n| n.folder.as_deref() == folder["id"].as_str()).count()
+    };
+    assert_eq!(in_folder(&fake), 1);
+    // The folder is used again.
+    run(&mut cx, "save-as-template");
+    assert_eq!((in_folder(&fake), fake.folders.lock().unwrap().len()), (2, 1));
+
+    run(&mut cx, "new-note-from-template");
+    press(&mut cx, window, "enter");
+    redraw(&mut cx, window);
+    assert!(read(&mut cx, window, |w, _| w.note_dialog().is_none()));
+    assert_eq!(text(&mut cx, window), "# Plan\n");
+    assert!(is_dirty(&mut cx, window), "it is a draft");
+}

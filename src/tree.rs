@@ -207,6 +207,18 @@ pub enum RowKind {
     },
 }
 
+/// The folder at the top level whose notes are templates.
+pub const TEMPLATES: &str = "Templates";
+
+/// A note to start new notes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub id: String,
+    pub title: String,
+    /// Its folder inside [`TEMPLATES`]: "Work / Weekly", or "".
+    pub place: String,
+}
+
 /// A workspace's folders and notes.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
@@ -302,6 +314,29 @@ impl Tree {
             // Only the order among folders with the same parent shows.
             self.folders.sort_by_key(|f| siblings.iter().position(|id| *id == f.id));
         }
+    }
+
+    /// The folder for templates, whatever the case of its name.
+    pub fn templates_folder(&self) -> Option<&Folder> {
+        let is_it = |f: &&Folder| f.name.trim().eq_ignore_ascii_case(TEMPLATES);
+        self.folders.iter().filter(|f| f.parent.is_none()).find(is_it)
+    }
+
+    /// The notes in the folder for templates and the folders inside it, by title.
+    pub fn templates(&self) -> Vec<Template> {
+        let Some(folder) = self.templates_folder() else { return Vec::new() };
+        let of = |note: &Note| {
+            let path = self.path(note.folder.as_deref());
+            let (first, inside) = path.split_first()?;
+            (first.id == folder.id).then(|| Template {
+                id: note.id.clone(),
+                title: note.title.clone(),
+                place: inside.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(" / "),
+            })
+        };
+        let mut templates: Vec<_> = self.notes.iter().filter_map(of).collect();
+        templates.sort_by(|a, b| compare_names(&a.title, &b.title));
+        templates
     }
 
     /// What the icon of a note says it is.
@@ -458,6 +493,24 @@ mod tests {
     fn labels(open: &[&str], sort: Sort) -> Vec<String> {
         let open = open.iter().map(|s| s.to_string()).collect();
         tree().rows(&open, sort, None).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.label)).collect()
+    }
+
+    #[test]
+    fn templates_are_the_notes_in_the_templates_folder_of_the_top_level() {
+        let mut tree = tree();
+        assert_eq!(tree.templates(), []);
+        tree.folders[1].name = "Templates".into();
+        assert_eq!(tree.templates(), []);
+        tree.folders[1].name = "a".into();
+        tree.folders[2].name = "Templates".into();
+        assert_eq!(tree.templates(), [], "a folder inside another one is no folder for templates");
+        tree.folders[2].name = "Weekly".into();
+        tree.folders[0].name = " templates ".into();
+        tree.notes[0].folder = Some("b".into());
+        tree.notes[1].folder = Some("b".into());
+        let found = tree.templates();
+        let found: Vec<_> = found.iter().map(|t| (t.title.as_str(), t.place.as_str())).collect();
+        assert_eq!(found, [("", "Weekly"), ("Alpha", ""), ("beta", "")]);
     }
 
     #[test]

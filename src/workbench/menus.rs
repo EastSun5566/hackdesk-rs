@@ -160,9 +160,10 @@ impl Workbench {
             this.ask_new_folder(None, window, cx)
         });
         let note = self.command_item("new-note", None, cx);
+        let template = self.command_item("new-note-from-template", None, cx);
         self.open_menu(
             MenuPlace::Root(at),
-            vec![note, import.into(), Entry::Separator, folder.into()],
+            vec![note, template, import.into(), Entry::Separator, folder.into()],
             window,
             cx,
         );
@@ -241,11 +242,12 @@ impl Workbench {
             entries.push(self.command_item("note-settings", None, cx));
             entries.push(self.command_item("share-note", Some("Share…"), cx));
             entries.push(self.command_item("show-note-versions", Some("Version History…"), cx));
-        } else {
-            entries.push(self.command_item("move-note-to-folder", Some("Move to…"), cx));
+        }
+        entries.push(self.command_item("save-as-template", None, cx));
+        entries.push(self.command_item("present-note", None, cx));
+        if !hackmd {
             entries.push(self.command_item("reveal-note-in-finder", Some(reveal_label(cx)), cx));
         }
-        entries.push(self.command_item("present-note", None, cx));
         entries.push(self.command_item("hackdesk.export.markdown", None, cx));
         entries.push(self.command_item("copy-note-content", Some("Copy Content"), cx));
         entries.push(Entry::Separator);

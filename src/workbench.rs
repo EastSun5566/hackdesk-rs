@@ -34,6 +34,7 @@ mod page;
 mod panes;
 mod sidebar;
 mod switcher;
+mod templates;
 mod trash;
 mod views;
 
