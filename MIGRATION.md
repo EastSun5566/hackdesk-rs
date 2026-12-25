@@ -39,32 +39,33 @@ the table below. It fails if a test file matches no area, so add a pattern to `a
 ## Status
 
 <!-- ledger:start -->
-From HackDesk `41fc9c0`.
+From HackDesk `cc9cf25`.
 
 | Area | E2E tests | Unit tests | Done | Dropped | To do |
 |---|--:|--:|--:|--:|--:|
-| editor-input | 4 | 131 | 44 | 0 | 91 |
-| editor-ai | 5 | 82 | 0 | 0 | 87 |
+| plugins | 19 | 194 | 0 | 0 | 213 |
+| editor-input | 4 | 53 | 42 | 0 | 15 |
+| editor-ai | 5 | 86 | 0 | 0 | 91 |
 | dictation | 3 | 17 | 0 | 0 | 20 |
-| editor-preview | 3 | 138 | 65 | 3 | 73 |
-| slides-and-books | 4 | 37 | 0 | 0 | 41 |
-| hackmd-account-and-api | 3 | 140 | 70 | 10 | 63 |
-| saving-and-recovery | 25 | 94 | 0 | 0 | 119 |
-| local-vault | 7 | 120 | 54 | 0 | 73 |
-| search | 2 | 41 | 39 | 0 | 4 |
-| note-actions | 0 | 132 | 0 | 0 | 132 |
+| editor-preview | 3 | 143 | 65 | 3 | 78 |
+| slides-and-books | 6 | 68 | 0 | 0 | 74 |
+| hackmd-account-and-api | 7 | 150 | 68 | 6 | 83 |
+| saving-and-recovery | 44 | 214 | 0 | 0 | 258 |
+| local-vault | 27 | 161 | 0 | 0 | 188 |
+| search | 2 | 42 | 39 | 0 | 5 |
+| note-actions | 2 | 138 | 0 | 0 | 140 |
 | trash-and-versions | 5 | 37 | 0 | 0 | 42 |
-| links-templates-comments | 5 | 33 | 7 | 0 | 31 |
-| agent-bridge | 2 | 90 | 0 | 0 | 92 |
-| quick-capture | 3 | 26 | 0 | 0 | 29 |
-| settings-and-appearance | 3 | 200 | 78 | 1 | 124 |
-| app-and-os | 6 | 116 | 0 | 0 | 122 |
-| navigation-and-shortcuts | 2 | 352 | 0 | 0 | 354 |
-| tabs-panes-windows | 55 | 529 | 0 | 0 | 584 |
-| electron-plumbing | 1 | 88 | 0 | 89 | 0 |
-| react-primitives | 0 | 35 | 0 | 35 | 0 |
-| js-build-and-release | 0 | 54 | 0 | 54 | 0 |
-| **Total** | 138 | 2492 | 357 | 192 | 2081 |
+| links-templates-comments | 5 | 37 | 7 | 0 | 35 |
+| agent-bridge | 2 | 100 | 0 | 0 | 102 |
+| quick-capture | 3 | 31 | 0 | 0 | 34 |
+| settings-and-appearance | 3 | 213 | 78 | 1 | 137 |
+| app-and-os | 30 | 179 | 0 | 0 | 209 |
+| navigation-and-shortcuts | 2 | 328 | 0 | 0 | 330 |
+| tabs-panes-windows | 55 | 887 | 0 | 0 | 942 |
+| electron-plumbing | 1 | 99 | 0 | 100 | 0 |
+| react-primitives | 0 | 36 | 0 | 36 | 0 |
+| js-build-and-release | 0 | 68 | 0 | 68 | 0 |
+| **Total** | 228 | 3281 | 299 | 214 | 2996 |
 <!-- ledger:end -->
 
 ## Where each area goes

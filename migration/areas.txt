@@ -4,9 +4,29 @@
 # patterns come before general ones. Areas marked `dropped:` test something a native app does
 # not have; the reason is copied into each test's note.
 
+# Plugins, and the built-in features HackDesk ships as plugins
+
+[plugins]
+electron/e2e/plugin-
+electron/e2e/user-plugins
+electron/e2e/save-events
+electron/src/main/plugins/
+electron/src/plugin-host/
+src/core/built-in-manifests
+src/core/command-args
+src/core/plugin
+src/core/providers/plugin-provider
+src/pages/electron-home/Plugin
+
 # The editor
 
 [editor-input]
+plugins/hackdesk.editor/hackmd-completions/
+plugins/hackdesk.editor/emphasis-pairs
+plugins/hackdesk.editor/initial-selection
+plugins/hackdesk.editor/history-keymap
+plugins/hackdesk.editor/shortcut-letters
+src/pages/Home.editor-features
 src/components/hackmd-live-preview/hackmd-completions/
 electron/e2e/editor-completions
 src/components/hackmd-live-preview/emphasis-pairs
@@ -17,6 +37,7 @@ src/lib/editor-status-store
 electron/e2e/editor-selection
 
 [editor-ai]
+src/features/ai-inline/
 electron/src/main/ai/
 src/components/hackmd-live-preview/ai-inline/
 electron/e2e/ai-inline
@@ -30,6 +51,8 @@ dictation
 Dictation
 
 [editor-preview]
+plugins/hackdesk.editor/
+plugins/hackdesk.markdown/
 src/components/hackmd-live-preview/
 electron/e2e/diagram-style-isolation
 electron/e2e/editor-line-width
@@ -38,6 +61,11 @@ src/lib/local-image
 src/lib/code-themes
 
 [slides-and-books]
+plugins/hackdesk.slides/
+electron/e2e/slides-view
+plugins/hackdesk.outline/
+electron/e2e/outline-view
+src/lib/count-words
 src/pages/presentation/
 src/lib/slides
 src/lib/book
@@ -49,6 +77,9 @@ electron/e2e/slide-mode
 # Notes and where they are stored
 
 [hackmd-account-and-api]
+electron/e2e/hackmd-note
+electron/e2e/linux-keyring
+src/lib/cancellable-requests
 electron/src/main/hackmd-
 src/lib/hackmd-requests
 src/lib/hackmd-path
@@ -65,6 +96,14 @@ electron/e2e/secure-token-storage
 electron/src/main/linux-password-store
 
 [saving-and-recovery]
+electron/e2e/saving
+electron/e2e/two-windows
+electron/e2e/unsaved-notes
+electron/e2e/earlier-version-data
+electron/src/main/unsaved-notes
+electron/src/main/quit-wait
+src/core/documents/
+src/lib/rename-over
 electron/e2e/remote-
 electron/e2e/existing-note-recovery
 electron/e2e/tab-save-state
@@ -85,6 +124,14 @@ src/pages/electron-home/RepositoryNotice
 src/lib/note-errors
 
 [local-vault]
+plugins/hackdesk.vault/
+electron/src/main/folder-picker
+electron/e2e/open-notes
+electron/e2e/provider-workspaces
+electron/e2e/workspace-changes
+electron/e2e/workspace-features
+src/core/providers/
+src/core/resource-uri
 electron/src/main/local-vault
 electron/e2e/vault-
 electron/e2e/local-workspace
@@ -106,6 +153,8 @@ src/lib/fuzzy-search
 src/lib/match-highlight
 
 [note-actions]
+electron/e2e/export-markdown
+src/pages/Home.export
 src/pages/electron-home/CreateEditDialogs
 src/pages/electron-home/Delete
 src/pages/electron-home/RenameNoteDialog
@@ -175,6 +224,14 @@ src/lib/scrollbar-mode
 src/lib/app-icons
 
 [app-and-os]
+electron/e2e/linux-
+electron/e2e/open-at-login
+electron/src/main/linux-desktop-entry
+electron/src/main/login-item
+electron/src/main/notifications
+electron/src/main/startup-mode
+electron/src/main/tray-
+electron/src/main/show-when-ready
 electron/e2e/app-lifecycle
 electron/e2e/open-path
 electron/e2e/bundled-updater
@@ -193,6 +250,7 @@ src/lib/version
 src/components/ErrorBoundary
 
 [navigation-and-shortcuts]
+plugins/hackdesk.palette/
 src/pages/electron-home/FolderNavigator
 src/pages/electron-home/folder-tree-focus
 src/pages/electron-home/tree-guides-preference

@@ -14,7 +14,7 @@
 //! A test's area comes from the first rule in `migration/areas.txt` whose pattern is part of the
 //! test file's path. Every file must match a rule, so a new HackDesk test cannot go unnoticed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use std::process::Command;
 type Result<T> = std::result::Result<T, String>;
 
 /// Where unit tests and end-to-end specs live in HackDesk, and how their files end.
-const UNIT_DIRS: [&str; 3] = ["src", "electron/src", "scripts"];
+const UNIT_DIRS: [&str; 4] = ["src", "electron/src", "plugins", "scripts"];
 const UNIT_SUFFIXES: [&str; 2] = [".test.ts", ".test.tsx"];
 const E2E_DIR: &str = "electron/e2e";
 const E2E_SUFFIX: &str = ".spec.ts";
@@ -248,11 +248,25 @@ fn number_duplicates(rows: &mut [Row]) {
 
 /// Carry `status` and `note` over from the last run for tests that still exist in the same area.
 /// A test that moved to another area starts from that area's default.
+///
+/// HackDesk moves test files around, so a test that is new in its file takes the row of a test
+/// that is gone from another file, if only one has the same name.
 fn keep_hand_edits(rows: &mut [Row], previous: &[Row]) {
-    let old: HashMap<(&str, &str), &Row> =
-        previous.iter().map(|r| ((r.file.as_str(), r.test.as_str()), r)).collect();
+    let current: HashSet<(String, String)> = rows.iter().map(|r| (r.file.clone(), r.test.clone())).collect();
+    let mut old: HashMap<(&str, &str), &Row> = HashMap::new();
+    let mut gone: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for row in previous {
+        old.insert((&row.file, &row.test), row);
+        if !current.contains(&(row.file.clone(), row.test.clone())) {
+            gone.entry(&row.test).or_default().push(row);
+        }
+    }
     for row in rows {
-        if let Some(old) = old.get(&(row.file.as_str(), row.test.as_str()))
+        let moved = || match gone.get(row.test.as_str()).map(Vec::as_slice) {
+            Some([only]) => Some(*only),
+            _ => None,
+        };
+        if let Some(old) = old.get(&(row.file.as_str(), row.test.as_str())).copied().or_else(moved)
             && old.area == row.area
         {
             row.status.clone_from(&old.status);
@@ -456,6 +470,15 @@ it.each([null, { version: 2 }])(
         let mut rows = vec![row("todo", "")];
         keep_hand_edits(&mut rows, &[row("done", "in markdown.rs")]);
         assert_eq!(rows, [row("done", "in markdown.rs")]);
+
+        let renamed = Row { file: "plugins/f".into(), ..row("todo", "") };
+        let mut rows = vec![renamed.clone()];
+        keep_hand_edits(&mut rows, &[row("done", "in markdown.rs")]);
+        assert_eq!(rows[0].status, "done", "the file moved");
+
+        let mut rows = vec![renamed.clone(), row("todo", "")];
+        keep_hand_edits(&mut rows, &[row("done", "in markdown.rs")]);
+        assert_eq!(rows[0].status, "todo", "the old file still has the test");
 
         let moved = Row { area: "b".into(), ..row("todo", "") };
         let mut rows = vec![moved.clone()];
