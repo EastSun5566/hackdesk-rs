@@ -428,6 +428,7 @@ impl Workbench {
         let events = cx.subscribe(&editor, move |this, editor, event, cx| match event {
             EditorEvent::Save => this.save(id, cx),
             EditorEvent::Changed => this.edited(&scope, id, &editor, cx),
+            EditorEvent::Attach(images) => this.attach_images(&scope, id, images, cx),
             EditorEvent::OpenLink(target) => {
                 this.clicked_link = Some(Embed { kind: LinkKind::Url, target: target.clone() });
                 cx.notify();

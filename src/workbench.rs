@@ -25,6 +25,7 @@ mod dragging;
 mod hackmd;
 mod hackmd_notes;
 mod history;
+mod images;
 mod links;
 mod listing;
 mod menus;
@@ -98,7 +99,7 @@ struct Toast {
     kind: ToastKind,
     text: String,
     /// A second line, in small text.
-    detail: Option<&'static str>,
+    detail: Option<gpui::SharedString>,
     /// A button in it, and what that does.
     action: Option<(&'static str, ToastAction)>,
 }
@@ -173,6 +174,7 @@ pub struct Workbench {
     dialog: Option<(Entity<Dialog>, Subscription)>,
     /// The open dialog of a HackMD note.
     note_dialog: Option<(NoteDialog, Subscription)>,
+    uploads: Vec<images::Upload>,
     menu: Option<OpenMenu>,
     /// The workspace switcher is open.
     switcher: Option<Switcher>,
@@ -270,6 +272,7 @@ impl Workbench {
             shortcuts_dialog: None,
             dialog: None,
             note_dialog: None,
+            uploads: Vec::new(),
             menu: None,
             switcher: None,
             pictures: HashMap::new(),

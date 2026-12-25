@@ -50,6 +50,8 @@ unicode-linebreak = "0.1"
 # Slides are a web page, shown in the system's web view.
 raw-window-handle = "0.6"
 wry = "0.58"
+# Names the places of images being uploaded.
+uuid.workspace = true
 # Links in a HackMD note that are relative to its address.
 url = "2"
 

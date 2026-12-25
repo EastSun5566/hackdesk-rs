@@ -2997,6 +2997,7 @@ dependencies = [
  "trash",
  "unicode-linebreak",
  "url",
+ "uuid",
  "wry",
 ]
 

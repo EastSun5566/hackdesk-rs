@@ -101,7 +101,8 @@ impl FakeHackmd {
 
     fn release(&self) {
         for answer in self.held.lock().unwrap().take().unwrap_or_default() {
-            answer.send(()).unwrap();
+            // A cancelled request no longer waits.
+            answer.send(()).ok();
         }
     }
 
@@ -118,8 +119,11 @@ impl FakeHackmd {
             Some(rest) => (Some("lab"), rest),
             None => (None, path),
         };
-        let body: Value =
-            request.body.as_deref().map(|b| serde_json::from_slice(b).unwrap()).unwrap_or_default();
+        let body: Value = request
+            .body
+            .as_deref()
+            .map(|b| serde_json::from_slice(b).unwrap_or_default())
+            .unwrap_or_default();
         let (kind, id) = rest[1..].split_once('/').unwrap_or((&rest[1..], ""));
         let ok = |body| json_response(body, None);
         match (request.method, kind, id) {
@@ -141,6 +145,9 @@ impl FakeHackmd {
                 }
                 *thread = json!({"status": state, "reason": (state == "hidden").then_some("resolved")});
                 ok(Value::Null)
+            }
+            (Method::Post, "notes", id) if id.ends_with("/images") => {
+                ok(json!({"data": {"link": "https://hackmd.io/_uploads/a.png"}}))
             }
             (_, "notes", "") => ok(self.answer_notes(request.method, team, body)),
             (_, "notes", id) => self.answer_note(request, team, id, body),
@@ -338,7 +345,7 @@ impl Transport for FakeHackmd {
         }
         let response = self.answer(&request);
         match self.held.lock().unwrap().as_mut() {
-            Some(held) if request.method == Method::Patch => {
+            Some(held) if request.method == Method::Patch || request.url.ends_with("/images") => {
                 let (send, wait) = oneshot::channel();
                 held.push(send);
                 Box::pin(async move {
@@ -1042,4 +1049,64 @@ fn a_note_saved_as_a_template_starts_new_notes_on_hackmd() {
     assert!(read(&mut cx, window, |w, _| w.note_dialog().is_none()));
     assert_eq!(text(&mut cx, window), "# Plan\n");
     assert!(is_dirty(&mut cx, window), "it is a draft");
+}
+
+/// Pastes a picture into the active editor.
+fn paste_image(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) {
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image)));
+    press(cx, window, if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+}
+
+#[test]
+fn an_uploaded_image_gets_to_its_place_in_the_note() {
+    const LINK: &str = "![image.png](https://hackmd.io/_uploads/a.png)";
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    fake.hold();
+    paste_image(&mut cx, window);
+    let waiting = text(&mut cx, window);
+    assert!(waiting.starts_with("![Uploading image ") && waiting.ends_with("...]()# Plan\n"), "{waiting}");
+    // The note is edited and left meanwhile.
+    press(&mut cx, window, "x");
+    update(&mut cx, window, |w, window, cx| w.open_note("n2", window, cx));
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::Local, cx));
+    fake.release();
+    redraw(&mut cx, window);
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    update(&mut cx, window, |w, window, cx| w.open_note("n1", window, cx));
+    assert_eq!(text(&mut cx, window), format!("{LINK}x# Plan\n"));
+    assert!(is_dirty(&mut cx, window));
+    assert_eq!(notices(&mut cx, window).len(), 0);
+}
+
+#[test]
+fn an_upload_is_cancelled_or_finds_its_place_changed() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    fake.hold();
+    paste_image(&mut cx, window);
+    let uploading = |cx: &mut HeadlessAppContext| {
+        read(cx, window, |w, _| w.is_uploading(w.desk.tabs.active_tab().unwrap().id))
+    };
+    assert!(uploading(&mut cx));
+    click(&mut cx, window, (1061., 66.), MouseButton::Left, 1);
+    let menu = read(&mut cx, window, |w, _| w.menu().cloned()).expect("the menu of the note");
+    let labels = read(&mut cx, window, |_, app| menu.read(app).labels());
+    assert!(labels.contains(&"Cancel Image Upload".into()), "{labels:?}");
+    let steps = labels.iter().position(|label| label == "Cancel Image Upload").unwrap();
+    for _ in 0..=steps {
+        press(&mut cx, window, "down");
+    }
+    press(&mut cx, window, "enter");
+    assert!(!uploading(&mut cx));
+    assert_eq!(text(&mut cx, window), "# Plan\n");
+    assert_eq!(notices(&mut cx, window), ["Image upload cancelled. It may have reached HackMD."]);
+
+    paste_image(&mut cx, window);
+    press(&mut cx, window, "backspace");
+    fake.release();
+    redraw(&mut cx, window);
+    let last = notices(&mut cx, window).pop().unwrap();
+    assert_eq!(last, "The image was uploaded, but its placeholder was changed, so it was not inserted.");
 }

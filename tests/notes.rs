@@ -257,3 +257,40 @@ fn a_template_that_cannot_be_read_keeps_the_picker_open() {
     assert_eq!(notices(&mut cx, window).len(), 2);
     assert_eq!(tabs(&mut cx, window), ["alpha"]);
 }
+
+/// A PNG of one pixel.
+fn png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
+    image.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    bytes
+}
+
+#[test]
+fn pasted_images_are_copied_beside_the_note() {
+    const PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+    let (dir, mut cx, window) = empty();
+    let copied = gpui::Image::from_bytes(gpui::ImageFormat::Png, png());
+    open_note(&mut cx, window, "Ideas");
+    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_image(&copied)));
+    press(&mut cx, window, PASTE);
+    assert_eq!(text(&mut cx, window), "![image.png](attachments/image.png)ideas");
+    assert_eq!(fs::read(dir.path().join("Projects/attachments/image.png")).unwrap(), png());
+
+    // Files that were copied, but only those that are images.
+    let files = tempfile::tempdir().unwrap();
+    let paths = ["My photo.png", "notes.txt"].map(|name| files.path().join(name));
+    paths.iter().for_each(|path| fs::write(path, png()).unwrap());
+    let paths = gpui::ExternalPaths(paths.into_iter().collect());
+    let item = gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(paths)] };
+    cx.update(|cx| cx.write_to_clipboard(item));
+    press(&mut cx, window, PASTE);
+    let both = "![image.png](attachments/image.png)![My photo.png](attachments/My%20photo.png)ideas";
+    assert_eq!(text(&mut cx, window), both);
+
+    // A new note has no place for them yet.
+    press(&mut cx, window, NEW_NOTE);
+    press(&mut cx, window, PASTE);
+    assert_eq!(text(&mut cx, window), "");
+    assert_eq!(notices(&mut cx, window), ["Save the draft before attaching images."]);
+}

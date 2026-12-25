@@ -571,6 +571,7 @@ impl Workbench {
                         .children(
                             toast
                                 .detail
+                                .clone()
                                 .map(|detail| ui::subtle(detail, cx).mt(px(2.)).text_size(cx.theme().xs())),
                         ),
                 )

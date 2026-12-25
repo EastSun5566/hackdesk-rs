@@ -420,6 +420,21 @@ impl Editor {
         cx.notify();
     }
 
+    /// Puts `text` in place of the selection, and the cursor after it.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.shown = None;
+        self.keep_cell(|editor| {
+            editor.doc.replace(editor.doc.selection.clone(), text, EditKind::Other);
+            editor.analyze();
+        });
+        self.follow_cursor = true;
+        self.dirty = true;
+        self.goal_x = None;
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
     /// Lets completions read notes, tags and the user from the app.
     pub fn ask(&mut self, host: HostSource) {
         self.host = host;
@@ -674,7 +689,12 @@ impl Editor {
         self.changed(w, cx);
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let images = copied_images(&item);
+        if !images.is_empty() {
+            return cx.emit(EditorEvent::Attach(images));
+        }
+        let Some(text) = item.text() else { return };
         if self.cell.is_some() {
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             self.replace_in_cell(self.doc.selection.clone(), &text, EditKind::Other, w, cx);
@@ -920,6 +940,43 @@ pub enum EditorEvent {
     OpenLink(String),
     /// Open was clicked on the card of an embedded or previewed note.
     OpenCard(Embed),
+    /// Images were pasted or dropped, to put at the cursor.
+    Attach(Vec<ImageSource>),
+}
+
+/// An image to put in a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageSource {
+    File(PathBuf),
+    /// One that was copied as pixels, such as a screenshot.
+    Copied(gpui::Image),
+}
+
+/// The files that are images a note can show.
+fn image_files(paths: &gpui::ExternalPaths) -> Vec<ImageSource> {
+    let is_image = |path: &&PathBuf| {
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+    };
+    paths.paths().iter().filter(is_image).cloned().map(ImageSource::File).collect()
+}
+
+/// The images in the clipboard. Text copied along with a picture of it, as from a spreadsheet, is
+/// pasted as text.
+fn copied_images(item: &ClipboardItem) -> Vec<ImageSource> {
+    let entries = item.entries();
+    let files = entries.iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::ExternalPaths(paths) => Some(image_files(paths)),
+        _ => None,
+    });
+    if files.is_some() || item.text().is_some() {
+        return files.unwrap_or_default();
+    }
+    let image = entries.iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::Image(image) => Some(ImageSource::Copied(image.clone())),
+        _ => None,
+    });
+    image.into_iter().collect()
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -950,6 +1007,12 @@ impl Render for Editor {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .cursor(CursorStyle::IBeam)
+            .on_drop(cx.listener(|_, paths: &gpui::ExternalPaths, _, cx| {
+                let images = image_files(paths);
+                if !images.is_empty() {
+                    cx.emit(EditorEvent::Attach(images));
+                }
+            }))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::enter))

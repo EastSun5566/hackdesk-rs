@@ -46,6 +46,8 @@ pub enum Entry {
 pub struct Item {
     pub label: SharedString,
     icon: Option<Icon>,
+    /// The icon turns: something goes on, and the item stops it.
+    busy: bool,
     keys: Option<SharedString>,
     enabled: bool,
     destructive: bool,
@@ -66,6 +68,7 @@ impl Item {
         Self {
             label: label.into(),
             icon: None,
+            busy: false,
             keys: None,
             enabled: true,
             destructive: false,
@@ -76,6 +79,11 @@ impl Item {
             external: false,
             run: Rc::new(run),
         }
+    }
+
+    pub fn busy(mut self) -> Self {
+        self.busy = true;
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -288,6 +296,7 @@ impl Menu {
             _ if self.choices => None,
             (Some(true), _) => Some(ui::icon(Icon::Check, 16, colors.icon_default).into_any_element()),
             (Some(false), _) => Some(div().size(px(16.)).flex_none().into_any_element()),
+            (None, Some(shows)) if item.busy => Some(ui::turning("busy", shows, 16, icon)),
             (None, shows) => shows.map(|shows| ui::icon(shows, 16, icon).into_any_element()),
         };
         div()

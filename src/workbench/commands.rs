@@ -25,6 +25,7 @@ const AVAILABLE: &[&str] = &[
     "new-note",
     "new-note-from-template",
     "save-as-template",
+    "attach-image",
     "new-folder",
     "rename-folder",
     "delete-folder",
@@ -383,6 +384,7 @@ impl Workbench {
                 let Some(tab) = active else { return };
                 match id {
                     "save-note" => self.save(tab, cx),
+                    "attach-image" => self.choose_image(tab, cx),
                     "save-as-template" => self.save_as_template(tab, cx),
                     "copy-note-content" => self.copy_content(tab, cx),
                     "hackdesk.export.markdown" => self.export_markdown(tab, cx),

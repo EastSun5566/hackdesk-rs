@@ -155,7 +155,7 @@ impl Workbench {
         self.close_note_dialog(window, cx);
         self.notice(ToastKind::Success, format!("Loaded “{title}” into the editor."), cx);
         if let Some(toast) = self.toasts.last_mut() {
-            toast.detail = Some("Save the note to keep it.");
+            toast.detail = Some("Save the note to keep it.".into());
         }
     }
 

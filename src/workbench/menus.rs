@@ -248,6 +248,15 @@ impl Workbench {
         if !hackmd {
             entries.push(self.command_item("reveal-note-in-finder", Some(reveal_label(cx)), cx));
         }
+        let uploading = self.desk.tabs.active_tab().map(|tab| tab.id).filter(|tab| self.is_uploading(*tab));
+        entries.push(match uploading {
+            Some(tab) => Self::item(cx, Icon::LoaderCircle, "Cancel Image Upload", move |this, _, cx| {
+                this.cancel_uploads(tab, cx)
+            })
+            .busy()
+            .into(),
+            None => self.command_item("attach-image", Some("Attach Image…"), cx),
+        });
         entries.push(self.command_item("hackdesk.export.markdown", None, cx));
         entries.push(self.command_item("copy-note-content", Some("Copy Content"), cx));
         entries.push(Entry::Separator);
