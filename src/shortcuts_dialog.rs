@@ -4,7 +4,7 @@
 //! It only shows them. "Customize in Settings" asks the workbench to open Settings › Shortcuts.
 
 use crate::assets::Icon;
-use crate::dialog::{CloseDialog, NextControl, PreviousControl};
+use crate::dialog::{CloseDialog, tab_inside};
 use crate::keymap;
 use crate::scrollbar::{gutter, scrollbar};
 use crate::settings_dialog::field;
@@ -301,8 +301,7 @@ impl Render for ShortcutsDialog {
             .key_context("Dialog")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &CloseDialog, _, cx| cx.emit(ShortcutsDialogEvent::Close)))
-            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .map(|panel| tab_inside(panel, &self.focus_handle))
             .relative()
             .w(px(720.).min(room.width - px(48.)))
             .max_h(px(760.).min(room.height - px(64.)))

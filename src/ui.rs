@@ -61,6 +61,10 @@ pub enum ButtonKind {
     Danger,
     /// Outlined in red, for a button that asks before it removes something.
     DangerOutline,
+    /// Filled in the warning colour, for the safe way out of a problem.
+    Warning,
+    /// Outlined in the warning colour.
+    WarningOutline,
     /// No box until the pointer is over it.
     Ghost,
     /// A ghost one that cannot be used now.
@@ -148,6 +152,8 @@ fn ink(kind: ButtonKind, cx: &App) -> Hsla {
         ButtonKind::PrimaryDisabled => dimmed(colors.primary_solid_foreground, cx),
         ButtonKind::Danger => colors.destructive_foreground,
         ButtonKind::DangerOutline => colors.destructive_default,
+        ButtonKind::Warning => colors.warning_foreground,
+        ButtonKind::WarningOutline => colors.text_default,
     }
 }
 
@@ -205,7 +211,7 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
         .text_size(cx.theme().sm())
         .line_height(px(20.))
         .focus_visible({
-            let filled = matches!(kind, ButtonKind::Primary | ButtonKind::Danger);
+            let filled = matches!(kind, ButtonKind::Primary | ButtonKind::Danger | ButtonKind::Warning);
             let ring = ringed(cx);
             let shadow = focus_ring(cx);
             move |b| if filled { b.shadow(shadow) } else { ring(b) }
@@ -240,6 +246,15 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
             .border_color(colors.destructive_default)
             .text_color(colors.destructive_default)
             .hover(move |b| b.bg(colors.destructive_soft)),
+        ButtonKind::Warning => base
+            .bg(colors.warning_default)
+            .border_color(colors.warning_default)
+            .text_color(colors.warning_foreground)
+            .hover(|b| b.opacity(0.9)),
+        ButtonKind::WarningOutline => base
+            .border_color(colors.border_warning)
+            .text_color(colors.text_default)
+            .hover(move |b| b.bg(colors.warning_soft)),
         ButtonKind::Ghost => base
             .border_color(gpui::transparent_black())
             .text_color(colors.text_subtle)

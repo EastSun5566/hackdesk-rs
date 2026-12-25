@@ -49,6 +49,8 @@ struct FakeHackmd {
     requests: Arc<Mutex<Vec<String>>>,
     /// While set, changes are kept but their answers wait for [`FakeHackmd::release`].
     held: Arc<Mutex<Option<Vec<oneshot::Sender<()>>>>>,
+    /// Whether every request is refused.
+    refuses: Arc<Mutex<bool>>,
 }
 
 impl FakeHackmd {
@@ -331,6 +333,9 @@ fn json_response(body: Value, etag: Option<String>) -> Response {
 
 impl Transport for FakeHackmd {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
+        if *self.refuses.lock().unwrap() {
+            return Box::pin(ready(Ok(Response { status: 403, ..Default::default() })));
+        }
         let response = self.answer(&request);
         match self.held.lock().unwrap().as_mut() {
             Some(held) if request.method == Method::Patch => {
@@ -712,6 +717,48 @@ fn a_save_sends_the_text_unless_the_note_changed_on_hackmd() {
     assert_eq!(text(&mut cx, window), "xyz# Plan\n");
     let patches = fake.requests().iter().filter(|r| r.starts_with("Patch")).count();
     assert_eq!(patches, 2);
+}
+
+#[test]
+fn edits_stay_until_hackmd_answers_with_the_latest_note() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    press(&mut cx, window, "x");
+    fake.change_elsewhere("n1", |note| note.content = "theirs".into());
+    press(&mut cx, window, SAVE);
+
+    // The comparison says that it could not read the note, and can be tried again.
+    let compared = |cx: &mut HeadlessAppContext| {
+        read(cx, window, |w, cx| match w.note_dialog() {
+            Some(NoteDialog::Compare(dialog)) => dialog.read(cx).comparison().is_some(),
+            _ => panic!("no comparison"),
+        })
+    };
+    *fake.refuses.lock().unwrap() = true;
+    click(&mut cx, window, (700., 131.), MouseButton::Left, 1);
+    assert!(!compared(&mut cx));
+    *fake.refuses.lock().unwrap() = false;
+    press(&mut cx, window, "tab enter");
+    assert!(compared(&mut cx));
+    press(&mut cx, window, "escape");
+
+    let reload = (850., 131.);
+    *fake.refuses.lock().unwrap() = true;
+    click(&mut cx, window, reload, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), "x# Plan\n");
+    assert!(
+        notices(&mut cx, window)[0].starts_with("Could not load the latest note, so your draft was kept.")
+    );
+    *fake.refuses.lock().unwrap() = false;
+
+    // The edits as a new note. The note keeps them until it is read again.
+    click(&mut cx, window, (1000., 131.), MouseButton::Left, 1);
+    assert_eq!(tabs(&mut cx, window), ["Diary", "Plan", "Untitled"]);
+    assert_eq!(text(&mut cx, window), "x# Plan\n");
+    update(&mut cx, window, |w, window, cx| w.open_note("n1", window, cx));
+    click(&mut cx, window, reload, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), "theirs");
+    assert!(!is_dirty(&mut cx, window));
 }
 
 #[test]

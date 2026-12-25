@@ -162,6 +162,8 @@ pub struct Workbench {
     other_desks: HashMap<String, Desk>,
     sidebar: sidebar::Sidebar,
     toasts: Vec<Toast>,
+    /// The note that was just saved, by its draft key, until its header stops saying so.
+    just_saved: Option<(String, Task<()>)>,
     toast_count: u64,
     /// Quick Open or the command palette, while it is open.
     palette: Option<(Entity<Palette>, Subscription)>,
@@ -260,6 +262,7 @@ impl Workbench {
             other_desks: HashMap::new(),
             sidebar: Default::default(),
             toasts: Vec::new(),
+            just_saved: None,
             toast_count: 0,
             palette: None,
             settings_dialog: None,

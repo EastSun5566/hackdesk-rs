@@ -1,14 +1,18 @@
-//! Opens the dialogs of a HackMD note and saves what they change (see [`crate::note_dialogs`]).
+//! Opens the dialogs of a note and saves what they change (see [`crate::note_dialogs`]).
 
 use super::details::length_of;
 use super::{ToastKind, Workbench};
 use crate::dialog::Dialog;
-use crate::hackmd::{Error, Note, UpdateNote};
-use crate::note_dialogs::{NoteDialogEvent, NoteSettings, ShareDialog, VersionsDialog};
+use crate::hackmd::{Error, Fetched, Note, UpdateNote};
+use crate::note_dialogs::{
+    CompareDialog, NoteDialogEvent, NoteSettings, ReadSource, ShareDialog, VersionsDialog,
+};
+use futures::FutureExt;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Subscription,
     Window, prelude::*,
 };
+use hackdesk_workspace::TabId;
 
 /// The dialog that is open.
 #[derive(Clone)]
@@ -16,6 +20,7 @@ pub enum NoteDialog {
     Share(Entity<ShareDialog>),
     Settings(Entity<NoteSettings>),
     Versions(Entity<VersionsDialog>),
+    Compare(Entity<CompareDialog>),
 }
 
 impl NoteDialog {
@@ -24,6 +29,7 @@ impl NoteDialog {
             Self::Share(dialog) => dialog.clone().into_any_element(),
             Self::Settings(dialog) => dialog.clone().into_any_element(),
             Self::Versions(dialog) => dialog.clone().into_any_element(),
+            Self::Compare(dialog) => dialog.clone().into_any_element(),
         }
     }
 
@@ -32,6 +38,7 @@ impl NoteDialog {
             Self::Share(dialog) => dialog.focus_handle(cx),
             Self::Settings(dialog) => dialog.focus_handle(cx),
             Self::Versions(dialog) => dialog.focus_handle(cx),
+            Self::Compare(dialog) => dialog.focus_handle(cx),
         }
     }
 
@@ -40,7 +47,7 @@ impl NoteDialog {
         match self {
             Self::Share(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
             Self::Settings(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
-            Self::Versions(_) => {}
+            Self::Versions(_) | Self::Compare(_) => {}
         }
     }
 }
@@ -79,6 +86,41 @@ impl Workbench {
         let dirty = self.desk.tabs.active_tab().is_some_and(|tab| self.desk.is_dirty(tab));
         let dialog = cx.new(|cx| VersionsDialog::new(service, note, dirty, cx));
         self.open_note_dialog(id, NoteDialog::Versions(dialog.clone()), &dialog, window, cx);
+    }
+
+    /// Compares a note's unsaved text with the note as it is now where it is kept.
+    pub(super) fn open_comparison(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.desk.tabs.tab(tab) else { return };
+        let (Some(note), Some(draft)) = (tab.note().cloned(), self.desk.tabs.draft(tab).cloned()) else {
+            return;
+        };
+        let id = note.id.clone();
+        let service = self.account.as_ref().map(|account| account.service.clone());
+        let vault = self.vault.clone();
+        let hackmd = self.workspace.is_hackmd();
+        let read: ReadSource = Box::new(move |_| {
+            if !hackmd {
+                let read = vault.read_note(&note.id);
+                let read = read.map(|read| (read.note.title, read.content)).map_err(|e| e.to_string());
+                return std::future::ready(read).boxed();
+            }
+            let (service, note) = (service.clone(), note.clone());
+            let read = async move {
+                let Some(service) = service else { return Err("Connect HackMD to open this note.".into()) };
+                match service.note(note.workspace.as_deref(), &note.id).await {
+                    Fetched::Remote(read) => Ok((read.note.title, read.content)),
+                    // A copy from the cache is not the latest one.
+                    Fetched::Failed { cached: Some(_), .. } => {
+                        Err("Could not load the latest note. Your draft is kept.".into())
+                    }
+                    Fetched::Failed { error, .. } => Err(error.to_string()),
+                }
+            };
+            read.boxed()
+        });
+        let source = if hackmd { "HackMD" } else { "disk" };
+        let dialog = cx.new(|cx| CompareDialog::new(source, draft.title, draft.content, read, cx));
+        self.open_note_dialog(id, NoteDialog::Compare(dialog.clone()), &dialog, window, cx);
     }
 
     /// Puts the text of a version in the active tab, not saved yet. Asks first if that loses edits.

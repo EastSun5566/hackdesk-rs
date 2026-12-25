@@ -3,9 +3,9 @@
 mod common;
 
 use common::workbench::{close_tabs, is_dirty, note_id, notices, open_note, read, rows, tabs, text, update};
-use common::{open_workbench, press};
-use gpui::{HeadlessAppContext, WindowHandle};
-use hackdesk_rs::workbench::Workbench;
+use common::{click, open_workbench, press};
+use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
+use hackdesk_rs::workbench::{NoteDialog, Workbench};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -151,4 +151,55 @@ fn delete_asks_then_moves_the_file_to_the_trash_and_closes_its_tab() {
     assert!(trashed.lock().unwrap()[0].ends_with("alpha.md"));
     assert_eq!(tabs(&mut cx, window), ["Ideas"], "the next note opens in its place");
     assert_eq!(note_paths(&mut cx, window), ["Projects/Ideas.md"]);
+}
+
+/// The buttons over a note that changed on disk while it was edited.
+const COMPARE: (f32, f32) = (752., 115.);
+const RELOAD: (f32, f32) = (889., 115.);
+const SAVE_AS_COPY: (f32, f32) = (1020., 115.);
+
+#[test]
+fn edits_to_a_note_that_changed_on_disk_are_compared_and_kept_as_a_copy() {
+    let (dir, mut cx, window) = empty();
+    let ideas = dir.path().join("Projects/Ideas.md");
+    let id = note_id(&mut cx, window, "Ideas");
+    update(&mut cx, window, |w, window, cx| w.open_note(&id, window, cx));
+    press(&mut cx, window, "end !");
+    fs::write(&ideas, "theirs").unwrap();
+    press(&mut cx, window, SAVE);
+
+    click(&mut cx, window, COMPARE, MouseButton::Left, 1);
+    let compared = read(&mut cx, window, |w, cx| match w.note_dialog() {
+        Some(NoteDialog::Compare(dialog)) => dialog.read(cx).comparison().is_some(),
+        _ => false,
+    });
+    assert!(compared);
+    press(&mut cx, window, "escape");
+    assert!(read(&mut cx, window, |w, _| w.note_dialog().is_none()));
+
+    // The copy lies beside the note, which keeps its edits until it is read again.
+    click(&mut cx, window, SAVE_AS_COPY, MouseButton::Left, 1);
+    assert_eq!(notices(&mut cx, window), ["Saved as a local copy."]);
+    assert_eq!(fs::read_to_string(dir.path().join("Projects/Ideas copy.md")).unwrap(), "ideas!");
+    assert_eq!(fs::read_to_string(&ideas).unwrap(), "theirs");
+    assert_eq!(tabs(&mut cx, window), ["Ideas", "Ideas copy"]);
+    assert!(!is_dirty(&mut cx, window));
+    update(&mut cx, window, |w, window, cx| w.open_note(&id, window, cx));
+    assert_eq!(text(&mut cx, window), "ideas!");
+    click(&mut cx, window, RELOAD, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), "theirs");
+    assert!(!is_dirty(&mut cx, window));
+}
+
+#[test]
+fn a_note_that_cannot_be_read_again_keeps_its_edits() {
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "end !");
+    fs::write(dir.path().join("alpha.md"), "theirs").unwrap();
+    press(&mut cx, window, SAVE);
+    fs::remove_file(dir.path().join("alpha.md")).unwrap();
+    click(&mut cx, window, RELOAD, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), "alpha!");
+    assert!(is_dirty(&mut cx, window));
 }

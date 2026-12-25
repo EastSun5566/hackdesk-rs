@@ -276,6 +276,29 @@ fn draws_brackets() {
 }
 
 /// The cards of an embedded note and a previewed address, with nothing known of either.
+/// A note that changed on disk while it was edited.
+#[test]
+fn a_note_changed_on_disk() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[CARDS]);
+        shots.click((90., 216.), 1);
+        shots.click((120., 250.), 2);
+        shots.press(if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+        shots.press("shift-m i n e .");
+        let path = home.path().join("Studio notes/Reference/Writing guide.md");
+        let text = std::fs::read_to_string(&path).unwrap().replace("active", "short, active");
+        std::fs::write(&path, text + "\nAdded elsewhere.\n").unwrap();
+        shots.press("cmd-s");
+        let away = (700., 890.);
+        shots.save("32-conflict", away);
+        shots.click((1092., 115.), 1);
+        shots.save("32-compare", away);
+        shots.click((1264., 361.), 1);
+        shots.save("32-compare-plain", away);
+    }
+}
+
 #[test]
 fn draws_note_cards() {
     for mode in modes() {

@@ -19,6 +19,7 @@ use crate::document::completions::NoHost;
 use crate::editor::{Editor, EditorEvent, Embed};
 use crate::hackmd::Workspace;
 use crate::search::LinkKind;
+use crate::tree::vault_folder_path;
 use crate::vault::{NewNote, Revision};
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -28,10 +29,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-/// What a save says when the note changed on HackMD since it was read.
-pub const CHANGED_ON_HACKMD: &str = "This note changed on HackMD while you were editing.";
-/// What a save says when the note's file changed since it was read.
+/// What a note says when it changed on HackMD while it was edited here.
+pub const CHANGED_ON_HACKMD: &str = "This note changed on HackMD. Your draft is still open.";
+/// What a note says when its file changed while it was edited here.
 pub const CHANGED_ON_DISK: &str = "File changed on disk. Your draft is still open.";
+
+/// How long a note's header says that it was saved.
+const SAVED_FOR: Duration = Duration::from_secs(2);
 
 /// Notes on the New Tab page.
 const MAX_RECENT: usize = 8;
@@ -91,7 +95,20 @@ pub(super) enum Sync {
     Idle,
     Saving(#[allow(dead_code, reason = "dropping it stops the save")] Task<()>),
     Failed(String),
-    /// The note changed where it is kept, so a save was refused.
+    /// The note changed where it is kept while it was edited. `refused`: a save found that out.
+    Conflict {
+        refused: bool,
+    },
+}
+
+/// What a tab shows about its note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Loading,
+    Unsaved,
+    Saving,
+    Saved,
+    SaveFailed,
     Conflict,
 }
 
@@ -136,7 +153,11 @@ impl Desk {
                 Version::Local(revision) => revision.content_hash.clone_from(base),
                 Version::Hackmd(etag) => *etag = Some(base.clone()),
             }
-            saved.sync = Sync::Conflict;
+            let was = match self.documents.get(key) {
+                Some(Document::Open(saved)) => Some(&saved.sync),
+                _ => None,
+            };
+            saved.sync = Sync::Conflict { refused: matches!(was, Some(Sync::Conflict { refused: true })) };
         }
         Document::Open(saved)
     }
@@ -153,6 +174,19 @@ impl Desk {
         match &tab.kind {
             TabKind::Draft { draft } => self.creating.contains(draft),
             _ => self.saved(tab).is_some_and(|s| matches!(s.sync, Sync::Saving(_))),
+        }
+    }
+
+    pub fn status(&self, tab: &Tab) -> Status {
+        let document = self.document(tab);
+        match (document, self.saved(tab).map(|saved| &saved.sync)) {
+            (Some(Document::Reading(_)), _) => Status::Loading,
+            _ if self.is_saving(tab) => Status::Saving,
+            (Some(Document::Unreadable(_)), _)
+            | (_, Some(Sync::Failed(_) | Sync::Conflict { refused: true })) => Status::SaveFailed,
+            (_, Some(Sync::Conflict { .. })) => Status::Conflict,
+            _ if self.is_dirty(tab) => Status::Unsaved,
+            _ => Status::Saved,
         }
     }
 
@@ -561,9 +595,11 @@ impl Workbench {
                 saved.sync = Sync::Idle;
                 let title = changed.value.note.title;
                 self.take_snapshot(changed.snapshot, cx);
-                self.saved_note(&self.scope(), note, &draft, &title);
+                self.saved_note(&self.scope(), note, &draft, &title, cx);
             }
-            Err(e) if e.to_string().contains("changed on disk") => saved.sync = Sync::Conflict,
+            Err(e) if e.to_string().contains("changed on disk") => {
+                saved.sync = Sync::Conflict { refused: true }
+            }
             Err(e) => {
                 saved.sync = Sync::Failed(e.to_string());
                 self.error(e.to_string(), cx);
@@ -573,7 +609,14 @@ impl Workbench {
     }
 
     /// Takes a finished save into the note's tabs. Text typed since stays unsaved.
-    pub(super) fn saved_note(&mut self, scope: &str, note: &Identity, submitted: &Draft, title: &str) {
+    pub(super) fn saved_note(
+        &mut self,
+        scope: &str,
+        note: &Identity,
+        submitted: &Draft,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
         let updated_at = self.tree.note(&note.id).and_then(|n| n.updated_at);
         let Some(desk) = self.desk_mut(scope) else { return };
         if let Some(saved) = desk.saved_mut(&note.draft_key()) {
@@ -581,6 +624,20 @@ impl Workbench {
         }
         let summary = Note { updated_at, ..Note::new(note.clone(), title) };
         desk.tabs.note_saved(note, submitted, &summary);
+        self.say_saved(note.draft_key(), cx);
+    }
+
+    /// Says for a moment that a note was saved, in its header.
+    fn say_saved(&mut self, key: String, cx: &mut Context<Self>) {
+        let hide = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVED_FOR).await;
+            this.update(cx, |this, cx| {
+                this.just_saved = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.just_saved = Some((key, hide));
     }
 
     pub(super) fn set_sync(&mut self, scope: &str, note: &Identity, sync: Sync) {
@@ -595,29 +652,72 @@ impl Workbench {
         }
     }
 
-    /// Drops a note's unsaved text and shows the note as it is now.
+    /// Shows a note as it is now in place of its unsaved text, which stays if the note cannot be read.
     pub fn reload(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        let Some(open) = self.desk.tabs.tab(tab).cloned() else { return };
-        let Some(note) = open.note() else { return };
-        self.desk.tabs.clear_draft(tab);
-        let key = open.draft_key();
-        let editors: Vec<String> =
-            self.desk.tabs.tabs().iter().filter(|t| t.draft_key() == key).map(Tab::editor_key).collect();
-        editors.iter().for_each(|key| {
-            self.desk.editors.remove(key);
-        });
-        self.read(note, cx);
+        let Some(note) = self.desk.tabs.tab(tab).and_then(|tab| tab.note().cloned()) else { return };
+        if self.workspace.is_hackmd() {
+            return self.reload_hackmd(note, cx);
+        }
+        match self.vault.read_note(&note.id) {
+            Ok(read) => {
+                let version = Version::Local(read.note.revision);
+                self.replace_draft(&self.scope(), &note, read.content, version, cx);
+            }
+            Err(e) => self.error(e.to_string(), cx),
+        }
+    }
+
+    /// Drops a note's unsaved text for the note as it was just read.
+    pub(super) fn replace_draft(
+        &mut self,
+        scope: &str,
+        note: &Identity,
+        text: String,
+        version: Version,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(desk) = self.desk_mut(scope) else { return };
+        let key = note.draft_key();
+        let tabs = desk.tabs.tabs().iter().filter(|tab| tab.draft_key().as_ref() == Some(&key));
+        let tabs: Vec<(TabId, String)> = tabs.map(|tab| (tab.id, tab.editor_key())).collect();
+        for (tab, editor) in tabs {
+            desk.tabs.clear_draft(tab);
+            desk.editors.remove(&editor);
+        }
+        desk.documents.insert(key, Document::Open(Saved { text, version, sync: Sync::Idle }));
         self.settle(cx);
     }
 
-    /// Opens a note's unsaved text as a new note, and shows the note as it is now.
-    pub(super) fn keep_as_draft(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps the unsaved text of a note that changed elsewhere: a Local Vault's as a new file beside it,
+    /// HackMD's as a new note that is not saved yet. The note keeps its unsaved text too.
+    pub(super) fn keep_edits(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.desk.tabs.tab(tab).cloned() else { return };
-        let Some(draft) = self.desk.tabs.draft(&open).cloned() else { return };
-        self.reload(tab, cx);
-        self.desk.tabs.open_draft(Some(&format!("{} copy", open.title)), &draft.content, None);
-        self.settle(cx);
-        self.focus_content(window, cx);
+        let (Some(note), Some(draft)) = (open.note(), self.desk.tabs.draft(&open).cloned()) else { return };
+        if self.workspace.is_hackmd() {
+            self.desk.tabs.open_draft(Some(&draft.title), &draft.content, None);
+            self.settle(cx);
+            return self.focus_content(window, cx);
+        }
+        let title = match draft.title.trim() {
+            "" => "Untitled copy".to_owned(),
+            title => format!("{title} copy"),
+        };
+        let folder = self.tree.note(&note.id).and_then(|note| note.folder.clone());
+        let input = NewNote {
+            title: Some(&title),
+            parent_path: folder.as_deref().and_then(vault_folder_path),
+            content: &draft.content,
+            ..Default::default()
+        };
+        match self.vault.create_note(input) {
+            Ok(changed) => {
+                let id = changed.value.note.id;
+                self.take_snapshot(changed.snapshot, cx);
+                self.open_note(&id, window, cx);
+                self.notice(ToastKind::Success, "Saved as a local copy.", cx);
+            }
+            Err(e) => self.error(e.to_string(), cx),
+        }
     }
 
     // Closing.

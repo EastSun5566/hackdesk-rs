@@ -29,6 +29,8 @@ pub struct Line {
     pub text: String,
     /// The words that differ from the line it replaces, or that replaces it.
     pub words: Vec<Range<usize>>,
+    /// The text ends with it, without a newline.
+    pub unfinished: bool,
 }
 
 /// Changed lines and the unchanged ones around them.
@@ -63,7 +65,9 @@ pub fn from_patch(patch: &str) -> Option<Vec<Hunk>> {
                 hunks.push(Hunk { skipped: start.checked_sub(old)?, lines: Vec::new() });
                 (old, new) = (start, if to.1 == 0 { to.0 + 1 } else { to.0 });
                 (old_left, new_left) = (from.1, to.1);
-            } else if !(if hunks.is_empty() { is_file_header(line) } else { line.starts_with('\\') }) {
+            } else if line.starts_with('\\') {
+                hunks.last_mut()?.lines.last_mut()?.unfinished = true;
+            } else if !(hunks.is_empty() && is_file_header(line)) {
                 return None;
             }
             continue;
@@ -72,12 +76,16 @@ pub fn from_patch(patch: &str) -> Option<Vec<Hunk>> {
             Some(("-", text)) => (LineKind::Removed, text),
             Some(("+", text)) => (LineKind::Added, text),
             Some((" ", text)) => (LineKind::Same, text),
-            Some(("\\", _)) => continue,
+            Some(("\\", _)) => {
+                hunks.last_mut()?.lines.last_mut()?.unfinished = true;
+                continue;
+            }
             None => (LineKind::Same, ""),
             _ => return None,
         };
         let number = if kind == LineKind::Removed { old } else { new };
-        let line = Line { kind, number, old_number: old, text: text.to_owned(), words: Vec::new() };
+        let text = text.to_owned();
+        let line = Line { kind, number, old_number: old, text, words: Vec::new(), unfinished: false };
         hunks.last_mut()?.lines.push(line);
         if kind != LineKind::Added {
             old += 1;
@@ -128,7 +136,8 @@ pub fn from_texts(before: &str, after: &str) -> Vec<Hunk> {
             let old = change.old_index().map_or(0, |i| i + 1);
             let number = change.new_index().map_or(old, |i| i + 1);
             let text = change.value().trim_end_matches(['\n', '\r']).to_owned();
-            Line { kind, number, old_number: old, text, words: Vec::new() }
+            let unfinished = change.missing_newline();
+            Line { kind, number, old_number: old, text, words: Vec::new(), unfinished }
         });
         let mut hunk = Hunk { skipped, lines: lines.collect() };
         mark_words(&mut hunk);
@@ -207,7 +216,7 @@ mod tests {
                 LineKind::Removed => '-',
                 LineKind::Added => '+',
             };
-            format!("{}{sign}{text}", line.number)
+            format!("{}{sign}{text}{}", line.number, if line.unfinished { "∎" } else { "" })
         };
         let hunk = |h: &Hunk| {
             let skipped = (h.skipped > 0).then(|| format!("… {}", h.skipped));
@@ -231,7 +240,7 @@ mod tests {
         let patch = "--- a/note.md\n+++ b/note.md\n@@ -1,2 +1,3 @@\n # A\n+new\n \n@@ -9 +10 @@\n-old\n+new\n\\ No newline at end of file\n";
         assert_eq!(
             shown(&from_patch(patch).unwrap()),
-            ["1 # A", "2+new", "3 ", "… 6", "9-{old}", "10+{new}"]
+            ["1 # A", "2+new", "3 ", "… 6", "9-{old}", "10+{new}∎"]
         );
         assert_eq!(from_patch(" \n"), Some(vec![]));
         assert_eq!(from_patch("not a patch"), None);

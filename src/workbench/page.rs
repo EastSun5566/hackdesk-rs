@@ -1,7 +1,7 @@
 //! What a pane shows under its tabs: a note's header and editor, the New Tab page, or why there is
 //! no note.
 
-use super::documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Document, Sync};
+use super::documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Document, Status, Sync};
 use super::views::View;
 use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
@@ -9,7 +9,8 @@ use crate::menu::Menu;
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, MouseButton, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, FontWeight, IntoElement, MouseButton, SharedString, Window, div,
+    prelude::*, px,
 };
 use hackdesk_workspace::{PaneId, Tab};
 
@@ -97,8 +98,8 @@ impl Workbench {
         let saving = self.desk.is_saving(tab);
         let menu = self.menu.as_ref().filter(|m| m.place == MenuPlace::Note(pane));
         let menu_open = menu.is_some();
-        let problem =
-            self.desk.saved(tab).is_some_and(|s| matches!(s.sync, Sync::Failed(_) | Sync::Conflict));
+        let status = self.desk.status(tab);
+        let problem = matches!(status, Status::SaveFailed | Status::Conflict);
         let shown = dirty || saving || menu_open || problem || tab.view.is_some();
         let id = tab.id;
         let tip = match (dirty, tab.is_draft()) {
@@ -106,7 +107,7 @@ impl Workbench {
             (true, true) => "Save draft as note",
             (true, false) => "Save note",
         };
-        let save_color = if dirty { colors.primary_default } else { colors.text_subtle };
+        let save_color = if dirty { colors.primary_solid_foreground } else { colors.text_subtle };
         let save_icon = match saving {
             true => ui::spinner(("saving", pane.0 as usize), 16, save_color).into_any_element(),
             false => ui::icon(Icon::Save, 16, save_color).into_any_element(),
@@ -119,7 +120,8 @@ impl Workbench {
             .items_center()
             .justify_center()
             .rounded(px(Theme::RADIUS_SMALL))
-            .when(can_save, |d| d.hover(move |d| d.bg(colors.element_bg_hover)))
+            .when(dirty, |d| d.bg(colors.primary_solid))
+            .when(can_save, |d| d.hover(move |d| d.bg(colors.primary_solid_hover)))
             .when(!can_save, |d| d.opacity(0.65))
             .child(save_icon)
             .tooltip(ui::tooltip(tip, self.keys("save-note", cx).map(Into::into)))
@@ -154,6 +156,7 @@ impl Workbench {
             .gap(px(4.))
             .pl(px(8.))
             .when(!shown, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
+            .children(self.render_status(tab, status, cx))
             .child(save)
             .children(self.render_view_buttons(tab, cx))
             .when(!tab.is_draft(), |d| d.child(details).child(more));
@@ -185,26 +188,70 @@ impl Workbench {
             .child(toolbar)
     }
 
+    /// What the header says about a note that has a problem, or was just saved.
+    fn render_status(&self, tab: &Tab, status: Status, cx: &App) -> Option<Div> {
+        let colors = cx.colors();
+        let badge = |icon, color, says: &'static str| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .h(px(28.))
+                .text_size(cx.theme().xs())
+                .line_height(px(16.))
+                .text_color(color)
+                .child(ui::icon(icon, 12, color))
+                .child(says)
+        };
+        let says = match status {
+            Status::SaveFailed => "Save failed",
+            Status::Conflict => "Conflict",
+            Status::Saved if self.just_saved.as_ref().map(|(key, _)| key) == tab.draft_key().as_ref() => {
+                let saved = badge(Icon::CircleCheck, colors.text_subtle, "Saved").px(px(4.));
+                return self.just_saved.is_some().then_some(saved);
+            }
+            _ => return None,
+        };
+        let badge = badge(Icon::CircleAlert, colors.destructive_default, says)
+            .px(px(8.))
+            .border_1()
+            .border_color(colors.destructive_default.opacity(0.3))
+            .rounded(px(Theme::RADIUS))
+            .bg(colors.destructive_soft)
+            .font_weight(FontWeight::MEDIUM);
+        Some(badge)
+    }
+
     /// Says that a note changed where it is kept while it was edited here, and offers both texts.
     fn render_conflict(&self, tab: &Tab, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.desk.saved(tab)?.sync, Sync::Conflict) {
+        if !matches!(self.desk.saved(tab)?.sync, Sync::Conflict { .. }) {
             return None;
         }
         let colors = cx.colors().clone();
         let id = tab.id;
         let hackmd = self.workspace.is_hackmd();
-        let (text, reload, copy) = match hackmd {
-            true => (CHANGED_ON_HACKMD, "Reload from HackMD", "Open as new draft"),
-            false => (CHANGED_ON_DISK, "Reload from disk", "Save as copy"),
-        };
-        let reload = ui::button("reload-note", reload, ButtonKind::Default, cx)
-            .h(px(28.))
-            .text_size(cx.theme().xs())
-            .on_click(cx.listener(move |this, _, _, cx| this.reload(id, cx)));
-        let copy = ui::button("keep-as-draft", copy, ButtonKind::Default, cx)
-            .h(px(28.))
-            .text_size(cx.theme().xs())
-            .on_click(cx.listener(move |this, _, window, cx| this.keep_as_draft(id, window, cx)));
+        let (text, source) = if hackmd { (CHANGED_ON_HACKMD, "HackMD") } else { (CHANGED_ON_DISK, "disk") };
+        let compare = format!("Compare with {source}");
+        let compare = ui::small_button("compare-note", None, compare, 28., ButtonKind::WarningOutline, cx)
+            .tab_index(0)
+            .on_click(cx.listener(move |this, _, window, cx| this.open_comparison(id, window, cx)));
+        let reload = format!("Reload from {source}");
+        let reload = ui::small_button(
+            "reload-note",
+            Some(Icon::RefreshCw),
+            reload,
+            28.,
+            ButtonKind::WarningOutline,
+            cx,
+        )
+        .tab_index(0)
+        .on_click(cx.listener(move |this, _, _, cx| this.reload(id, cx)));
+        let (icon, keep) =
+            if hackmd { (Icon::FilePlus, "Open as new draft") } else { (Icon::Copy, "Save as copy") };
+        let keep = ui::small_button("keep-edits", Some(icon), keep, 28., ButtonKind::Warning, cx)
+            .tab_index(0)
+            .on_click(cx.listener(move |this, _, window, cx| this.keep_edits(id, window, cx)));
         Some(
             div()
                 .flex()
@@ -212,18 +259,16 @@ impl Workbench {
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.))
-                .mx(px(16.))
-                .px(px(12.))
-                .py(px(8.))
-                .border_1()
-                .border_color(colors.warning_default.opacity(0.4))
-                .rounded(px(Theme::RADIUS))
+                .px(px(16.))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(colors.warning_default.opacity(0.3))
                 .bg(colors.warning_soft)
-                .text_color(colors.warning_default)
                 .child(ui::icon(Icon::CircleAlert, 16, colors.warning_default))
-                .child(div().flex_1().min_w(px(160.)).child(text))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(compare)
                 .child(reload)
-                .child(copy)
+                .child(keep)
                 .into_any_element(),
         )
     }

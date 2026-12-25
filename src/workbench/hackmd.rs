@@ -138,6 +138,27 @@ impl Workbench {
         }))
     }
 
+    /// Reads a HackMD note again and drops its unsaved text, but only once HackMD answered.
+    pub(super) fn reload_hackmd(&mut self, note: Identity, cx: &mut Context<Self>) {
+        let Some(service) = self.account.as_ref().map(|a| a.service.clone()) else { return };
+        let scope = self.scope();
+        cx.spawn(async move |this, cx| {
+            let read = service.note(note.workspace.as_deref(), &note.id).await;
+            this.update(cx, |this, cx| match read {
+                Fetched::Remote(read) => {
+                    this.replace_draft(&scope, &note, read.content, Version::Hackmd(read.etag), cx)
+                }
+                Fetched::Failed { error, cached } => {
+                    let reason = if cached.is_some() { String::new() } else { format!(" {error}") };
+                    let says = "Could not load the latest note, so your draft was kept.";
+                    this.error(format!("{says}{reason}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Saves a HackMD note in the background. Edits made while it saves stay unsaved.
     pub(super) fn save_hackmd(&mut self, note: &Identity, draft: Draft, cx: &mut Context<Self>) {
         let Some(service) = self.account.as_ref().map(|a| a.service.clone()) else { return };
@@ -161,7 +182,7 @@ impl Workbench {
                     now.map(|now| now.is_some_and(|now| now.content != base && now.content != draft.content));
                 let result = match changed {
                     Err(_) => Err(Sync::Failed(UNCHECKED.into())),
-                    Ok(true) => Err(Sync::Conflict),
+                    Ok(true) => Err(Sync::Conflict { refused: true }),
                     Ok(false) => {
                         let change =
                             UpdateNote { content: Some(draft.content.clone()), ..Default::default() };
@@ -177,7 +198,7 @@ impl Workbench {
                             // A note HackMD sends back with the change can have no ETag; the next
                             // save then reads the note first.
                             this.set_version(&scope, &note, Version::Hackmd(read.etag));
-                            this.saved_note(&scope, &note, &draft, &read.note.title);
+                            this.saved_note(&scope, &note, &draft, &read.note.title, cx);
                             this.set_sync(&scope, &note, Sync::Idle);
                             if this.scope() == scope {
                                 this.load_notes(cx);

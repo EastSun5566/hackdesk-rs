@@ -7,6 +7,7 @@
 //!   to split it, near the outer edge to split all panes, or in a pane's middle to go into it.
 //!   Dropping a tab with Alt held leaves a copy behind.
 
+use super::documents::Status;
 use super::dragging::DraggedNote;
 use super::{MenuPlace, Workbench, tab_key};
 use crate::assets::Icon;
@@ -16,9 +17,9 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::tree::NoteKind;
 use crate::ui;
 use gpui::{
-    AnyElement, App, Axis, Bounds, Context, DragMoveEvent, Entity, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
-    relative,
+    AnyElement, App, Axis, Bounds, Context, Div, DragMoveEvent, Entity, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, PathBuilder, Pixels, Point, Render, ScrollHandle, SharedString, Window, actions, canvas,
+    div, point, prelude::*, px, relative,
 };
 use hackdesk_workspace::{Direction, Node, Orientation};
 use hackdesk_workspace::{Drop, PaneId, Tab, TabId};
@@ -566,20 +567,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use super::documents::Sync;
         let colors = cx.colors().clone();
         let id = tab.id;
         let key = tab_key(id);
         let group: SharedString = format!("tab-{key}").into();
         let title: SharedString = tab.title.clone().into();
         let split = self.desk.tabs.panes().len() > 1;
-        let sync = self.desk.saved(tab).map(|s| &s.sync);
-        let dot = match sync {
-            Some(Sync::Failed(_) | Sync::Conflict) => Some(colors.destructive_default),
-            _ if self.desk.is_saving(tab) => Some(colors.primary_default),
-            _ if self.desk.is_dirty(tab) => Some(colors.warning_default),
-            _ => None,
-        };
         let over = self.drop_target == Some(Drop::Pane { pane, over: Some(id) });
         let ringed = selected_by_keyboard(self, id, pane, window);
         let close = ui::icon_button(("close-tab", key), Icon::X, 24., 14, true, cx)
@@ -630,15 +623,7 @@ impl Workbench {
                     .when(tab.is_preview(), |d| d.italic())
                     .child(title.clone()),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .size(px(10.))
-                    .items_center()
-                    .justify_center()
-                    .children(dot.map(|color| div().size(px(6.)).rounded_full().bg(color))),
-            )
+            .child(status_mark(self.desk.status(tab), cx))
             .child(close)
             .tooltip(ui::tooltip(title.clone(), None))
             .on_drag(DraggedTab { id, title }, |tab, _, _, cx| DragLabel::show(tab.title.clone(), cx))
@@ -670,6 +655,49 @@ impl Workbench {
                 }),
             )
             .into_any_element()
+    }
+}
+
+/// A tab's mark for text that is not saved, or a note that has a problem. A saved note has none.
+fn status_mark(status: Status, cx: &App) -> Div {
+    let colors = cx.colors();
+    let mark = div().relative().flex_none().size(px(10.));
+    let (ink, fill) = match status {
+        Status::Saved => return mark,
+        Status::Loading => (colors.text_subtle, colors.background_default),
+        Status::Unsaved => (colors.warning_default, colors.warning_soft),
+        Status::Saving => (colors.primary_default, colors.primary_soft),
+        Status::SaveFailed | Status::Conflict => (colors.destructive_default, colors.destructive_soft),
+    };
+    let dot = |size: f32| div().absolute().top(px(4. - size / 2.)).left(px(4. - size / 2.)).size(px(size));
+    let mark = mark.rounded_full().border_1().border_color(ink).bg(fill);
+    match status {
+        Status::Loading => mark.child(dot(4.).rounded_full().border_1().border_color(ink)),
+        Status::Unsaved => mark.child(dot(4.).rounded_full().bg(ink)),
+        Status::Saving => mark
+            .child(dot(4.).rounded_full().bg(ink))
+            .child(dot(12.).rounded_full().border_1().border_color(ink.opacity(0.4))),
+        // A cross.
+        _ => mark.child(
+            dot(8.).child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let center = bounds.center();
+                        let arm = px(3. * std::f32::consts::FRAC_1_SQRT_2);
+                        for slope in [arm, -arm] {
+                            let mut line = PathBuilder::stroke(px(1.));
+                            line.move_to(center - point(arm, slope));
+                            line.line_to(center + point(arm, slope));
+                            if let Ok(line) = line.build() {
+                                window.paint_path(line, ink);
+                            }
+                        }
+                    },
+                )
+                .size_full(),
+            ),
+        ),
     }
 }
 

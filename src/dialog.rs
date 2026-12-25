@@ -12,8 +12,8 @@ use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding, Render,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding,
+    Render, SharedString, Stateful, Subscription, Window, actions, div, prelude::*, px,
 };
 
 actions!(dialog, [Confirm, CloseDialog, NextControl, PreviousControl]);
@@ -27,6 +27,30 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", NextControl, context),
         KeyBinding::new("shift-tab", PreviousControl, context),
     ]);
+}
+
+/// Tab goes around the controls of `panel`, whose focus handle is `focus`, and not to those behind it.
+pub fn tab_inside(panel: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
+    let step = |focus: FocusHandle, step: fn(&mut Window, &mut App)| {
+        move |window: &mut Window, cx: &mut App| {
+            let mut first = None;
+            loop {
+                step(window, cx);
+                let now = window.focused(cx);
+                let inside = focus.contains_focused(window, cx) && !focus.is_focused(window);
+                // Once around the window, there is nothing to go to.
+                if inside || now.is_none() || now == first {
+                    break;
+                }
+                first = first.or(now);
+            }
+        }
+    };
+    let next = step(focus.clone(), |window, cx| window.focus_next(cx));
+    let previous = step(focus.clone(), |window, cx| window.focus_prev(cx));
+    panel
+        .on_action(move |_: &NextControl, window, cx| next(window, cx))
+        .on_action(move |_: &PreviousControl, window, cx| previous(window, cx))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,8 +288,7 @@ impl Render for Dialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_now(cx)))
             .on_action(cx.listener(|_, _: &CloseDialog, _, cx| cx.emit(DialogEvent::Cancelled)))
-            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .map(|panel| tab_inside(panel, &self.focus_handle))
             .relative()
             .w(px(self.width))
             .flex()

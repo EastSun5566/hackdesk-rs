@@ -97,6 +97,8 @@ colors! {
         success_soft,
         warning_default,
         warning_soft,
+        /// Text on a warning button.
+        warning_foreground,
         /// Errors, and the fill of a destructive button.
         destructive_default,
         destructive_soft,
@@ -147,6 +149,8 @@ colors! {
         background_primary_subtler: 0xecebfe / 0x2c2a4a,
         /// The edge of a text box that has the keyboard.
         border_primary_subtler: 0x766df8 / 0x766df8,
+        /// The edge of a button in a warning.
+        border_warning: 0xfcd34d / 0xf59e0b,
         /// What notifications say something went well, or did not, in.
         state_success_text: 0x59c335 / 0x59c335,
         state_success_border: 0xb6e7a6 / 0x43946c,

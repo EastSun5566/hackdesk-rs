@@ -152,10 +152,14 @@ impl Comparison {
                 false => hunk
                     .lines
                     .iter()
-                    .map(|line| render_line(line, line.number, digits, cx).into_any_element())
+                    .flat_map(|line| {
+                        let end = line.unfinished.then(|| line_end(line.kind, digits, cx));
+                        std::iter::once(render_line(line, line.number, digits, cx)).chain(end)
+                    })
+                    .map(IntoElement::into_any_element)
                     .collect(),
             };
-            div().children(space).children(rows)
+            div().children(space).children(rows).children(line_ends(&hunk.lines, split, digits, cx))
         });
         let hunks: Vec<_> = hunks.collect();
         let first_is_line = self.hunks.as_ref().and_then(|h| h.first()).is_some_and(|h| h.skipped == 0);
@@ -278,15 +282,45 @@ fn number_width(digits: usize, cx: &App) -> Pixels {
     px(cx.theme().editor_size * 0.633 * (digits + 3) as f32)
 }
 
-/// A line with its number and what happened to it.
-fn render_line(line: &Line, number: usize, digits: usize, cx: &App) -> Div {
+/// The sign, ink and fill of a line.
+fn look(kind: LineKind, cx: &App) -> (&'static str, Hsla, Hsla) {
     let colors = cx.colors();
-    let size = cx.theme().editor_size;
-    let (sign, ink, soft) = match line.kind {
+    match kind {
         LineKind::Same => (" ", colors.text_subtle, gpui::transparent_black()),
         LineKind::Removed => ("-", colors.destructive_default, colors.destructive_soft),
         LineKind::Added => ("+", colors.success_default, colors.success_soft),
+    }
+}
+
+/// Says that a line is the end of its text and has no newline.
+fn line_end(kind: LineKind, digits: usize, cx: &App) -> Div {
+    let (sign, ink, soft) = look(kind, cx);
+    let sign = div().flex_none().w(px(cx.theme().editor_size * 0.633)).text_color(ink).child(sign);
+    let says = div().opacity(0.6).child("No newline at end of file");
+    div()
+        .w_full()
+        .flex()
+        .gap(px(2.))
+        .child(div().flex_none().w(number_width(digits, cx)).bg(soft.opacity(0.15)))
+        .child(div().flex_1().min_w_0().flex().bg(soft.opacity(0.2)).child(sign).child(says))
+}
+
+/// The [`line_end`]s after the lines in two columns. In one column each follows its own line.
+fn line_ends(lines: &[Line], split: bool, digits: usize, cx: &App) -> Option<Div> {
+    let end = |other| lines.iter().find(|line| line.unfinished && line.kind != other);
+    let (old, new) = (end(LineKind::Added), end(LineKind::Removed));
+    let side = |line: Option<&Line>| {
+        let end = line.map(|line| line_end(line.kind, digits, cx));
+        div().flex_1().min_w_0().flex().children(end)
     };
+    (split && (old.is_some() || new.is_some()))
+        .then(|| div().flex().gap(px(2.)).child(side(old)).child(side(new)))
+}
+
+/// A line with its number and what happened to it.
+fn render_line(line: &Line, number: usize, digits: usize, cx: &App) -> Div {
+    let size = cx.theme().editor_size;
+    let (sign, ink, soft) = look(line.kind, cx);
     let number = div()
         .flex_none()
         .w(number_width(digits, cx))

@@ -1,20 +1,23 @@
 //! The dialogs of a HackMD note: who can read it and its links ([`ShareDialog`]), its tags, folder and
-//! description ([`NoteSettings`]), and its saved versions ([`VersionsDialog`]).
+//! description ([`NoteSettings`]), and its saved versions ([`VersionsDialog`]). [`CompareDialog`] is for
+//! any note that changed where it is kept.
 //!
 //! The first two only collect changes. [`NoteDialogEvent`] asks the workbench to save them, which then
 //! calls `saved`; the dialog stays open and says so. The versions are read and named by their dialog.
 
+mod compare;
 mod save_version;
 mod settings;
 mod share;
 mod versions;
 
+pub use compare::{CompareDialog, ReadSource};
 pub use settings::NoteSettings;
 pub use share::ShareDialog;
 pub use versions::VersionsDialog;
 
 use crate::assets::Icon;
-use crate::dialog::{CloseDialog, NextControl, PreviousControl};
+use crate::dialog::{CloseDialog, tab_inside};
 use crate::hackmd::UpdateNote;
 use crate::settings_dialog::{caption, label};
 use crate::theme::ActiveTheme;
@@ -72,16 +75,17 @@ fn frame<T: EventEmitter<NoteDialogEvent> + 'static>(
 
 /// A dialog's title, after an icon in `color`.
 fn heading(icon: Icon, title: &'static str, color: Hsla, cx: &App) -> Div {
+    let icon = ui::icon(icon, 16, color);
+    title_line(cx).flex().items_center().gap(px(8.)).child(icon).child(title)
+}
+
+/// The line that holds a dialog's title.
+fn title_line(cx: &App) -> Div {
     div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
         .text_size(cx.theme().lg())
         .line_height(px(24.))
         .font_weight(FontWeight::BOLD)
         .text_color(cx.colors().text_emphasize)
-        .child(ui::icon(icon, 16, color))
-        .child(title)
 }
 
 /// The surface of a dialog, with its keys.
@@ -93,8 +97,7 @@ fn surface<T: EventEmitter<NoteDialogEvent> + 'static>(
         .key_context("Dialog")
         .track_focus(focus)
         .on_action(cx.listener(|_, _: &CloseDialog, _, cx| cx.emit(NoteDialogEvent::Close)))
-        .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
-        .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+        .map(|panel| tab_inside(panel, focus))
         .relative()
         .flex()
         .flex_col()

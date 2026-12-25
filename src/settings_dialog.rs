@@ -15,7 +15,7 @@ mod search;
 mod shortcuts;
 
 use crate::assets::Icon;
-use crate::dialog::{CloseDialog, NextControl, PreviousControl};
+use crate::dialog::{CloseDialog, tab_inside};
 use crate::hackmd::TokenOrigin;
 use crate::menu::Menu;
 use crate::preferences::Preferences;
@@ -524,8 +524,7 @@ impl Render for SettingsDialog {
             .key_context("Dialog")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
-            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .map(|panel| tab_inside(panel, &self.focus_handle))
             .on_key_down(cx.listener(Self::key_down))
             .w(px(960.).min(room.width - px(48.)))
             .h(px(640.).min(room.height - px(64.)))
