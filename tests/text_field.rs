@@ -1,4 +1,4 @@
-//! The one-line text box: typing, the input method, the cursor and the selection.
+//! The text box: typing, the input method, the cursor and the selection.
 
 mod common;
 
@@ -8,6 +8,13 @@ use hackdesk_rs::assets::Assets;
 use hackdesk_rs::text_field::TextField;
 
 fn open(text: &'static str) -> (HeadlessAppContext, WindowHandle<TextField>) {
+    open_field(text, |field| field)
+}
+
+fn open_field(
+    text: &'static str,
+    setup: fn(TextField) -> TextField,
+) -> (HeadlessAppContext, WindowHandle<TextField>) {
     let mut cx = HeadlessAppContext::with_platform(
         common::text_system(),
         std::sync::Arc::new(Assets),
@@ -16,7 +23,7 @@ fn open(text: &'static str) -> (HeadlessAppContext, WindowHandle<TextField>) {
     cx.update(hackdesk_rs::init);
     let window = cx
         .open_window(size(px(200.), px(40.)), |window, cx| {
-            let field = cx.new(|cx| TextField::new(text, "Search", cx));
+            let field = cx.new(|cx| setup(TextField::new(text, "Search", cx)));
             window.focus(&field.focus_handle(cx), cx);
             field
         })
@@ -101,4 +108,13 @@ fn a_long_text_scrolls_to_the_cursor() {
     assert!(end > px(150.) && end <= px(200.), "{end:?}");
     press(&mut cx, window, "home");
     assert_eq!(caret(&mut cx), px(0.));
+}
+
+#[test]
+fn a_box_for_more_lines_takes_enter_and_moves_between_lines() {
+    let (mut cx, window) = open_field("one", TextField::multiline);
+    press(&mut cx, window, "end enter t w o up x down y");
+    assert_eq!(text(&mut cx, window), "onex\ntwoy");
+    press(&mut cx, window, "enter backspace");
+    assert_eq!(text(&mut cx, window), "onex\ntwoy");
 }
