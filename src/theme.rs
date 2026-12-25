@@ -16,7 +16,6 @@
 //! assert_eq!(f32::from(theme.sm()), 14.);
 //! ```
 
-use crate::markdown::Block;
 use crate::settings::{Appearance, ThemeMode, ThemePreset};
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px};
 use hackdesk_theme::{Color, CustomSeed};
@@ -39,6 +38,8 @@ macro_rules! colors {
         pub struct Colors {
             /// Whether these are dark colours, for pictures drawn outside GPUI (diagrams, math).
             pub dark: bool,
+            /// The colours of data series in diagrams.
+            pub chart_series: [Hsla; 8],
             $($(#[$doc])* pub $token: Hsla,)*
             $($(#[$fixed_doc])* pub $fixed: Hsla,)*
         }
@@ -47,6 +48,7 @@ macro_rules! colors {
             fn new(tokens: &hackdesk_theme::Theme, dark: bool) -> Self {
                 Self {
                     dark,
+                    chart_series: std::array::from_fn(|i| hsla(tokens.get(&format!("chart-series-{}", i + 1)))),
                     $($token: hsla(tokens.get(&stringify!($token).replace('_', "-"))),)*
                     $($fixed: hsla(Color::hex(if dark { $dark } else { $light })),)*
                 }
@@ -177,7 +179,8 @@ impl Colors {
             "tip" => self.success_default,
             "warning" => self.warning_default,
             "caution" => self.destructive_default,
-            _ => self.primary_default,
+            "important" => self.primary_default,
+            _ => self.link_text_default,
         }
     }
 }
@@ -198,8 +201,6 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// How far each level of a quote is indented.
-    pub const QUOTE_INDENT: f32 = 16.;
     /// Corner radii: menus, controls, and the cards that hold content.
     pub const RADIUS_SMALL: f32 = 4.;
     pub const RADIUS: f32 = 6.;
@@ -254,18 +255,6 @@ impl Theme {
     /// Page titles: 18 px.
     pub fn lg(&self) -> Pixels {
         px(self.ui_size * 18. / 14.)
-    }
-
-    /// The font size of a line's block. Headings are bigger, code smaller.
-    pub fn font_size(&self, block: Block) -> f32 {
-        let scale = match block {
-            Block::Heading(1) => 1.464,
-            Block::Heading(2) => 1.232,
-            Block::Heading(3) => 1.05,
-            Block::Code | Block::Fence => 0.88,
-            _ => 1.,
-        };
-        self.editor_size * scale
     }
 }
 

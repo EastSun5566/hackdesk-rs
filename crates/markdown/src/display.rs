@@ -14,7 +14,7 @@
 //! All offsets here are byte offsets relative to the start of the line.
 
 use crate::hfm::MarkKind;
-use crate::{Active, Analysis, Atom, Inline, LineInfo, Replacement};
+use crate::{Active, Analysis, Atom, Inline, LineInfo, Math, Replacement};
 use std::ops::Range;
 
 /// The character that stands for an [`Atom`] in the drawn text.
@@ -85,6 +85,8 @@ pub struct DisplayLine {
     /// Consecutive runs that cover `text`: (byte length, style).
     pub runs: Vec<(usize, Style)>,
     pub pieces: Vec<Piece>,
+    /// The formulas its [`Atom::Math`]s stand for.
+    pub math: Vec<Math>,
     pub info: LineInfo,
 }
 
@@ -148,6 +150,10 @@ impl DisplayLine {
             }
             at = part.range.end;
             let kind = match (part.shown, part.replace) {
+                // A formula's or an icon's source is text of its own, not punctuation.
+                (true, Some(Replacement::Atom(Atom::Math(_) | Atom::Icon(_)))) => {
+                    Kind::Keep { syntax: false }
+                }
                 (true, _) => Kind::Keep { syntax: true },
                 (false, Some(r)) => Kind::Replace(r),
                 (false, None) => Kind::Hide,
@@ -180,6 +186,11 @@ impl DisplayLine {
                     }
                 }
                 Kind::Hide => {}
+                Kind::Replace(Replacement::Atom(Atom::Math(i))) => {
+                    let atom = Atom::Math(out.math.len() as u32);
+                    out.math.push(analysis.math[i as usize].clone());
+                    out.push_replacement(Replacement::Atom(atom));
+                }
                 Kind::Replace(with) => out.push_replacement(with),
             }
             out.pieces.push(Piece { source: range, display: start..out.text.len(), kept });
@@ -209,7 +220,7 @@ impl DisplayLine {
         }
         self.text.push_str(text);
         match self.runs.last_mut() {
-            Some((len, last)) if *last == style => *len += text.len(),
+            Some((len, last)) if *last == style && style.atom.is_none() => *len += text.len(),
             _ => self.runs.push((text.len(), style)),
         }
     }
@@ -389,6 +400,23 @@ mod tests {
     }
 
     #[test]
+    fn formulas_and_icons_replace_their_source_away_from_the_cursor() {
+        let text = r#"a $x^2$ `$b$` $$y$$ <i class="fa fa-star"></i><i class="fa fa-star"></i>"#;
+        let d = line(text, 0, false);
+        assert_eq!(d.text, format!("a {ATOM} $b$ {ATOM} {ATOM}{ATOM}"));
+        let math: Vec<_> = d.math.iter().map(|m| (m.tex.as_str(), m.display)).collect();
+        assert_eq!(math, [("x^2", false), ("y", true)]);
+        assert_eq!(d.runs.iter().filter(|(_, s)| matches!(s.atom, Some(Atom::Icon(_)))).count(), 2);
+        // The second formula of the note is the first of its line.
+        let two = format!("$z$\n{text}");
+        assert_eq!(line(&two, 1, false).math, d.math);
+
+        let d = line(text, 0, true);
+        assert_eq!(d.text, text);
+        assert!(style_of(&d, "$x^2$").math && !style_of(&d, "$x^2$").syntax);
+    }
+
+    #[test]
     fn hackmd_delimiters_hide_away_from_the_cursor() {
         let text = "==hi== ++in++ <kbd>K</kbd> a<br>b";
         let d = line(text, 0, false);
@@ -417,10 +445,8 @@ mod tests {
 
     #[test]
     fn hackmd_marks_take_the_theme_colours() {
-        let d = line("see https://hackmd.io and $x$", 0, false);
+        let d = line("see https://hackmd.io", 0, false);
         assert!(style_of(&d, "https").link);
-        let math = style_of(&d, "x");
-        assert!(math.math && math.emphasis);
     }
 
     #[test]

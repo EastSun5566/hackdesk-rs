@@ -510,5 +510,7 @@ fn atom_width(atom: Atom, em: Pixels) -> Pixels {
         Atom::Summary => em,
         Atom::LineBreak => em * 0.85 * 1.3,
         Atom::TagIcon(_) => em * 0.85 * 1.3,
+        // As wide as what `inline` draws for them.
+        Atom::Math(_) | Atom::Icon(_) => px(0.),
     }
 }

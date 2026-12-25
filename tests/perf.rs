@@ -29,17 +29,22 @@ fn typing_in_a_long_note() {
 #[test]
 #[ignore]
 fn rendering_rich_blocks() {
-    use hackdesk_rs::rich::{Kind, render};
     let cases = [
-        (Kind::Mermaid, "graph LR\n  A[打開筆記] --> B{有網路?}\n  B -->|有| C[同步]\n  B -->|沒有| D[本機]"),
-        (Kind::Mermaid, "sequenceDiagram\n  Alice->>Bob: Hi\n  Bob-->>Alice: Hello"),
-        (Kind::Math, r"\int_0^1 x^2\,dx = \frac{1}{3}"),
+        "```mermaid\ngraph LR\n  A[打開筆記] --> B{有網路?}\n  B -->|有| C[同步]\n  B -->|沒有| D[本機]\n```",
+        "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n  Bob-->>Alice: Hello\n```",
+        "$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$",
     ];
-    for (kind, source) in cases {
-        render(kind, source, 700., false).unwrap(); // warm up fonts
-        let start = Instant::now();
-        render(kind, source, 700., false).unwrap();
-        println!("{kind:?} {:?}: {:?}", source.lines().next().unwrap(), start.elapsed());
+    for block in cases {
+        // The first window loads the fonts; the second one times a note with only this block.
+        common::open(block, 0);
+        let (mut cx, window) = common::open("text", 0);
+        let set = |cx: &mut gpui::HeadlessAppContext, text: &str| {
+            cx.update(|app| window.update(app, |editor, _, cx| editor.set_text(text, cx)).unwrap());
+            let start = Instant::now();
+            common::redraw(cx, window);
+            start.elapsed()
+        };
+        println!("{:?}: {:?}", block.lines().nth(1).unwrap(), set(&mut cx, &format!("text\n{block}")));
     }
 }
 

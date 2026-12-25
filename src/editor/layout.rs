@@ -5,21 +5,22 @@
 //! a screenful does.
 
 use super::Editor;
-use super::inline::{Lines, PlacedAtom};
+use super::images::Figure;
+use super::inline::{Lines, PlacedAtom, Tools};
 use super::style::{LineStyle, PANEL_GAP, token_ink};
-use super::table::{self, Grid};
+use super::table::{Grid, Table};
 use crate::display::{DisplayLine, Piece, Style as RunStyle};
 use crate::markdown::code::LineRole;
 use crate::markdown::hfm::BlockKind;
-use crate::markdown::{Inline, LineInfo, RichKind};
-use crate::rich::Picture;
+use crate::markdown::{Inline, LineInfo, Rich, RichBlock};
+use crate::rich::{self, Picture};
 use crate::theme::Theme;
 use gpui::{Bounds, Pixels, Point, Window, point, px, size};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-/// The space above and below a table or a picture.
+/// The space above and below a table, a diagram or a formula.
 const WIDGET_GAP: Pixels = px(8.);
 
 /// One source line.
@@ -50,15 +51,21 @@ pub(super) struct Shaped {
 pub(super) struct Widget {
     pub kind: WidgetKind,
     pub bounds: Bounds<Pixels>,
-    /// Where a click on the widget puts the cursor, unless it lands on a table cell: the block's
-    /// first line, revealing its source.
-    pub block_start: usize,
+    /// Where a click on the widget puts the cursor, unless it lands on a table cell. The source of
+    /// the block shows then.
+    pub cursor: usize,
+    /// The space between it and the next line.
+    pub below: Pixels,
 }
 
 pub(super) enum WidgetKind {
-    Picture(Result<Picture, String>),
-    /// `None` while out of view: it takes its estimated height and is not shaped.
+    Picture(Picture),
+    /// What is wrong with the source of a picture.
+    Error(Lines),
+    /// A GFM table. `None` while out of view: it takes its estimated height and is not shaped.
     Table(Option<Grid>),
+    Csv(Option<Grid>),
+    Image(Figure),
 }
 
 impl LaidLine {
@@ -105,21 +112,33 @@ impl Layout {
         let text = &editor.doc.text;
         let sources = &editor.line_ranges;
         let active = editor.revealed.as_ref();
+        let tools = Tools { theme, pictures: &editor.pictures };
+        tools.pictures.borrow_mut().use_theme(theme);
         let mut heights = editor.heights.borrow_mut();
         if heights.width != width || heights.by_key.len() > 4 * sources.len() + 64 {
             *heights = Heights { width, by_key: HashMap::new() };
         }
         let cursor_line = editor.line_of(editor.doc.cursor());
 
-        // For each line, the picture or the table it is part of.
-        let mut picture_of = vec![None; sources.len()];
+        // For each line, the table or other block it is part of.
+        let mut block_of = vec![None; sources.len()];
         for block in &analysis.blocks {
-            picture_of[block.lines.clone()].fill(Some(block));
+            block_of[block.lines.clone()].fill(Some(block));
         }
         let mut table_of = vec![None; sources.len()];
         for table in &analysis.tables {
             table_of[table.lines.clone()].fill(Some(table));
         }
+
+        // Images up to a screen away are loaded.
+        let reach = visible.end - visible.start;
+        let image = |block: &RichBlock, at: Point<Pixels>, cursor: usize, window: &mut Window| {
+            let Rich::Image(image) = &block.content else { unreachable!("only called for images") };
+            let near = reach > px(0.) && at.y > visible.start - reach && at.y < visible.end + reach;
+            let figure = Figure::new(image, &editor.images, near, at, width, tools, window);
+            // Its own space is part of it.
+            Widget { bounds: figure.bounds, kind: WidgetKind::Image(figure), cursor, below: px(0.) }
+        };
 
         let mut highlight = Highlight::default();
         let mut y = origin.y;
@@ -129,47 +148,59 @@ impl Layout {
             let shown = info.shows_source(n, active);
             let being_edited = |lines: &Range<usize>| active.is_some_and(|a| a.on(lines));
 
+            // Lays out a grid that starts on line `first`, with its height from earlier if out of view.
+            let mut grid = |table: Table, first: usize, window: &mut Window| {
+                let start = sources[first].start;
+                let key = Heights::key(&text[start..source.end], false, None);
+                let top = y + WIDGET_GAP;
+                let known = heights.by_key.get(&key).copied();
+                let estimate = known.unwrap_or_else(|| table.estimate_height(theme));
+                let grid = (top + estimate > visible.start && top < visible.end)
+                    .then(|| Grid::new(table, point(origin.x, top), width, tools, window));
+                let height = grid.as_ref().map_or(estimate, |g| g.bounds.size.height);
+                if grid.is_some() {
+                    heights.by_key.insert(key, height);
+                }
+                (grid, Bounds::new(point(origin.x, top), size(width, height)), start)
+            };
+
             // A table is a grid, and a diagram or formula a picture, unless the cursor is in it. Their
             // lines take no height; the widget hangs under the last one.
-            if let Some(t) = table_of[n].filter(|t| !being_edited(&t.lines)) {
-                let widget = (n + 1 == t.lines.end).then(|| {
-                    let block_start = sources[t.lines.start].start;
-                    let key = Heights::key(&text[block_start..source.end], false, None);
-                    let top = y + WIDGET_GAP;
-                    let known = heights.by_key.get(&key).copied();
-                    let estimate = known.unwrap_or_else(|| table::estimate_height(t, theme));
-                    let grid = (top + estimate > visible.start && top < visible.end)
-                        .then(|| Grid::new(t, text, point(origin.x, top), width, theme, window));
-                    let height = grid.as_ref().map_or(estimate, |g| g.bounds.size.height);
-                    if grid.is_some() {
-                        heights.by_key.insert(key, height);
-                    }
-                    let bounds = Bounds::new(point(origin.x, top), size(width, height));
-                    Widget { kind: WidgetKind::Table(grid), bounds, block_start }
-                });
-                let line = LaidLine { source, info, shown, top: y, height: px(0.), shaped: None, widget };
-                y = line.widget.as_ref().map_or(y, |w| w.bounds.bottom() + WIDGET_GAP);
-                lines.push(line);
-                continue;
-            }
-            let block = picture_of[n];
-            let picture = |y: &mut Pixels| {
-                let block = block.filter(|b| n + 1 == b.lines.end)?;
-                let picture = editor.picture(block.kind, &block.source, width, theme.colors.dark);
-                let size = match &picture {
-                    Ok(p) => size(px(p.width), px(p.height)),
-                    Err(_) => size(width, px(theme.editor_size * 1.6)),
-                };
-                // Math is centred, as display math is; diagrams start at the left.
-                let left = if block.kind == RichKind::Math { (width - size.width) / 2. } else { px(0.) };
-                let bounds = Bounds::new(point(origin.x + left, *y + WIDGET_GAP), size);
-                *y = bounds.bottom() + WIDGET_GAP;
-                let block_start = sources[block.lines.start].start;
-                Some(Widget { kind: WidgetKind::Picture(picture), bounds, block_start })
+            let replaced = match (table_of[n], block_of[n]) {
+                (Some(t), _) if !being_edited(&t.lines) => {
+                    let widget = (n + 1 == t.lines.end).then(|| {
+                        let (grid, bounds, cursor) = grid(Table::Markdown(t, text), t.lines.start, window);
+                        Widget { kind: WidgetKind::Table(grid), bounds, cursor, below: WIDGET_GAP }
+                    });
+                    Some(widget)
+                }
+                (_, Some(block)) if !being_edited(&block.lines) => {
+                    let widget = (n + 1 == block.lines.end).then(|| match &block.content {
+                        Rich::Csv(csv) => {
+                            let (grid, bounds, cursor) = grid(Table::Csv(csv), block.lines.start, window);
+                            Widget { kind: WidgetKind::Csv(grid), bounds, cursor, below: WIDGET_GAP }
+                        }
+                        Rich::Image(_) => image(block, point(origin.x, y), source.end, window),
+                        Rich::Mermaid(source) => {
+                            let text = window.text_system().clone();
+                            let drawn = tools.pictures.borrow_mut().mermaid(source, width.into(), &text);
+                            let start = sources[block.lines.start].start;
+                            picture_widget(drawn, false, point(origin.x, y), width, start, tools, window)
+                        }
+                        Rich::Math(tex) => {
+                            let drawn =
+                                tools.pictures.borrow_mut().math(tex, theme.editor_size, Some(width.into()));
+                            let start = sources[block.lines.start].start;
+                            picture_widget(drawn, true, point(origin.x, y), width, start, tools, window)
+                        }
+                    });
+                    Some(widget)
+                }
+                _ => None,
             };
-            if block.is_some_and(|b| !being_edited(&b.lines)) {
+            if let Some(widget) = replaced {
                 let top = y;
-                let widget = picture(&mut y);
+                y = widget.as_ref().map_or(y, Widget::end);
                 lines.push(LaidLine { source, info, shown, top, height: px(0.), shaped: None, widget });
                 continue;
             }
@@ -207,7 +238,7 @@ impl Layout {
                     display.to_display(m.start - source.start)..display.to_display(m.end - source.start)
                 });
                 let tokens = highlight.line(editor, n, &info, theme);
-                let lines = Lines::new(&display, &style, column, marked, &tokens, theme, window);
+                let lines = Lines::new(&display, &style, column, marked, &tokens, tools, window);
                 let height = lines.height + style.padding();
                 heights.by_key.insert(key, height);
                 let origin = point(origin.x + style.left, y + style.top);
@@ -216,8 +247,11 @@ impl Layout {
                 (None, height)
             };
             y += height;
-            // While a block is edited, its picture previews under the source.
-            let widget = picture(&mut y);
+            // An image stays under its source while that is edited.
+            let widget = block_of[n]
+                .filter(|b| matches!(b.content, Rich::Image(_)))
+                .map(|block| image(block, point(origin.x, y), source.end, window));
+            y = widget.as_ref().map_or(y, Widget::end);
             if info.gap_below {
                 y += PANEL_GAP;
             }
@@ -247,8 +281,8 @@ impl Layout {
             && p.y >= line.top + line.height
         {
             return match &widget.kind {
-                WidgetKind::Table(Some(grid)) => grid.offset_at(p).unwrap_or(widget.block_start),
-                _ => widget.block_start,
+                WidgetKind::Table(Some(grid)) => grid.offset_at(p).unwrap_or(widget.cursor),
+                _ => widget.cursor,
             };
         }
         let Some(shaped) = &line.shaped else { return line.source.start };
@@ -292,6 +326,51 @@ impl Layout {
         let source = line.source.start + piece.source.start..line.source.start + piece.source.end;
         Some((atom, source))
     }
+}
+
+impl Widget {
+    /// Where the next line starts.
+    fn end(&self) -> Pixels {
+        self.bounds.bottom() + self.below
+    }
+}
+
+/// A diagram or, if `math`, a formula under `at`, or what is wrong with it. Display math is in the
+/// middle and has KaTeX's margin; diagrams start at the left.
+fn picture_widget(
+    picture: Result<Picture, String>,
+    math: bool,
+    at: Point<Pixels>,
+    width: Pixels,
+    cursor: usize,
+    tools: Tools,
+    window: &mut Window,
+) -> Widget {
+    let mut top = at + point(px(0.), WIDGET_GAP);
+    let picture = match picture {
+        Ok(picture) => picture,
+        Err(message) => {
+            let mut style = LineStyle::body(tools.theme);
+            style.ink = tools.theme.colors.destructive_default;
+            let runs = vec![(message.len(), RunStyle::default())];
+            let line = DisplayLine { text: message, runs, ..Default::default() };
+            let text = Lines::new(&line, &style, width, None, &[], tools, window);
+            let bounds = Bounds::new(top, size(width, text.height));
+            return Widget { kind: WidgetKind::Error(text), bounds, cursor, below: WIDGET_GAP };
+        }
+    };
+    let margin = if math { px(tools.theme.editor_size) } else { px(0.) };
+    if math {
+        top += point((width - px(picture.width)) / 2., margin);
+    }
+    let mut below = WIDGET_GAP + margin;
+    if math {
+        let (above, under) = rich::math_room(tools.theme.editor_size);
+        top.y += (px(above) - px(picture.baseline)).max(px(0.));
+        below += (px(under) - px(picture.height - picture.baseline)).max(px(0.));
+    }
+    let bounds = Bounds::new(top, size(px(picture.width), px(picture.height)));
+    Widget { kind: WidgetKind::Picture(picture), bounds, cursor, below }
 }
 
 /// A line that shows `label` instead of its source, `len` bytes long.

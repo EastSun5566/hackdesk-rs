@@ -118,6 +118,8 @@ pub(super) fn paint(
             let bounds = square(left, baseline + side * 0.125, side);
             paint_svg(bounds, tag_path(tag), Some(svg), colors.text_subtle, window, cx);
         }
+        // `inline` draws these with the text.
+        Atom::Math(_) | Atom::Icon(_) => {}
     }
 }
 

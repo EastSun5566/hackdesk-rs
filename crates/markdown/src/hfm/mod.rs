@@ -8,6 +8,7 @@
 
 mod blocks;
 mod html;
+mod icons;
 mod images;
 mod inline;
 mod line;
@@ -18,6 +19,8 @@ pub use blocks::{
     BlockKind, BlockRange, Closer, SpoilerOpener, alert_marker_range, block_ranges, parse_spoiler_opener,
 };
 pub use html::{InlineHtml, inline_html, safe_style};
+pub use icons::{IconGlyph, find_icons};
+pub(crate) use images::html_attributes;
 pub use images::{
     Image, ImageSize, SizeUnit, image_caption, parse_html_image, parse_image_line, parse_image_size,
     parse_markdown_image,

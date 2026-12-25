@@ -1,14 +1,16 @@
-//! The table widget: a GFM table drawn as a grid while the cursor is outside it, as HackDesk's
-//! `hackmd-tables.ts` draws it. Each cell shows its Markdown with `tables::cell_line` and keeps
-//! its source range, so a click lands on the right source offset.
+//! Tables drawn as a grid while the cursor is outside them: GFM tables, as HackDesk's
+//! `hackmd-tables.ts` draws them, and ```` ```csvpreview ```` fences. A cell of a GFM table shows
+//! its Markdown with `tables::cell_line` and keeps its source range, so a click lands on the right
+//! source offset.
 //!
-//! Columns start at their widest cell (at least 8rem, as HackDesk's CSS sets) and stretch or
-//! shrink in proportion to fill the width; cells wrap within their column.
+//! Columns start at their widest cell (at least 8rem, or 7rem in CSV, as HackDesk's CSS sets) and
+//! stretch or shrink in proportion to fill the width; cells wrap within their column.
 
 use super::atoms;
-use super::inline::{Lines, natural_width};
+use super::inline::{Lines, Tools, natural_width};
 use super::style::{LineStyle, PANEL_RADIUS};
-use crate::display::DisplayLine;
+use crate::display::{DisplayLine, Style as RunStyle};
+use crate::markdown::csv::Csv;
 use crate::markdown::{TableBlock, tables};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
@@ -17,7 +19,82 @@ use gpui::{
 };
 use std::ops::Range;
 
-const MIN_COLUMN: Pixels = px(128.);
+/// What a grid shows.
+#[derive(Clone, Copy)]
+pub(super) enum Table<'a> {
+    /// A GFM table, and the note's text.
+    Markdown(&'a TableBlock, &'a str),
+    Csv(&'a Csv),
+}
+
+impl Table<'_> {
+    fn has_header(&self) -> bool {
+        match self {
+            Table::Markdown(..) => true,
+            Table::Csv(csv) => csv.header.is_some(),
+        }
+    }
+
+    fn min_column(&self) -> Pixels {
+        match self {
+            Table::Markdown(..) => px(128.),
+            Table::Csv(_) => px(112.),
+        }
+    }
+
+    fn row_count(&self) -> usize {
+        match self {
+            Table::Markdown(table, _) => table.rows.len(),
+            Table::Csv(csv) => csv.rows.len() + usize::from(csv.header.is_some()),
+        }
+    }
+
+    /// Every cell's text and, in a GFM table, where it is in the source.
+    fn cells(&self) -> Vec<Vec<(DisplayLine, Range<usize>)>> {
+        match self {
+            Table::Markdown(table, text) => {
+                let cell = |c: &Range<usize>| (tables::cell_line(&text[c.clone()]), c.clone());
+                table.rows.iter().map(|row| row.iter().map(cell).collect()).collect()
+            }
+            Table::Csv(csv) => {
+                let plain = |cell: &String| {
+                    let text = cell.replace('\n', " ");
+                    let runs = vec![(text.len(), RunStyle::default())];
+                    (DisplayLine { text, runs, ..Default::default() }, 0..0)
+                };
+                let columns = csv.header.iter().chain(&csv.rows).map(Vec::len).max().unwrap_or(0);
+                let row = |row: &Vec<String>| {
+                    let empty = (DisplayLine::default(), 0..0);
+                    row.iter().map(plain).chain(std::iter::repeat(empty)).take(columns).collect()
+                };
+                csv.header.iter().chain(&csv.rows).map(row).collect()
+            }
+        }
+    }
+
+    fn cell_style(&self, row: usize, theme: &Theme) -> LineStyle {
+        let mut style = LineStyle::body(theme);
+        // In rem, so it does not grow with the note's text.
+        (style.left, style.top) = match self {
+            Table::Markdown(..) => (px(9.6), px(7.2)),
+            Table::Csv(_) => (px(9.28), px(6.72)),
+        };
+        if row == 0 && self.has_header() {
+            style.font.weight = FontWeight::SEMIBOLD;
+            style.align = TextAlign::Center;
+        } else if let Table::Csv(_) = self {
+            style.ink = theme.colors.text_subtle;
+        }
+        style
+    }
+
+    /// The height it will take before it is shaped: one line per row.
+    pub fn estimate_height(&self, theme: &Theme) -> Pixels {
+        let style = self.cell_style(1, theme);
+        (style.row() + style.top * 2. + RULE) * self.row_count() as f32 + RULE
+    }
+}
+
 /// The frame around the table and the rules between its cells.
 const RULE: Pixels = px(1.);
 
@@ -26,7 +103,7 @@ pub(super) struct Cell {
     text: Lines,
     display: DisplayLine,
     style: LineStyle,
-    /// The cell's Markdown in the source.
+    /// The cell's Markdown in the source. Empty in CSV.
     pub source: Range<usize>,
 }
 
@@ -40,53 +117,33 @@ pub(super) struct Grid {
     pub bounds: Bounds<Pixels>,
     /// Row by row, header first.
     pub cells: Vec<Vec<Cell>>,
+    header: bool,
 }
 
 /// The space around a cell's text.
 fn padding(style: &LineStyle) -> Point<Pixels> {
-    // 0.6rem and 0.45rem: rem, so it does not grow with the note's text.
     point(style.left, style.top)
-}
-
-fn cell_style(header: bool, theme: &Theme) -> LineStyle {
-    let mut style = LineStyle::body(theme);
-    (style.left, style.top) = (px(9.6), px(7.2));
-    if header {
-        style.font.weight = FontWeight::SEMIBOLD;
-        style.align = TextAlign::Center;
-    }
-    style
-}
-
-/// The height a table will take before it is shaped: one line per row.
-pub(super) fn estimate_height(table: &TableBlock, theme: &Theme) -> Pixels {
-    let style = cell_style(false, theme);
-    (style.row() + style.top * 2. + RULE) * table.rows.len() as f32 + RULE
 }
 
 impl Grid {
     /// Lays out `table` with its top-left at `origin`, `width` wide.
     pub fn new(
-        table: &TableBlock,
-        text: &str,
+        table: Table,
         origin: Point<Pixels>,
         width: Pixels,
-        theme: &Theme,
+        tools: Tools,
         window: &mut Window,
     ) -> Self {
-        let displays: Vec<Vec<DisplayLine>> = table
-            .rows
-            .iter()
-            .map(|row| row.iter().map(|c| tables::cell_line(&text[c.clone()])).collect())
-            .collect();
-        let columns = table.rows.first().map_or(0, Vec::len);
+        let theme = tools.theme;
+        let rows = table.cells();
+        let columns = rows.first().map_or(0, Vec::len);
 
         // Each column's natural width: its widest cell on one line.
-        let mut natural = vec![MIN_COLUMN; columns];
-        for (r, row) in displays.iter().enumerate() {
-            let style = cell_style(r == 0, theme);
-            for (c, display) in row.iter().enumerate() {
-                let width = natural_width(display, &style, theme, window) + style.left * 2.;
+        let mut natural = vec![table.min_column(); columns];
+        for (r, row) in rows.iter().enumerate() {
+            let style = table.cell_style(r, theme);
+            for (c, (display, _)) in row.iter().enumerate() {
+                let width = natural_width(display, &style, tools, window) + style.left * 2.;
                 natural[c] = natural[c].max(width);
             }
         }
@@ -97,16 +154,16 @@ impl Grid {
 
         let mut cells = Vec::new();
         let mut y = origin.y + RULE;
-        for (r, row) in displays.into_iter().enumerate() {
+        for (r, row) in rows.into_iter().enumerate() {
             let mut x = origin.x + RULE;
             let mut laid = Vec::new();
-            for (c, display) in row.into_iter().enumerate() {
-                let style = cell_style(r == 0, theme);
+            for (c, (display, source)) in row.into_iter().enumerate() {
+                let style = table.cell_style(r, theme);
                 let width = natural[c] * scale;
                 let room = (width - style.left * 2.).max(px(1.));
-                let text = Lines::new(&display, &style, room, None, &[], theme, window);
+                let text = Lines::new(&display, &style, room, None, &[], tools, window);
                 let bounds = Bounds::new(point(x, y), size(width, text.height + style.top * 2.));
-                laid.push(Cell { bounds, text, display, style, source: table.rows[r][c].clone() });
+                laid.push(Cell { bounds, text, display, style, source });
                 x += width;
             }
             let height = laid.iter().map(|c| c.bounds.size.height).fold(px(0.), Pixels::max);
@@ -116,10 +173,10 @@ impl Grid {
             y += height + RULE;
             cells.push(laid);
         }
-        Self { bounds: Bounds::new(origin, size(width, y - origin.y)), cells }
+        Self { bounds: Bounds::new(origin, size(width, y - origin.y)), cells, header: table.has_header() }
     }
 
-    /// The source offset a click at `p` means, if it is on a cell.
+    /// The source offset a click at `p` means, if it is on a cell. Only for a GFM table.
     pub fn offset_at(&self, p: Point<Pixels>) -> Option<usize> {
         let cell = self.cells.iter().flatten().find(|c| c.bounds.contains(&p))?;
         Some(cell.source.start + cell.display.to_source(cell.text.offset_at(p - cell.text_origin())))
@@ -132,7 +189,7 @@ impl Grid {
         window.paint_quad(fill(frame, colors.background_default).corner_radii(PANEL_RADIUS));
         let rows: Vec<Bounds<Pixels>> =
             self.cells.iter().filter_map(|r| r.first()).map(|c| c.bounds).collect();
-        if let Some(header) = rows.first() {
+        if let Some(header) = rows.first().filter(|_| self.header) {
             let header = Bounds::from_corners(frame.origin, point(frame.right(), header.bottom()));
             let corners = Corners { top_left: PANEL_RADIUS, top_right: PANEL_RADIUS, ..Corners::default() };
             window.paint_quad(fill(header, colors.background_muted).corner_radii(corners));

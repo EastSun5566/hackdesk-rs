@@ -184,26 +184,33 @@ impl AssetSource for Assets {
     }
 }
 
-/// Makes the built-in fonts available as "Inter" and "Source Code Pro".
+macro_rules! fonts {
+    ($($file:literal),* $(,)?) => {
+        &[$(include_bytes!(concat!("../assets/fonts/", $file))),*]
+    };
+}
+
+/// The fonts built in: "Inter" and "Source Code Pro".
+pub const FONTS: &[&[u8]] = fonts![
+    "Inter-Regular.otf",
+    "Inter-Italic.otf",
+    "Inter-Medium.otf",
+    "Inter-SemiBold.otf",
+    "Inter-SemiBoldItalic.otf",
+    "Inter-Bold.otf",
+    "Inter-BoldItalic.otf",
+    "SourceCodePro-Regular.ttf",
+    "SourceCodePro-It.ttf",
+    "SourceCodePro-Semibold.ttf",
+    "SourceCodePro-Bold.ttf",
+];
+
+/// Font Awesome 4.7, for the icons of HackMD notes. Only [`crate::rich`] draws with it.
+pub const FONT_AWESOME: &[u8] = include_bytes!("../assets/fonts/FontAwesome.otf");
+
+/// Makes [`FONTS`] available to the app's text.
 pub fn load_fonts(cx: &App) {
-    macro_rules! fonts {
-        ($($file:literal),* $(,)?) => {
-            vec![$(Cow::Borrowed(include_bytes!(concat!("../assets/fonts/", $file)) as &[u8])),*]
-        };
-    }
-    let fonts = fonts![
-        "Inter-Regular.otf",
-        "Inter-Italic.otf",
-        "Inter-Medium.otf",
-        "Inter-SemiBold.otf",
-        "Inter-SemiBoldItalic.otf",
-        "Inter-Bold.otf",
-        "Inter-BoldItalic.otf",
-        "SourceCodePro-Regular.ttf",
-        "SourceCodePro-It.ttf",
-        "SourceCodePro-Semibold.ttf",
-        "SourceCodePro-Bold.ttf",
-    ];
+    let fonts = FONTS.iter().map(|font| Cow::Borrowed(*font)).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("cannot load the built-in fonts: {error}");
     }

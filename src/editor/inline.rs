@@ -14,10 +14,23 @@
 
 use super::style::{Decoration, Face, LineStyle, faces};
 use crate::display::DisplayLine;
-use crate::markdown::Atom;
+use crate::markdown::{Atom, Math};
+use crate::rich::{self, Picture, Pictures};
 use crate::theme::Theme;
-use gpui::{App, Bounds, Hsla, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px, size};
+use gpui::{
+    App, Bounds, Corners, Hsla, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, Window, font,
+    point, px, rgb, size,
+};
+use std::cell::RefCell;
 use std::ops::Range;
+
+/// What shaping a line needs besides the line.
+#[derive(Clone, Copy)]
+pub(super) struct Tools<'a> {
+    pub theme: &'a Theme,
+    /// The formulas drawn earlier.
+    pub pictures: &'a RefCell<Pictures>,
+}
 
 /// Text of one size, or one atom.
 struct Segment {
@@ -28,12 +41,22 @@ struct Segment {
     width: Pixels,
     ascent: Pixels,
     descent: Pixels,
+    /// It has a row to itself, in the middle: display math.
+    alone: bool,
 }
 
 #[derive(Clone)]
 enum Content {
     Text(Box<ShapedLine>),
-    Atom(Atom),
+    Atom(Atom, Option<Drawn>),
+}
+
+/// What an atom looks like, for one that is drawn here and not by [`super::atoms`].
+#[derive(Clone)]
+enum Drawn {
+    Picture(Picture),
+    /// The source of a formula that is wrong.
+    Text(Box<ShapedLine>),
 }
 
 /// The part of a segment on one row.
@@ -80,11 +103,10 @@ pub(super) struct Lines {
 pub(super) fn natural_width(
     display: &DisplayLine,
     style: &LineStyle,
-    theme: &Theme,
+    tools: Tools,
     window: &mut Window,
 ) -> Pixels {
-    let lines = Lines::new(display, style, px(1e6), None, &[], theme, window);
-    lines.segments.iter().map(|s| s.width).sum()
+    Lines::new(display, style, px(1e6), None, &[], tools, window).natural_width()
 }
 
 impl Lines {
@@ -96,22 +118,41 @@ impl Lines {
         width: Pixels,
         marked: Option<Range<usize>>,
         tokens: &[(Range<usize>, Hsla, bool)],
-        theme: &Theme,
+        tools: Tools,
         window: &mut Window,
     ) -> Self {
         let text_system = window.text_system().clone();
         let font_id = text_system.resolve_font(&style.font);
         let (ascent, descent) =
             (text_system.ascent(font_id, style.size), text_system.descent(font_id, style.size).abs());
-        let (faces, decorations) = faces(display, style, marked, tokens, theme);
+        let (faces, decorations) = faces(display, style, marked, tokens, tools.theme);
 
         let mut segments = Vec::new();
         let mut at = 0;
-        for (len, face) in faces {
+        for (len, mut face) in faces {
             let range = at..at + len;
             at += len;
+            let mut alone = false;
             let (content, width, ascent, descent) = match face.atom {
-                Some(atom) => (Content::Atom(atom), face.atom_width, px(0.), px(0.)),
+                Some(atom @ Atom::Math(i)) => {
+                    let math = &display.math[i as usize];
+                    alone = math.display;
+                    // HackDesk's CSS lowers a formula a little.
+                    face.rise = if alone { px(0.) } else { style.size * -0.15 };
+                    let f = formula(math, style, width, tools, window);
+                    // At either end of its line, HackDesk's display math has an empty row beside it.
+                    let empty = |end: bool| if alone && end { style.row() } else { px(0.) };
+                    let ascent = f.ascent + face.rise + empty(range.start == 0);
+                    let descent = f.descent - face.rise + empty(range.end == display.text.len());
+                    (Content::Atom(atom, Some(f.drawn)), f.width, ascent, descent)
+                }
+                Some(atom @ Atom::Icon(icon)) => {
+                    let picture = tools.pictures.borrow_mut().icon(icon.glyph, face.size.into());
+                    // At least 1em, and the glyph is in the middle of it.
+                    let width = face.size * (icon.width as f32 / 1000.).max(1.);
+                    (Content::Atom(atom, picture.ok().map(Drawn::Picture)), width, px(0.), px(0.))
+                }
+                Some(atom) => (Content::Atom(atom, None), face.atom_width, px(0.), px(0.)),
                 None => {
                     let text = SharedString::from(display.text[range.clone()].to_owned());
                     let shaped = text_system.shape_line(text, face.size, &face.runs, None);
@@ -120,7 +161,7 @@ impl Lines {
                     (Content::Text(Box::new(shaped)), width, ascent, descent)
                 }
             };
-            segments.push(Segment { range, face, content, width, ascent, descent });
+            segments.push(Segment { range, face, content, width, ascent, descent, alone });
         }
 
         let ranges = break_rows(&display.text, &segments, width, style.hang);
@@ -139,6 +180,8 @@ impl Lines {
         };
         for row in &mut lines.rows {
             let end = row.pieces.last().map_or(px(0.), |p| p.x + p.width);
+            let alone = row.pieces.first().is_some_and(|p| lines.segments[p.segment].alone);
+            let slack = if alone { 0.5 } else { slack };
             for piece in &mut row.pieces {
                 piece.x += (width - end).max(px(0.)) * slack;
             }
@@ -161,6 +204,9 @@ impl Lines {
             (leading + ascent, leading + descent)
         };
         let (mut above, mut below) = reach(ascent, descent, style.size * style.line_height);
+        if self.segments.iter().any(|s| s.alone && s.range.start == range.start) {
+            (above, below) = (px(0.), px(0.));
+        }
         let mut x = left;
         let mut pieces = Vec::new();
         for (i, segment) in self.segments.iter().enumerate() {
@@ -170,7 +216,11 @@ impl Lines {
             }
             let face = &segment.face;
             let (content, width, pad) = match &segment.content {
-                Content::Atom(atom) => (Content::Atom(*atom), segment.width, px(0.)),
+                Content::Atom(..) => {
+                    above = above.max(segment.ascent);
+                    below = below.max(segment.descent);
+                    (segment.content.clone(), segment.width, px(0.))
+                }
                 Content::Text(shaped) => {
                     let mut shaped = (**shaped).clone();
                     if part.end < segment.range.end {
@@ -190,6 +240,11 @@ impl Lines {
             x += width;
         }
         Row { range, top, height: above + below, baseline: above, pieces }
+    }
+
+    /// The width of all of it on one row.
+    pub fn natural_width(&self) -> Pixels {
+        self.segments.iter().map(|s| s.width).sum()
     }
 
     /// The first row's baseline.
@@ -238,8 +293,8 @@ impl Lines {
                         offset
                     }
                 }
-                Content::Atom(_) if x < piece.x + piece.width / 2. => piece.range.start,
-                Content::Atom(_) => piece.range.end,
+                Content::Atom(..) if x < piece.x + piece.width / 2. => piece.range.start,
+                Content::Atom(..) => piece.range.end,
             };
         }
         row.range.start
@@ -249,7 +304,7 @@ impl Lines {
     pub fn atoms(&self, origin: Point<Pixels>) -> impl Iterator<Item = PlacedAtom> + '_ {
         self.rows.iter().flat_map(move |row| {
             row.pieces.iter().filter_map(move |p| match p.content {
-                Content::Atom(atom) => Some(PlacedAtom {
+                Content::Atom(atom, _) => Some(PlacedAtom {
                     atom,
                     offset: p.range.start,
                     bounds: Bounds::new(origin + point(p.x, row.top), size(p.width, row.height)),
@@ -277,8 +332,15 @@ impl Lines {
                 }
             }
             for piece in &row.pieces {
-                let Content::Text(shaped) = &piece.content else { continue };
                 let face = &self.segments[piece.segment].face;
+                let shaped = match &piece.content {
+                    Content::Text(shaped) => shaped,
+                    Content::Atom(_, None) => continue,
+                    Content::Atom(_, Some(drawn)) => {
+                        drawn.paint(origin.x + piece.x, piece.width, baseline - face.rise, window, cx);
+                        continue;
+                    }
+                };
                 let top = baseline - face.rise - shaped.ascent;
                 let at = point(origin.x + piece.x + piece.pad, top);
                 let height = shaped.ascent + shaped.descent;
@@ -319,8 +381,8 @@ impl Piece {
             Content::Text(shaped) => {
                 self.x + self.pad + shaped.x_for_index(offset.saturating_sub(self.range.start))
             }
-            Content::Atom(_) if offset <= self.range.start => self.x,
-            Content::Atom(_) => self.x + self.width,
+            Content::Atom(..) if offset <= self.range.start => self.x,
+            Content::Atom(..) => self.x + self.width,
         }
     }
 }
@@ -328,7 +390,8 @@ impl Piece {
 /// Where rows start and end. The first row has `hang` more room than the rest.
 fn break_rows(text: &str, segments: &[Segment], width: Pixels, hang: Pixels) -> Vec<Range<usize>> {
     let total: Pixels = segments.iter().map(|s| s.width).sum();
-    if text.is_empty() || total <= width + hang {
+    let alone: Vec<&Range<usize>> = segments.iter().filter(|s| s.alone).map(|s| &s.range).collect();
+    if text.is_empty() || alone.is_empty() && total <= width + hang {
         return Vec::from([Range { start: 0, end: text.len() }]);
     }
     // The x of every character on one endless row.
@@ -342,7 +405,7 @@ fn break_rows(text: &str, segments: &[Segment], width: Pixels, hang: Pixels) -> 
                     stops.push((segment.range.start + glyph.index, start + glyph.position.x));
                 }
             }
-            Content::Atom(_) => stops.push((segment.range.start, x)),
+            Content::Atom(..) => stops.push((segment.range.start, x)),
         }
         x += segment.width;
     }
@@ -357,7 +420,12 @@ fn break_rows(text: &str, segments: &[Segment], width: Pixels, hang: Pixels) -> 
     let mut start = 0;
     let mut last_fit = 0;
     let room = |start: usize| if start == 0 { width + hang } else { width };
-    for (at, _) in unicode_linebreak::linebreaks(text) {
+    let breaks = unicode_linebreak::linebreaks(text).map(|(at, _)| at);
+    // Text may go on right after display math, even with a space.
+    let mut breaks: Vec<usize> = breaks.chain(alone.iter().map(|r| r.end)).collect();
+    breaks.sort_unstable();
+    breaks.dedup();
+    for at in breaks {
         // Spaces at the end of a row hang past its edge.
         let end = text[..at].trim_end().len().max(start);
         while x_of(end) - x_of(start) > room(start) + px(0.01) {
@@ -377,9 +445,79 @@ fn break_rows(text: &str, segments: &[Segment], width: Pixels, hang: Pixels) -> 
             (start, last_fit) = (next, next);
         }
         last_fit = at;
+        // Display math ends the row before it, and its own.
+        let ends = alone.iter().any(|r| at == r.start || at == r.end);
+        if ends && at > start && at < text.len() {
+            rows.push(start..at);
+            start = at;
+        }
     }
     rows.push(start..text.len());
     rows
+}
+
+/// Shapes a text in one font.
+fn plain(text: String, family: SharedString, size: Pixels, color: Hsla, window: &Window) -> Box<ShapedLine> {
+    let run = TextRun {
+        len: text.len(),
+        font: font(family),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    Box::new(window.text_system().shape_line(text.into(), size, &[run], None))
+}
+
+struct Formula {
+    drawn: Drawn,
+    width: Pixels,
+    /// With the space around it.
+    ascent: Pixels,
+    descent: Pixels,
+}
+
+/// Draws `math` for a line of `style`, `room` wide. TeX that is wrong shows as it was written, in
+/// red, as KaTeX shows it.
+fn formula(math: &Math, style: &LineStyle, room: Pixels, tools: Tools, window: &Window) -> Formula {
+    let em = style.size;
+    let max_width = math.display.then_some(f32::from(room));
+    match tools.pictures.borrow_mut().math(&math.tex, em.into(), max_width) {
+        Ok(picture) => {
+            let (ascent, descent) = (px(picture.baseline), px(picture.height - picture.baseline));
+            let width = px(picture.width);
+            // A quarter of an em around display math.
+            let room = if math.display { em * 0.25 } else { px(0.) };
+            let (above, below) = rich::math_room(em.into());
+            let (ascent, descent) = (ascent.max(px(above)) + room, descent.max(px(below)) + room);
+            Formula { drawn: Drawn::Picture(picture), width, ascent, descent }
+        }
+        Err(_) => {
+            let red = rgb(0xcc0000).into();
+            let line = plain(math.tex.clone(), tools.theme.editor_font.clone(), em, red, window);
+            let (width, ascent, descent) = (line.width(), line.ascent, line.descent.abs());
+            Formula { drawn: Drawn::Text(line), width, ascent, descent }
+        }
+    }
+}
+
+impl Drawn {
+    /// Draws it in the middle of `width` from `left`, on `baseline`.
+    fn paint(&self, left: Pixels, width: Pixels, baseline: Pixels, window: &mut Window, cx: &mut App) {
+        match self {
+            Drawn::Picture(picture) => {
+                let at = point(left + (width - px(picture.width)) / 2., baseline - px(picture.baseline));
+                let bounds = Bounds::new(at, size(px(picture.width), px(picture.height)));
+                let image = picture.image.clone();
+                let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+            }
+            Drawn::Text(line) => {
+                let at = point(left + (width - line.width()) / 2., baseline - line.ascent);
+                let height = line.ascent + line.descent.abs();
+                let _ = line.paint(at, height, TextAlign::Left, None, window, cx);
+            }
+        }
+    }
 }
 
 fn next_char(text: &str, at: usize) -> usize {

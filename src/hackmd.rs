@@ -12,7 +12,8 @@
 use crate::settings::{NoKeyring, Store};
 pub use hackdesk_hackmd::*;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 /// The environment variable hackmd-cli reads its token from.
 pub const TOKEN_VAR: &str = "HACKMD_API_TOKEN";
@@ -69,6 +70,20 @@ impl Account {
         let (token, origin) = find_token(home, env.as_deref())?;
         Some(Self::new(Arc::new(UreqTransport::default()), token, origin))
     }
+}
+
+/// Reads an image on the web. No token goes with the request: the address comes from a note.
+pub async fn fetch_image(url: String) -> Option<Vec<u8>> {
+    static TRANSPORT: LazyLock<UreqTransport> = LazyLock::new(UreqTransport::default);
+    let request = Request {
+        method: Method::Get,
+        url,
+        headers: Vec::new(),
+        body: None,
+        timeout: Duration::from_secs(30),
+    };
+    let response = TRANSPORT.send(request).await.ok()?;
+    (200..300).contains(&response.status).then_some(response.body)
 }
 
 /// What the sidebar shows: the Local Vault folder, or a HackMD workspace.

@@ -16,6 +16,7 @@
 //! between the tag's own range and the range of its children is syntax.
 
 pub mod code;
+pub mod csv;
 pub mod display;
 pub mod hfm;
 pub mod index;
@@ -25,7 +26,7 @@ pub mod tables;
 
 use code::{CodeFence, LineRole, code_fence};
 use fancy_regex::Regex;
-use hfm::{BlockKind, HiddenWidget, LineDecorations, LineKind, MarkKind, TagName};
+use hfm::{BlockKind, HiddenWidget, IconGlyph, LineDecorations, LineKind, MarkKind, TagName};
 use lists::BulletStyle;
 use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
@@ -233,6 +234,11 @@ pub enum Atom {
     LineBreak,
     /// The icon before a `[name=…]` or `[time=…]` tag's value.
     TagIcon(TagName),
+    /// A formula; an index in [`Analysis::math`], or in a line's own
+    /// [`math`](display::DisplayLine::math).
+    Math(u32),
+    /// A Font Awesome icon.
+    Icon(IconGlyph),
 }
 
 /// A link, an image or a bare address.
@@ -242,22 +248,34 @@ pub struct Link {
     pub url: String,
 }
 
-/// What a rich block is drawn as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RichKind {
-    Mermaid,
-    Math,
+/// A formula within a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Math {
+    pub tex: String,
+    /// `$$…$$`: larger, on a row of its own.
+    pub display: bool,
 }
 
-/// A block drawn as a picture (see `rich.rs`): a ```` ```mermaid ```` fence, or `$$` math on
-/// lines of its own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a block of source is drawn as.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rich {
+    /// A ```` ```mermaid ```` fence.
+    Mermaid(String),
+    /// A ```` ```math ```` fence, or lines between two lines of `$$`.
+    Math(String),
+    /// A ```` ```csvpreview ```` fence.
+    Csv(csv::Csv),
+    /// A line that is an image.
+    Image(hfm::Image),
+}
+
+/// A block drawn as something else than its text while the cursor is outside it. An image also
+/// stays, under its source, while the cursor is in it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RichBlock {
-    pub kind: RichKind,
+    pub content: Rich,
     /// The source lines it covers, fences and `$$` included.
     pub lines: Range<usize>,
-    /// What to render: the text inside the fence or between the `$$`.
-    pub source: String,
 }
 
 /// A GFM table, drawn as a grid while the cursor is outside it.
@@ -280,6 +298,7 @@ pub struct Analysis {
     pub tables: Vec<TableBlock>,
     pub fences: Vec<CodeFence>,
     pub links: Vec<Link>,
+    pub math: Vec<Math>,
     /// For each line, the indices into `spans` and `syntax` that touch it, so a line can be
     /// built without scanning the whole document.
     pub line_spans: Vec<Vec<u32>>,
@@ -454,19 +473,11 @@ pub fn analyze_cached(text: &str, cache: &mut LineCache) -> Analysis {
                             if quote_depth == 0 {
                                 panels.push(lines);
                             }
-                            if info.split_whitespace().next() == Some("mermaid") {
-                                let inner = first + 1..if fence.closed { last } else { last + 1 };
-                                let source = match (inner.start < inner.end)
-                                    .then(|| line_ranges[inner.start].start..line_ranges[inner.end - 1].end)
-                                {
-                                    Some(r) => text[r].to_string(),
-                                    None => String::new(),
-                                };
-                                out.blocks.push(RichBlock {
-                                    kind: RichKind::Mermaid,
-                                    lines: first..last + 1,
-                                    source,
-                                });
+                            let inner = first + 1..if fence.closed { last } else { last + 1 };
+                            let lines: Vec<&str> =
+                                line_ranges[inner].iter().map(|r| &text[r.clone()]).collect();
+                            if let Some(content) = rich_fence(info, || lines.join("\n")) {
+                                out.blocks.push(RichBlock { content, lines: first..last + 1 });
                             }
                             out.fences.push(fence);
                         } else {
@@ -596,20 +607,6 @@ pub fn analyze_cached(text: &str, cache: &mut LineCache) -> Analysis {
             Event::Text(_) if escaped(text, range.start) => {
                 out.syntax.push(Syntax::hide(range.start - 1..range.start));
             }
-            Event::DisplayMath(tex) => {
-                // A picture only when the `$$…$$` has its lines to itself.
-                let first = line_of(range.start);
-                let last = line_of(range.end);
-                let alone = text[line_ranges[first].start..range.start].trim().is_empty()
-                    && text[range.end..line_ranges[last].end].trim().is_empty();
-                if alone {
-                    out.blocks.push(RichBlock {
-                        kind: RichKind::Math,
-                        lines: first..last + 1,
-                        source: tex.trim().to_string(),
-                    });
-                }
-            }
             Event::Code(_) => {
                 // Inline code has no children: count the backticks on each side.
                 let ticks = text[range.clone()].bytes().take_while(|b| *b == b'`').count();
@@ -623,6 +620,7 @@ pub fn analyze_cached(text: &str, cache: &mut LineCache) -> Analysis {
     }
 
     hackmd_syntax(text, &line_ranges, cache, &mut out);
+    dollar_math(text, &line_ranges, &mut out);
     hackmd_panels(text, &line_ranges, &mut panels, &mut out);
     metadata_tags(text, &line_ranges, &mut out);
     let lines: Vec<&str> = line_ranges.iter().map(|r| &text[r.clone()]).collect();
@@ -640,6 +638,40 @@ pub fn analyze_cached(text: &str, cache: &mut LineCache) -> Analysis {
     out
 }
 
+/// What a fence shows in place of its text, if its language has a preview.
+fn rich_fence(info: &str, text: impl Fn() -> String) -> Option<Rich> {
+    match code::parse_fence_info(info).language.as_str() {
+        "mermaid" => Some(Rich::Mermaid(text())),
+        "math" | "tex" | "latex" => Some(Rich::Math(text())),
+        "csvpreview" => {
+            let options = info.trim_start().split_once(char::is_whitespace).map_or("", |(_, rest)| rest);
+            Some(Rich::Csv(csv::parse_csv(&text(), options)))
+        }
+        _ => None,
+    }
+}
+
+/// Finds the formulas between two lines that are `$$`. Code ends one that is still open.
+fn dollar_math(text: &str, line_ranges: &[Range<usize>], out: &mut Analysis) {
+    let mut opener = None;
+    for (n, range) in line_ranges.iter().enumerate() {
+        let info = &out.lines[n];
+        if info.code.is_some() || info.block == Block::IndentedCode {
+            opener = None;
+        } else if text[range.clone()].trim() == "$$" {
+            let Some(first) = opener.take() else {
+                opener = Some(n);
+                continue;
+            };
+            let source = &text[line_ranges[first].end..range.start];
+            if !source.trim().is_empty() {
+                let content = Rich::Math(source.trim().to_owned());
+                out.blocks.push(RichBlock { content, lines: first..n + 1 });
+            }
+        }
+    }
+}
+
 /// Adds HackMD's own syntax, line by line: its marks as spans, its delimiters as syntax, and
 /// emoji shortcodes as syntax shown as the emoji. Code lines are left alone, except a fence's
 /// options.
@@ -654,6 +686,9 @@ fn hackmd_syntax(text: &str, line_ranges: &[Range<usize>], cache: &mut LineCache
             continue;
         }
         let source = &text[line.clone()];
+        if let Some(image) = hfm::parse_image_line(source) {
+            out.blocks.push(RichBlock { content: Rich::Image(image), lines: n..n + 1 });
+        }
         let found = match cache.lines.get(source) {
             Some(found) => {
                 cache.hits += 1;
@@ -683,6 +718,18 @@ fn hackmd_syntax(text: &str, line_ranges: &[Range<usize>], cache: &mut LineCache
                 }
                 continue;
             }
+            if mark.kind == MarkKind::InlineMath {
+                let range = at(&mark.range);
+                // Dollars in inline code are code.
+                if out.spans.iter().any(|s| s.style == Inline::Code && s.range.contains(&range.start)) {
+                    continue;
+                }
+                let source = &source[mark.range.clone()];
+                let display = source.starts_with("$$");
+                let atom = Atom::Math(out.math.len() as u32);
+                out.math.push(Math { tex: source.trim_matches('$').trim().to_owned(), display });
+                out.syntax.push(Syntax::replace(range, Replacement::Atom(atom)));
+            }
             for (property, color) in mark.style.iter().flat_map(|style| colors(style)) {
                 let style =
                     if property == "color" { Inline::Color(color) } else { Inline::Background(color) };
@@ -706,6 +753,9 @@ fn hackmd_syntax(text: &str, line_ranges: &[Range<usize>], cache: &mut LineCache
         }
         if block == Block::Fence {
             continue;
+        }
+        for (range, icon) in hfm::find_icons(source) {
+            out.syntax.push(Syntax::replace(at(&range), Replacement::Atom(Atom::Icon(icon))));
         }
         for kind in &found.kinds {
             out.lines[n].look = match kind {
@@ -1071,14 +1121,22 @@ mod tests {
 
     #[test]
     fn mermaid_and_display_math_blocks() {
-        use RichKind as Kind;
-        let t = "intro\n```mermaid\ngraph LR\n  A --> B\n```\n$$\nx^2\n$$\ninline $$y$$ stays text";
-        let blocks = analyze(t).blocks;
-        assert_eq!(blocks.len(), 2, "{blocks:?}");
-        assert_eq!((blocks[0].kind, blocks[0].lines.clone()), (Kind::Mermaid, 1..5));
-        assert_eq!(blocks[0].source, "graph LR\n  A --> B");
-        assert_eq!((blocks[1].kind, blocks[1].lines.clone()), (Kind::Math, 5..8));
-        assert_eq!(blocks[1].source, "x^2");
+        let t = "intro\n```mermaid\ngraph LR\n  A --> B\n```\n$$\nx^2\n$$\ninline $$y$$ stays in its line\n\
+                 ```csvpreview header=\"true\"\na,b\n1,2\n```\n![a photo](p.png =50%x)\n\
+                 ```\n![](code.png)\n$$\n```\n$$\nnever closed";
+        let mut blocks = analyze(t).blocks;
+        blocks.sort_by_key(|b| b.lines.start);
+        assert_eq!(blocks.len(), 4, "{blocks:?}");
+        assert_eq!(blocks[0].lines, 1..5);
+        assert_eq!(blocks[0].content, Rich::Mermaid("graph LR\n  A --> B".into()));
+        assert_eq!(blocks[1].lines, 5..8);
+        assert_eq!(blocks[1].content, Rich::Math("x^2".into()));
+        assert_eq!(blocks[2].lines, 9..13);
+        let Rich::Csv(table) = &blocks[2].content else { panic!("{:?}", blocks[2]) };
+        assert_eq!(table.header.as_ref().unwrap(), &["a", "b"]);
+        assert_eq!(blocks[3].lines, 13..14);
+        let Rich::Image(image) = &blocks[3].content else { panic!("{:?}", blocks[3]) };
+        assert_eq!((image.src.as_str(), image.width.unwrap().value), ("p.png", 50.));
     }
 
     #[test]

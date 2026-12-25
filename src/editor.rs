@@ -17,8 +17,8 @@ use crate::completion::Menu;
 use crate::document::Document;
 use crate::document::completions::{self, Host, LocalTime};
 use crate::markdown::code::Highlighter;
-use crate::markdown::{self, Active, Analysis, Atom, RichKind};
-use crate::rich::{self, Picture};
+use crate::markdown::{self, Active, Analysis, Atom};
+use crate::rich::Pictures;
 use crate::theme::ActiveTheme;
 use element::EditorElement;
 use gpui::{
@@ -27,9 +27,10 @@ use gpui::{
     Render, ScrollHandle, SharedString, UTF16Selection, Window, actions, anchored, deferred, div, point,
     prelude::*, px, size,
 };
+pub use images::ImageLoader;
+use images::Images;
 use layout::{Heights, Layout, WidgetKind};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -37,6 +38,7 @@ use std::time::Duration;
 
 mod atoms;
 mod element;
+mod images;
 mod inline;
 mod layout;
 mod style;
@@ -169,10 +171,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// A rendered picture is reused while the block's kind, source and the column width stay the same.
-/// A picture's block kind, source, width and whether it is dark.
-type PictureKey = (RichKind, String, u32, bool);
-
 pub struct Editor {
     focus_handle: FocusHandle,
     pub doc: Document,
@@ -196,8 +194,9 @@ pub struct Editor {
     /// The x the cursor aims for when moving up and down through lines of different lengths.
     goal_x: Option<Pixels>,
     dirty: bool,
-    /// Rendered Mermaid and math, by kind, source and width. Rendering is too slow for every frame.
-    pictures: RefCell<HashMap<PictureKey, Result<Picture, String>>>,
+    /// The note's diagrams and formulas, kept between frames.
+    pictures: RefCell<Pictures>,
+    images: Images,
     /// Heights of lines shaped earlier, for laying out lines that are not in view.
     heights: RefCell<Heights>,
     /// The colours of the note's code.
@@ -247,6 +246,7 @@ impl Editor {
             goal_x: None,
             dirty: false,
             pictures: RefCell::default(),
+            images: Images::default(),
             heights: RefCell::default(),
             highlighter: RefCell::default(),
             menu: None,
@@ -254,6 +254,14 @@ impl Editor {
             lines: markdown::LineCache::default(),
         };
         editor.analyze();
+        cx.on_release(|editor, cx| {
+            let pictures = editor.pictures.get_mut();
+            pictures.forget_all();
+            for image in pictures.take_dropped().into_iter().chain(editor.images.take_all()) {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         editor
     }
 
@@ -261,11 +269,7 @@ impl Editor {
     fn analyze(&mut self) {
         self.analysis = markdown::analyze_cached(&self.doc.text, &mut self.lines);
         self.line_ranges = markdown::line_ranges(&self.doc.text);
-        // Forget pictures and code of blocks that are gone or changed.
-        let blocks = &self.analysis.blocks;
-        self.pictures
-            .get_mut()
-            .retain(|(kind, source, _, _), _| blocks.iter().any(|b| b.kind == *kind && b.source == *source));
+        // Forget the code of blocks that are gone.
         self.highlighter.get_mut().keep(self.analysis.fences.len());
         // Where the source shows must fit the new text, even while the mouse is down.
         if self.revealed.is_some() {
@@ -674,14 +678,32 @@ impl Editor {
         Some(self.layout.as_ref()?.offset_at(p))
     }
 
-    /// The picture for a rich block, rendered on first use.
-    fn picture(&self, kind: RichKind, source: &str, width: Pixels, dark: bool) -> Result<Picture, String> {
-        let key = (kind, source.to_string(), f32::from(width) as u32, dark);
-        self.pictures
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| rich::render(kind, source, f32::from(width), dark))
-            .clone()
+    /// Where the editor gets its note's images. Without one, it shows none.
+    pub fn load_images_with(&mut self, loader: ImageLoader) {
+        self.images.loader = Some(loader);
+    }
+
+    /// Frees the pictures the new layout does not use, and loads the images it lacks.
+    fn after_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pictures = self.pictures.get_mut();
+        pictures.forget_unused();
+        for image in pictures.take_dropped() {
+            cx.drop_image(image, Some(window));
+        }
+        for src in self.images.take_wanted() {
+            let bytes = self.images.loader.clone().and_then(|load| load(&src, cx));
+            self.images.set(src.clone(), images::State::Loading);
+            let svg = cx.svg_renderer();
+            let image = cx.background_spawn(async move { images::decode(bytes?.await?, svg) });
+            cx.spawn(async move |editor, cx| {
+                let state = image.await.map_or(images::State::Unavailable, images::State::Ready);
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.images.set(src, state);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn title(&self) -> String {

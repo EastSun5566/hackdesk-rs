@@ -102,4 +102,4 @@ AGPL-3.0, the same as HackDesk. See [LICENSE](LICENSE). The app icon (`assets/ic
 HackDesk's.
 
 The icons in `assets/icons/` are [Lucide](https://lucide.dev)'s (ISC). The fonts in `assets/fonts/`
-are Inter and Source Code Pro (both SIL OFL 1.1). Each folder has the licence.
+are Inter, Source Code Pro and Font Awesome 4.7 (all SIL OFL 1.1). Each folder has the licence.

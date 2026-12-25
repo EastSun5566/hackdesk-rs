@@ -84,6 +84,7 @@ impl Element for EditorElement {
                 layout = Layout::new(editor, origin, width, visible, &theme, window);
             }
         }
+        self.editor.update(cx, |editor, cx| editor.after_layout(window, cx));
         let atoms =
             layout.lines.iter().filter_map(|l| l.shaped.as_ref()).flat_map(|s| s.text.atoms(s.origin));
         let hitboxes = atoms
@@ -255,17 +256,12 @@ fn selected(layout: &Layout, selection: &Range<usize>, view: Bounds<Pixels>) -> 
 fn paint_widget(widget: &Widget, theme: &Theme, window: &mut Window, cx: &mut App) {
     let bounds = widget.bounds;
     match &widget.kind {
-        WidgetKind::Table(Some(grid)) => grid.paint(window, cx),
-        WidgetKind::Table(None) => {}
-        WidgetKind::Picture(Ok(picture)) => {
+        WidgetKind::Table(Some(grid)) | WidgetKind::Csv(Some(grid)) => grid.paint(window, cx),
+        WidgetKind::Table(None) | WidgetKind::Csv(None) => {}
+        WidgetKind::Picture(picture) => {
             let _ = window.paint_image(bounds, bounds, Corners::default(), picture.image.clone(), 0, false);
         }
-        WidgetKind::Picture(Err(message)) => {
-            let style = LineStyle::body(theme);
-            let text = format!("Cannot draw this block: {message}");
-            let at = (bounds.left(), bounds.top() + bounds.size.height * 0.7);
-            let ink = theme.colors.destructive_default;
-            atoms::text_at(text, &style.font, style.size * 0.875, ink, TextAlign::Left, at, window, cx);
-        }
+        WidgetKind::Error(text) => text.paint(bounds.origin, window, cx),
+        WidgetKind::Image(figure) => figure.paint(theme, window, cx),
     }
 }

@@ -16,9 +16,12 @@ use crate::dialog::Dialog;
 use crate::editor::{Editor, EditorEvent};
 use crate::hackmd::Workspace;
 use crate::vault::{NewNote, Revision};
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use gpui::{AppContext, Context, Entity, Focusable, Subscription, Task, Window};
 use hackdesk_workspace::{Draft, Identity, Note, Tab, TabId, TabKind, Workspace as Tabs};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// What a save says when the note changed on HackMD since it was read.
@@ -349,8 +352,13 @@ impl Workbench {
             return;
         }
         let Some(text) = self.desk.text(tab) else { return };
-        let editor = cx.new(|cx| Editor::new(text, None, cx));
         let (id, scope) = (tab.id, self.scope());
+        let workbench = cx.weak_entity();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(text, None, cx);
+            editor.load_images_with(Rc::new(move |src, cx| workbench.upgrade()?.read(cx).image(id, src)));
+            editor
+        });
         let events = cx.subscribe(&editor, move |this, editor, event, cx| match event {
             EditorEvent::Save => this.save(id, cx),
             EditorEvent::Changed => this.edited(&scope, id, &editor, cx),
@@ -360,6 +368,22 @@ impl Workbench {
             }
         });
         self.desk.editors.insert(key, OpenEditor { editor, _events: events });
+    }
+
+    /// Reads an image that the note of a tab shows: from the web, or, by its path from the note, from
+    /// the note's folder.
+    fn image(&self, tab: TabId, src: &str) -> Option<BoxFuture<'static, Option<Vec<u8>>>> {
+        let lower = src.to_ascii_lowercase();
+        if lower.starts_with("https://") || lower.starts_with("http://") {
+            return Some(crate::hackmd::fetch_image(src.to_owned()).boxed());
+        }
+        let snapshot = self.snapshot.as_ref().filter(|_| self.workspace == Workspace::Local)?;
+        let open = self.desk.tabs.tab(tab)?.note()?;
+        let note = snapshot.notes.iter().find(|n| n.id == open.id)?;
+        let (vault, vault_id) = (self.vault.clone(), snapshot.vault_id.clone());
+        let (id, path, src) = (note.id.clone(), note.relative_path.clone(), src.to_owned());
+        let read = async move { vault.read_image(&vault_id, &id, &path, &src).ok().map(|image| image.bytes) };
+        Some(read.boxed())
     }
 
     /// Keeps what was typed in a tab, and shows it in the note's other tabs.
