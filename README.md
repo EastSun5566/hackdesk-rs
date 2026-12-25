@@ -16,9 +16,9 @@ other line hides its Markdown punctuation (`**`, `# `, `](url)`), as HackDesk do
 
 **Status: an early preview.** It opens a Local Vault folder or a HackMD workspace, and edits, saves
 and organizes notes with tabs, panes, Quick Open, the command palette, full-text search, an outline,
-backlinks and HackDesk's themes. Text that is not saved yet is kept on disk. Slides, AI, more than
-one window and the Vim-like modes are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every
-HackDesk test and the known differences.
+backlinks and HackDesk's themes. Text that is not saved yet is kept on disk. Slides play in a
+note's tab or in a window of their own. AI, more than one window and the Vim-like modes are not
+ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
 
 ## Run
 
@@ -26,11 +26,11 @@ HackDesk test and the known differences.
 cargo run                      # the workbench, over HackDesk's Local Vault folder
 cargo run -- path/to/folder    # the workbench, over this folder for this run
 cargo run -- path/to/note.md   # one note in an editor
-cargo run --example webview    # slides in the system web view (on Linux: X11 only)
 ```
 
 Needs a recent stable Rust (GPUI tracks the latest). On Linux, install `libxkbcommon-dev`,
-`libxkbcommon-x11-dev`, `libwayland-dev` and a Vulkan driver.
+`libxkbcommon-x11-dev`, `libwayland-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` and a Vulkan
+driver. Slides need X11 there.
 
 Keys: arrows (with Shift to select), Home/End, Cmd/Ctrl + A, C, X, V, Z, Shift+Z, S, Q.
 

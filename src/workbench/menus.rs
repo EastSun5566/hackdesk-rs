@@ -242,6 +242,7 @@ impl Workbench {
             entries.push(self.command_item("move-note-to-folder", Some("Move to…"), cx));
             entries.push(self.command_item("reveal-note-in-finder", Some(reveal_label(cx)), cx));
         }
+        entries.push(self.command_item("present-note", None, cx));
         entries.push(self.command_item("hackdesk.export.markdown", None, cx));
         entries.push(self.command_item("copy-note-content", Some("Copy Content"), cx));
         entries.push(Entry::Separator);

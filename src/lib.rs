@@ -24,11 +24,13 @@
 //! - `settings`: HackDesk's settings file, through `hackdesk-settings`.
 //! - `preferences`: choices kept on this computer, beside the settings.
 //! - `settings_dialog`: the settings dialog.
+//! - `slides`: a note as slides, in its tab or in a window to present them.
 //! - `text_field`: a one-line text box.
 //! - `theme`: the colours, fonts and sizes every view draws with, from the settings.
 //! - `ui`: buttons, inputs, list rows, panels and overlays, styled from the theme.
 //! - `tree`: the sidebar's rows, sorted and nested. No GUI.
 //! - `unsaved`: open tabs and unsaved text on disk. No GUI.
+//! - `web_page`: a web page inside a window, which only slides use.
 //! - `workbench`: a window's sidebar, tabs and editors over a Local Vault folder or a HackMD
 //!   workspace.
 
@@ -55,11 +57,13 @@ pub mod scrollbar;
 pub mod settings;
 pub mod settings_dialog;
 pub mod shortcuts_dialog;
+pub mod slides;
 pub mod text_field;
 pub mod theme;
 pub mod tree;
 pub mod ui;
 pub mod unsaved;
+mod web_page;
 pub mod workbench;
 
 gpui::actions!(app, [Quit]);

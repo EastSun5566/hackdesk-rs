@@ -19,6 +19,8 @@ use std::time::Duration;
 actions!(note_details, [Close]);
 
 const WIDTH: f32 = 340.;
+/// What it takes of the note's width, with the space around it.
+pub(super) const SPACE: f32 = WIDTH + 2. * INSET;
 /// Between the card and the edges of the pane.
 const INSET: f32 = 6.;
 const SLIDE: Duration = Duration::from_millis(200);

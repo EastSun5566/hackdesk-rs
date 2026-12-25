@@ -2,6 +2,7 @@
 //! no note.
 
 use super::documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Document, Sync};
+use super::views::View;
 use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
 use crate::menu::Menu;
@@ -24,10 +25,11 @@ impl Workbench {
         if tab.is_blank() {
             return self.render_new_tab(cx);
         }
-        let outline = self.desk.outline(&tab).cloned();
+        let view = self.desk.view(&tab).cloned();
         let content = match (self.desk.editor(&tab), self.desk.document(&tab)) {
-            (Some(editor), _) => match outline {
-                Some(outline) => outline.into_any_element(),
+            (Some(editor), _) => match view {
+                Some(View::Outline(outline)) => outline.into_any_element(),
+                Some(View::Slides(slides)) => slides.into_any_element(),
                 None => editor.clone().into_any_element(),
             },
             (None, Some(Document::Unreadable(error))) => {
@@ -153,7 +155,7 @@ impl Workbench {
             .pl(px(8.))
             .when(!shown, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
             .child(save)
-            .child(self.render_outline_button(tab, cx))
+            .children(self.render_view_buttons(tab, cx))
             .when(!tab.is_draft(), |d| d.child(details).child(more));
         div()
             .group(group)

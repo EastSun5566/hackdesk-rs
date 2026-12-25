@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<!-- A note may show pictures from the web. It may not run, frame or fetch anything. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src https: http: data:; media-src https: http: data:; form-action 'none'">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #191919; }
+  .reveal { outline: none; }
+  #problem { display: flex; height: 100%; align-items: center; justify-content: center; padding: 32px; box-sizing: border-box; color: #fff; font: 18px/28px system-ui, sans-serif; text-align: center; }
+  #full-screen { position: fixed; top: 12px; right: 12px; z-index: 50; display: flex; width: 36px; height: 36px; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: rgb(0 0 0 / .5); color: #fff; opacity: 0; transition: opacity .2s; }
+  #full-screen[hidden] { display: none; }
+  #full-screen:hover { background: rgb(0 0 0 / .7); }
+  #full-screen:is(:hover, :focus-visible, [data-shown]) { opacity: 1; }
+  #full-screen:focus-visible { outline: 2px solid #fff; }
+  @media (prefers-reduced-motion: reduce) { #full-screen { transition: none; } }
+</style>
+<body>
+<script>/* script */</script>
+</body>
+</html>

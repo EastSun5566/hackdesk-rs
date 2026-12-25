@@ -54,6 +54,7 @@ use crate::search::{NoteIndex, NoteIndexOptions, ReadNotes, Scope};
 use crate::settings::{AppSettings, Update};
 use crate::settings_dialog::{HackmdAccount, Page, SettingsDialog, SettingsDialogEvent, reset_question};
 use crate::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
+use crate::slides::Slides;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme};
 use crate::tree::{NoteKind, Row, TagGroups, Tree};
@@ -64,7 +65,7 @@ use crate::vault::{Configured, Snapshot, VaultService};
 use futures::StreamExt;
 use gpui::{
     App, Context, CursorStyle, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
-    Render, Subscription, Task, Window, div, prelude::*,
+    Render, Subscription, Task, Window, WindowHandle, div, prelude::*,
 };
 use hackdesk_workspace::{PaneId, TabId};
 use std::collections::HashMap;
@@ -130,6 +131,8 @@ pub struct Workbench {
     clicked_link: Option<String>,
     /// A place in a note that a view asked to show, for the next frame.
     wanted_text: Option<(TabId, usize)>,
+    /// The window that presents slides, if one was opened.
+    presentation: Option<WindowHandle<Slides>>,
     vault: Arc<VaultService<FolderSource>>,
     /// The folders `vault` may open: the settings' folders, and the one the app started with.
     folders: Arc<RwLock<Configured>>,
@@ -233,6 +236,7 @@ impl Workbench {
             awaited: None,
             clicked_link: None,
             wanted_text: None,
+            presentation: None,
             vault: Arc::new(VaultService::new(source)),
             folders,
             started_with: folder,
@@ -1030,6 +1034,7 @@ impl Render for Workbench {
         }
         self.show_wanted_text(window, cx);
         self.focus_awaited(window, cx);
+        self.uncover_slides(cx);
         let colors = cx.colors().clone();
         let sidebar = (!self.sidebar.collapsed).then(|| self.render_sidebar(window, cx));
         div()

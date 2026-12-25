@@ -57,17 +57,19 @@ GPUI but the offset maps and Markdown ranges, which are plain Rust logic and eas
 
 ![A GPUI title bar above slides drawn by WebKitGTK](docs/webview-slides.png)
 
-- reveal.js slides are not worth rewriting, so the spike embeds the system web view in the GPUI
+- reveal.js slides are not worth rewriting, so the app embeds the system web view in the GPUI
   window with wry 0.58 (Tauri's web view library). RSCode shows VS Code web views the same way.
-  Try it with `cargo run --example webview`.
+  The code is in `src/web_page.rs` and `src/slides.rs`.
 - Works on Linux: a GPUI title bar above slides drawn by WebKitGTK. Arrow keys change slides;
   Chinese, emoji and CSS animation work.
 - Pitfalls:
   - On X11, GPUI gives an XCB window handle but wry needs an Xlib one, so it is converted.
   - Linux needs `gtk::init` and a call to `gtk::main_iteration_do` every 16 ms.
   - No Wayland, the same as RSCode.
-- Not checked yet: macOS (WKWebView) and Windows (WebView2), resizing the web view with the
-  window, and moving focus between GPUI and the web view.
+  - On X11 a page takes a size only while it is shown, and keys go to GPUI's window until the page is
+    clicked, so the app passes them on.
+  - Closing a window with a page in it is an X error for GTK, which ends the app unless it is trapped.
+- Not checked yet: macOS (WKWebView) and Windows (WebView2).
 
 ### B. Long notes: after virtualization, normal notes take well under a frame
 
@@ -108,7 +110,8 @@ The cloud only has Linux. Run `cargo run` on a Mac and check:
       not synthesize bold.
 - [ ] Cmd+C/V/Z/Shift+Z/S/A and Cmd+←/→ work. Option+arrow keys are not bound yet, on purpose.
 - [ ] Mermaid and math are sharp on a Retina screen (they are drawn at 2× today).
-- [ ] `cargo run --example webview`: the WKWebView slides show, change, and resize with the window.
+- [ ] Slides (Show Slides, and Present) show, follow the window's size, take the arrow keys, and let
+      Cmd+K open the palette.
 - [ ] How typing and scrolling feel, and how fast a release build starts.
 
 ### D. Vim, Emacs, Helix and Kakoune modes

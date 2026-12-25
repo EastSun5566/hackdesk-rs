@@ -91,6 +91,8 @@ const AVAILABLE: &[&str] = &[
     "hackdesk.export.markdown",
     "hackdesk.palette.show",
     super::views::OUTLINE,
+    super::views::SLIDES,
+    "present-note",
     "use-theme-mode.light",
     "use-theme-mode.dark",
     "use-theme-mode.system",
@@ -308,7 +310,8 @@ impl Workbench {
             }
             "show-trash" => self.open_panel_for(id, window, cx),
             "focus-editor" => self.focus_content(window, cx),
-            super::views::OUTLINE => self.toggle_view(id, window, cx),
+            super::views::OUTLINE | super::views::SLIDES => self.toggle_view(id, window, cx),
+            "present-note" => self.present_note(window, cx),
             "find-in-note" => {
                 self.leave_view(window, cx);
                 if let Some(editor) = self.active_editor().cloned() {

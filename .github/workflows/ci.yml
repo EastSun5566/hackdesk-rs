@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install system libraries
         # GPUI's X11 and Wayland windows, Mesa's software Vulkan driver for the headless
-        # screenshot test, and GTK with WebKit for the web view example.
+        # screenshot test, and GTK with WebKit for slides.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \

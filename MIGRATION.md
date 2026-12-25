@@ -104,7 +104,7 @@ The prototype's document, Markdown analysis and display map now live in `crates/
    `editor-input`, including the editor modes (see FINDINGS.md, D).
 3. **`app`**: the workbench (sidebar, tabs, panes, dialogs, shortcuts), then quick capture and
    OS integration. Most E2E tests land here, as headless GPUI tests where possible.
-4. **`ai`, `agent-bridge`, dictation, slides** (slides in a web view; see FINDINGS.md, A').
+4. **`ai`, `agent-bridge`, dictation, slides.** Slides are done, in a web view.
 
 Within an area, port the E2E tests' behaviour first: they describe what a user sees, and the
 unit tests under them often test one way of building it.
@@ -115,8 +115,7 @@ Checked against HackDesk `cc9cf25` (2.0.0-beta.16) by drawing the same screens i
 light and dark mode (`tests/parity.rs`).
 
 - **Not ported yet**
-  - Slides (the view and Present), books, note templates, quick capture, AI, dictation and the
-    agent bridge.
+  - Books, note templates, quick capture, AI, dictation and the agent bridge.
   - For HackMD notes: comments, note settings, sharing and versions. The service calls exist in
     `crates/hackmd`; the note details show only backlinks.
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
@@ -139,6 +138,12 @@ light and dark mode (`tests/parity.rs`).
 - **Keyboard**
   - Pinned teams and rows of the sidebar move with the pointer only.
   - There is one cursor, so find has no "select all matches", and no "Go to line".
+- **Slides**
+  - They are a web page made from HackDesk's own code (`web/slides`), in the system's web view. A web
+    view lies above everything the app draws, so the slides hide while a menu, a dialog or the palette
+    is open, and tooltips, note cards and notifications go behind them. The note's details push them
+    aside.
+  - On Linux they need an X11 window. On Wayland the tab says that they cannot be shown.
 - **Drawing**
   - No letter spacing, which GPUI does not have. A line can wrap one word earlier.
   - Pie charts and commit labels in git graphs look different: pele-rs follows pele 1.9, and
