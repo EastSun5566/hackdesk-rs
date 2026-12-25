@@ -50,6 +50,7 @@ pub mod folder_details;
 pub mod hackmd;
 pub mod keymap;
 pub mod menu;
+pub mod note_dialogs;
 pub mod outline;
 pub mod palette;
 pub mod preferences;

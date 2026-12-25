@@ -1,0 +1,150 @@
+//! The dialogs of a HackMD note: who can read it and its links ([`ShareDialog`]), and its tags, folder and
+//! description ([`NoteSettings`]).
+//!
+//! They only collect changes. [`NoteDialogEvent`] asks the workbench to save them, which then calls
+//! `saved`; the dialog stays open and says so.
+
+mod settings;
+mod share;
+
+pub use settings::NoteSettings;
+pub use share::ShareDialog;
+
+use crate::assets::Icon;
+use crate::dialog::{CloseDialog, NextControl, PreviousControl};
+use crate::hackmd::UpdateNote;
+use crate::settings_dialog::{caption, label};
+use crate::theme::ActiveTheme;
+use crate::ui::{self, ButtonKind};
+use gpui::{
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, FontWeight, IntoElement, SharedString,
+    Stateful, div, prelude::*, px,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoteDialogEvent {
+    Close,
+    /// Change the note on HackMD.
+    Save(UpdateNote),
+    /// Say that something was done.
+    Done(&'static str),
+    Info(&'static str),
+    /// Close, and open the version history.
+    OpenVersions,
+}
+
+/// A note's title, as a dialog names it.
+fn shown_title(title: &str) -> &str {
+    match title.trim() {
+        "" => "Untitled",
+        title => title,
+    }
+}
+
+/// The surface of a dialog with its title, a line `about` the note, and a close button.
+fn frame<T: EventEmitter<NoteDialogEvent> + 'static>(
+    icon: Icon,
+    title: &'static str,
+    about: String,
+    width: f32,
+    focus: &FocusHandle,
+    cx: &mut Context<T>,
+) -> Stateful<Div> {
+    let colors = cx.colors().clone();
+    let heading = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(cx.theme().lg())
+        .line_height(px(24.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(colors.text_emphasize)
+        .child(ui::icon(icon, 16, colors.text_subtle))
+        .child(title);
+    let about = ui::subtle(about, cx).truncate().text_size(cx.theme().xs()).line_height(px(16.));
+    let close = ui::icon_button("close-note-dialog", Icon::X, 24., 16, true, cx)
+        .absolute()
+        .top(px(16.))
+        .right(px(16.))
+        .tab_index(0)
+        .focus_visible(ui::ringed(cx))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(NoteDialogEvent::Close)));
+    ui::panel("note-dialog", cx)
+        .key_context("Dialog")
+        .track_focus(focus)
+        .on_action(cx.listener(|_, _: &CloseDialog, _, cx| cx.emit(NoteDialogEvent::Close)))
+        .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
+        .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+        .relative()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .p(px(20.))
+        .line_height(px(20.))
+        .child(div().pr(px(32.)).mb(px(16.)).flex().flex_col().gap(px(6.)).child(heading).child(about))
+        .child(close)
+}
+
+/// The buttons at the bottom, beside what the dialog has to say about its changes.
+fn footer<T: EventEmitter<NoteDialogEvent> + 'static>(
+    status: &'static str,
+    cancel: &'static str,
+    save: &'static str,
+    can_save: bool,
+    saving: bool,
+    submit: impl Fn(&mut T, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) -> Div {
+    let cancel = ui::dialog_button("cancel", None, cancel, ButtonKind::Default, cx)
+        .tab_index(0)
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(NoteDialogEvent::Close)));
+    let kind = ButtonKind::Primary.when(can_save);
+    let save = match saving {
+        true => ui::dialog_button("save", None, "", kind, cx)
+            .child(ui::spinner("saving", 16, cx.colors().primary_solid_foreground))
+            .child("Saving…"),
+        false => ui::dialog_button("save", Some(Icon::Save), save, kind, cx),
+    };
+    let save =
+        save.when(can_save, |b| b.tab_index(0).on_click(cx.listener(move |this, _, _, cx| submit(this, cx))));
+    let status = ui::subtle(status, cx).text_size(cx.theme().xs()).line_height(px(16.));
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(status)
+        .child(div().flex().flex_none().gap(px(8.)).child(cancel).child(save))
+}
+
+/// A row of a form: its name, with a line about it below, beside its control.
+fn row(name: &'static str, about: Option<&'static str>, control: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .child(label(name, about.map(SharedString::from), cx).w(px(144.)).flex_none())
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+/// A [`row`] with a high control: its name starts `down` pixels from the top.
+fn top_row(down: f32, name: &'static str, about: &'static str, control: impl IntoElement, cx: &App) -> Div {
+    let label = label(name, Some(about.into()), cx).w(px(144.)).flex_none().pt(px(down));
+    div().flex().items_start().gap(px(16.)).child(label).child(div().flex_1().min_w_0().child(control))
+}
+
+/// Something about the note that cannot be changed here.
+fn fact(name: &'static str, value: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .child(ui::subtle(name, cx).flex_none())
+        .child(value)
+}
+
+fn small(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let color = cx.colors().text_default;
+    caption(text, cx).line_height(px(16.)).min_w_0().truncate().text_color(color).into_any_element()
+}

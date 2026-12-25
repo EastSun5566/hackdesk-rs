@@ -31,7 +31,7 @@ use gpui::{
     div, prelude::*, px,
 };
 pub use pages::reset_question;
-pub(crate) use parts::{field, text_area};
+pub(crate) use parts::{Section, caption, field, label, segments, select_box, text_area};
 use search::Found;
 
 /// A page of the dialog, in HackDesk's order.

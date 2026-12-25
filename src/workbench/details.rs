@@ -321,9 +321,7 @@ impl Workbench {
             .children(comments.map(|comments| div().flex_none().child(comments)))
             .child(div().flex().flex_col().flex_none().gap(px(8.)).child(heading).child(list));
 
-        let words = self.desk.editor(tab).map_or(0, |e| count_words(&e.read(cx).doc.text));
-        let minutes = ((words as f64 / 200.).round() as usize).max(1);
-        let length = format!("{words} {} · {minutes} min read", if words == 1 { "word" } else { "words" });
+        let length = length_of(self.desk.editor(tab).map_or("", |e| &e.read(cx).doc.text));
         let changed = ui::date(self.tree().note(&note_id).and_then(|n| n.updated_at));
         let changed = match on_hackmd.map(|note| note.read_permission) {
             Some(Permission::Owner) => format!("Private · {changed}"),
@@ -387,4 +385,11 @@ impl Workbench {
             .into_any_element(),
         )
     }
+}
+
+/// Such as `120 words · 1 min read`.
+pub(super) fn length_of(text: &str) -> String {
+    let words = count_words(text);
+    let minutes = ((words as f64 / 200.).round() as usize).max(1);
+    format!("{words} {} · {minutes} min read", if words == 1 { "word" } else { "words" })
 }

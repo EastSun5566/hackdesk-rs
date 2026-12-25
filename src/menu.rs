@@ -142,6 +142,8 @@ pub struct Menu {
     selected: Option<usize>,
     max_height: f32,
     width: Option<f32>,
+    /// It is the list of a box to choose from: the check of the choice is at its end.
+    choices: bool,
     scroll: ScrollHandle,
 }
 
@@ -162,6 +164,7 @@ impl Menu {
             selected: None,
             max_height: 600.,
             width: None,
+            choices: false,
             scroll: ScrollHandle::new(),
         });
         window.focus(&menu.focus_handle(cx), cx);
@@ -178,6 +181,24 @@ impl Menu {
         let floating =
             deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(4.)).child(menu.clone()));
         slot.absolute().top_full().pt(px(6.)).child(floating.with_priority(2)).into_any_element()
+    }
+
+    /// Makes it the list of a box to choose from, `width` pixels wide like the box. It starts at the choice.
+    pub fn choices(&mut self, width: f32) {
+        self.choices = true;
+        self.width = Some(width);
+        let chosen = self.items().find(|(_, item)| item.checked == Some(true)).map(|(i, _)| i);
+        self.selected = chosen;
+    }
+
+    /// A list of [`Menu::choices`] over its box, `height` pixels high, which this is a child of and must be
+    /// `relative()`. The choice covers the box.
+    pub fn over(menu: &Entity<Self>, height: f32, cx: &App) -> AnyElement {
+        let above = menu.read(cx).selected.unwrap_or(0) as f32 * 32.;
+        let top = (height - 32.) / 2. - 8. - above;
+        let floating = anchored().snap_to_window_with_margin(px(4.)).child(menu.clone());
+        let floating = deferred(floating).with_priority(2);
+        div().absolute().left(px(-10.)).top(px(top)).child(floating).into_any_element()
     }
 
     /// The menu over the element this is a child of, which must be `relative()`, from its left edge.
@@ -262,7 +283,9 @@ impl Menu {
             false if selected => (colors.text_emphasize, colors.icon_default),
             false => (colors.text_default, colors.icon_default),
         };
+        let chosen = self.choices && item.checked == Some(true);
         let mark = match (item.checked, item.icon) {
+            _ if self.choices => None,
             (Some(true), _) => Some(ui::icon(Icon::Check, 16, colors.icon_default).into_any_element()),
             (Some(false), _) => Some(div().size(px(16.)).flex_none().into_any_element()),
             (None, shows) => shows.map(|shows| ui::icon(shows, 16, icon).into_any_element()),
@@ -301,6 +324,7 @@ impl Menu {
                         ),
                 ),
             })
+            .when(chosen, |d| d.child(div().ml_auto().child(ui::icon(Icon::Check, 16, icon))))
             .when(item.external, |d| {
                 d.child(div().ml_auto().child(ui::icon(Icon::ExternalLink, 16, colors.icon_default)))
             })

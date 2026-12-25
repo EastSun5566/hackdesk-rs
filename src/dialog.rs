@@ -22,7 +22,7 @@ actions!(dialog, [Confirm, CloseDialog, NextControl, PreviousControl]);
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Dialog");
     cx.bind_keys([
-        KeyBinding::new("enter", Confirm, Some("Dialog > TextField")),
+        KeyBinding::new("enter", Confirm, Some("Dialog > (TextField && !multiline)")),
         KeyBinding::new("escape", CloseDialog, context),
         KeyBinding::new("tab", NextControl, context),
         KeyBinding::new("shift-tab", PreviousControl, context),

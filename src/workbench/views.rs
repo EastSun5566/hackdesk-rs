@@ -131,6 +131,7 @@ impl Workbench {
             || self.settings_dialog.is_some()
             || self.shortcuts_dialog.is_some()
             || self.dialog.is_some()
+            || self.note_dialog.is_some()
             || cx.has_active_drag();
         for pane in self.desk.tabs.panes() {
             let Some(tab) = pane.active.and_then(|id| self.desk.tabs.tab(id)) else { continue };

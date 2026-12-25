@@ -27,6 +27,11 @@ impl Section {
         Self { title, description: None, revert: None, action: None, rows: Vec::new() }
     }
 
+    /// Only the card.
+    pub fn untitled() -> Self {
+        Self::new("")
+    }
+
     pub fn description(mut self, text: &'static str) -> Self {
         self.description = Some(text);
         self
@@ -88,7 +93,9 @@ impl Section {
             .flex_col()
             .flex_none()
             .gap(px(8.))
-            .child(div().child(title).children(self.description.map(|text| caption(text, cx))))
+            .when(!self.title.is_empty(), |d| {
+                d.child(div().child(title).children(self.description.map(|text| caption(text, cx))))
+            })
             .child(
                 div()
                     .flex()
@@ -201,6 +208,74 @@ pub fn radio_list<T: Copy + PartialEq + 'static>(
             choose(options[next].0, window, cx);
         })
         .into_any_element()
+}
+
+/// One choice of a few, side by side: `width` pixels each, or as wide as fits. One stop for Tab; Left and
+/// Right choose.
+#[expect(clippy::too_many_arguments, reason = "a control and how it looks")]
+pub fn segments<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &'static [(T, &'static str, Icon)],
+    chosen: T,
+    width: Option<f32>,
+    icon_size: u32,
+    choose: impl Fn(T, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let colors = cx.colors().clone();
+    let focus = window.use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true));
+    let focus = focus.read(cx).clone();
+    let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
+    let choose = Rc::new(choose);
+    let segments = options.iter().map(|&(value, name, icon)| {
+        let checked = value == chosen;
+        let ink = if checked { colors.text_default } else { colors.text_subtle };
+        let choose = choose.clone();
+        div()
+            .id(name)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .map(|d| match width {
+                Some(width) => d.w(px(width)),
+                None => d.flex_1(),
+            })
+            .h(px(28.))
+            .rounded(px(Theme::RADIUS_SMALL))
+            .text_size(cx.theme().xs())
+            .text_color(ink)
+            .when(checked, |d| d.bg(colors.background_selected).font_weight(FontWeight::MEDIUM))
+            .when(checked && ringed, |d| d.shadow(ui::inner_focus_ring(cx)))
+            .when(!checked, |d| d.hover(|d| d.text_color(colors.text_default)))
+            .child(ui::icon(icon, icon_size, ink))
+            .child(name)
+            .on_click(move |_, window, cx| choose(value, window, cx))
+    });
+    let segments: Vec<_> = segments.collect();
+    let at = options.iter().position(|(value, ..)| *value == chosen).unwrap_or(0);
+    div()
+        .id(id)
+        .track_focus(&focus)
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .p(px(2.))
+        .border_1()
+        .border_color(colors.border_default)
+        .rounded(px(Theme::RADIUS))
+        .bg(colors.background_muted)
+        .children(segments)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let next = match event.keystroke.key.as_str() {
+                "right" | "down" => (at + 1) % options.len(),
+                "left" | "up" => (at + options.len() - 1) % options.len(),
+                _ => return,
+            };
+            cx.stop_propagation();
+            choose(options[next].0, window, cx);
+        })
 }
 
 /// A text box of the dialog, 34 pixels high, with an icon at its start if given one.

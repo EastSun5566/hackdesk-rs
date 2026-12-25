@@ -424,6 +424,7 @@ impl Transport for FakeHackmd {
         plan["content"] = json!("# Weekly plan\n\nWhat to do this week.\n\n- [x] Sketch\n- [ ] Review\n");
         plan["readPermission"] = json!("guest");
         plan["writePermission"] = json!("signed_in");
+        plan["userPath"] = json!("ada");
         plan["createdAt"] = json!(1_700_000_000_000_i64);
         let mut reading = note("reading", "Reading list", &["books"], 9);
         reading["readPermission"] = json!("signed_in");
@@ -623,6 +624,20 @@ fn hackmd_note_details() {
         shots.save("31-resolved", AWAY);
         shots.click((1180., 256.), 1);
         shots.save("31-reveal", AWAY);
+        shots.click((1194., 150.), 1);
+        shots.save("31-share", AWAY);
+        shots.click((690., 316.), 1);
+        shots.save("31-share-dirty", AWAY);
+        shots.press("escape");
+        shots.click((1130., 150.), 1);
+        shots.save("31-settings", AWAY);
+        shots.click((600., 588.), 1);
+        shots.click((800., 430.), 1);
+        shots.press("A space p l a n space f o r space t h e space w e e k .");
+        shots.save("31-settings-advanced", AWAY);
+        shots.click((800., 345.), 1);
+        shots.save("31-settings-folder", AWAY);
+        shots.press("escape");
     }
 }
 

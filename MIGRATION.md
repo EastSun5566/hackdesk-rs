@@ -116,8 +116,7 @@ light and dark mode (`tests/parity.rs`).
 
 - **Not ported yet**
   - Books, note templates, quick capture, AI, dictation and the agent bridge.
-  - For HackMD notes: comments, note settings, sharing and versions. The service calls exist in
-    `crates/hackmd`; the note details show only backlinks.
+  - For HackMD notes: versions. The service calls exist in `crates/hackmd`.
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
   - Vim, Helix, Emacs and Kakoune modes, editing a table cell in place. Settings
     keep the chosen mode, but the editor stays in the standard one.

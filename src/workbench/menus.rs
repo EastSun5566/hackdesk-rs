@@ -238,6 +238,8 @@ impl Workbench {
         entries.push(self.command_item("rename-note", Some("Rename…"), cx));
         if hackmd {
             entries.push(self.command_item("open-note-web-editor", None, cx));
+            entries.push(self.command_item("note-settings", None, cx));
+            entries.push(self.command_item("share-note", Some("Share…"), cx));
         } else {
             entries.push(self.command_item("move-note-to-folder", Some("Move to…"), cx));
             entries.push(self.command_item("reveal-note-in-finder", Some(reveal_label(cx)), cx));

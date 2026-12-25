@@ -111,7 +111,7 @@ impl Workbench {
     }
 
     /// Shows a changed note's title in its tabs.
-    fn hackmd_note_changed(&mut self, changed: &Document, cx: &mut Context<Self>) {
+    pub(super) fn hackmd_note_changed(&mut self, changed: &Document, cx: &mut Context<Self>) {
         let mut note = Note::new(self.identity(&changed.note.id), &changed.note.title);
         note.updated_at = changed.note.updated_at_millis;
         self.desk.tabs.note_changed(&note);

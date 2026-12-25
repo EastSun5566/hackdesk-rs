@@ -58,6 +58,8 @@ const AVAILABLE: &[&str] = &[
     "focus-pane-right",
     "go-history",
     "show-trash",
+    "share-note",
+    "note-settings",
     "open-settings",
     "open-settings.general",
     "open-settings.editor",
@@ -177,7 +179,9 @@ impl Workbench {
     /// Runs a command, or says why it cannot run now.
     pub fn run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Keys do not reach past an open dialog.
-        if self.dialog.is_some() || self.settings_dialog.is_some() || self.shortcuts_dialog.is_some() {
+        let dialogs =
+            [self.dialog.is_some(), self.settings_dialog.is_some(), self.shortcuts_dialog.is_some()];
+        if dialogs.contains(&true) || self.note_dialog.is_some() {
             return;
         }
         if !is_available(id) {
@@ -208,6 +212,8 @@ impl Workbench {
                 window.focus(&self.tabs_focus, cx);
             }
             "new-note" => self.new_draft(window, cx),
+            "share-note" => self.open_share(window, cx),
+            "note-settings" => self.open_note_settings(window, cx),
             "new-folder" => self.ask_new_folder(None, window, cx),
             "rename-folder" => {
                 if let Some(folder) = self.desk.selected_folder.clone() {

@@ -10,7 +10,7 @@ use hackdesk_rs::editor::{EditorEvent, Embed};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
 use hackdesk_rs::search::LinkKind;
 use hackdesk_rs::settings_dialog::Page;
-use hackdesk_rs::workbench::Workbench;
+use hackdesk_rs::workbench::{NoteDialog, Workbench};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -29,6 +29,8 @@ struct Stored {
     version: u32,
     folder: Option<String>,
     deleted: bool,
+    /// The rest of what was changed about it, as HackMD names it.
+    about: serde_json::Map<String, Value>,
 }
 
 /// A fake HackMD with one user, one team and a few notes. Notes answer with an ETag that changes
@@ -229,10 +231,11 @@ impl FakeHackmd {
                 Response { status: 304, status_text: "Not Modified".into(), ..Default::default() }
             }
             Method::Get => {
-                let team = note.team;
+                let (team, about) = (note.team, note.about.clone());
                 let mut note =
                     json!({"id": id, "title": note.title, "content": note.content, "tags": ["work"]});
                 note["teamPath"] = json!(team);
+                note.as_object_mut().unwrap().extend(about);
                 json_response(note, Some(etag))
             }
             Method::Patch => {
@@ -253,7 +256,10 @@ impl FakeHackmd {
 fn listed(id: &str, note: &Stored) -> Value {
     let tags: &[&str] = if note.title == "Plan" { &["work", "2026"] } else { &[] };
     let read = if note.title == "Diary" { "owner" } else { "guest" };
-    json!({"id": id, "title": note.title, "tags": tags, "readPermission": read, "teamPath": note.team})
+    let mut listed =
+        json!({"id": id, "title": note.title, "tags": tags, "readPermission": read, "teamPath": note.team});
+    listed.as_object_mut().unwrap().extend(note.about.clone());
+    listed
 }
 
 fn change_note(note: &mut Stored, change: &Value) {
@@ -262,6 +268,11 @@ fn change_note(note: &mut Stored, change: &Value) {
     note.content = text("content").unwrap_or_else(|| note.content.clone());
     if change.get("parentFolderId").is_some() {
         note.folder = text("parentFolderId");
+    }
+    for key in ["readPermission", "writePermission", "permalink", "tags", "description"] {
+        if let Some(value) = change.get(key) {
+            note.about.insert(key.into(), value.clone());
+        }
     }
 }
 
@@ -371,6 +382,57 @@ fn comments_are_resolved_and_lead_to_their_text() {
     click(&mut cx, window, (960., 195.), MouseButton::Left, 1);
     click(&mut cx, window, (1015., 258.), MouseButton::Left, 1);
     assert_eq!(open(&mut cx), Some(1));
+}
+
+#[test]
+fn a_note_is_shared_from_its_dialog() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    update(&mut cx, window, |w, window, cx| w.run("share-note", window, cx));
+    click(&mut cx, window, (520., 266.), MouseButton::Left, 1);
+    click(&mut cx, window, (690., 445.), MouseButton::Left, 1);
+    press(&mut cx, window, "g o space");
+    assert!(fake.note("n1").about.is_empty(), "nothing is saved until asked");
+    press(&mut cx, window, "enter");
+    let about = fake.note("n1").about;
+    assert_eq!(Value::Object(about), json!({"readPermission": "owner", "permalink": "go"}));
+    assert_eq!(notices(&mut cx, window), ["Sharing settings updated."]);
+
+    // The dialog stays open, with nothing left to save.
+    let changed = read(&mut cx, window, |w, cx| match w.note_dialog() {
+        Some(NoteDialog::Share(dialog)) => dialog.read(cx).changes(cx).is_some(),
+        _ => panic!("no dialog"),
+    });
+    assert!(!changed);
+    press(&mut cx, window, "enter escape");
+    assert_eq!(fake.note("n1").version, 2);
+    assert!(read(&mut cx, window, |w, _| w.note_dialog().is_none()));
+}
+
+#[test]
+fn tags_folder_and_description_change_in_the_note_settings() {
+    let (_dir, fake, mut cx, window) = signed_in_to(FakeHackmd::new().with_folder("f1", "Trips"));
+    open_plan(&mut cx, window);
+    update(&mut cx, window, |w, window, cx| w.run("note-settings", window, cx));
+    // The tags: one more, one that is there, and the last one removed.
+    click(&mut cx, window, (750., 293.), MouseButton::Left, 1);
+    press(&mut cx, window, "# n e w enter W o r k enter");
+    assert_eq!(notices(&mut cx, window), ["Tag already exists."]);
+    press(&mut cx, window, "a , b , backspace");
+    // The folder.
+    click(&mut cx, window, (630., 366.), MouseButton::Left, 1);
+    press(&mut cx, window, "down enter");
+    // The description, where Enter is a new line. Then the button to save.
+    click(&mut cx, window, (630., 440.), MouseButton::Left, 1);
+    press(&mut cx, window, "o n e enter t w o");
+    assert_eq!((fake.note("n1").version, fake.note("n1").about), (1, Default::default()));
+    click(&mut cx, window, (760., 608.), MouseButton::Left, 1);
+    let note = fake.note("n1");
+    assert_eq!(
+        Value::Object(note.about),
+        json!({"tags": ["work", "2026", "new", "a"], "description": "one\ntwo"})
+    );
+    assert_eq!(note.folder.as_deref(), Some("f1"));
 }
 
 #[test]

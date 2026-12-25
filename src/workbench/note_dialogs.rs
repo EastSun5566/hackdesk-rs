@@ -1,0 +1,133 @@
+//! Opens the dialogs of a HackMD note and saves what they change (see [`crate::note_dialogs`]).
+
+use super::details::length_of;
+use super::{ToastKind, Workbench};
+use crate::hackmd::{Error, Note, UpdateNote};
+use crate::note_dialogs::{NoteDialogEvent, NoteSettings, ShareDialog};
+use gpui::{
+    AnyElement, App, Context, Entity, EventEmitter, Focusable, IntoElement, Subscription, Window, prelude::*,
+};
+
+/// The dialog that is open.
+#[derive(Clone)]
+pub enum NoteDialog {
+    Share(Entity<ShareDialog>),
+    Settings(Entity<NoteSettings>),
+}
+
+impl NoteDialog {
+    pub(super) fn element(&self) -> AnyElement {
+        match self {
+            Self::Share(dialog) => dialog.clone().into_any_element(),
+            Self::Settings(dialog) => dialog.clone().into_any_element(),
+        }
+    }
+
+    /// Its note was saved, or could not be.
+    fn saved(&self, note: Option<Note>, cx: &mut App) {
+        match self {
+            Self::Share(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
+            Self::Settings(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
+        }
+    }
+}
+
+impl Workbench {
+    pub fn note_dialog(&self) -> Option<&NoteDialog> {
+        self.note_dialog.as_ref().map(|(dialog, _)| dialog)
+    }
+
+    pub(super) fn open_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.active_hackmd_note().cloned() else { return };
+        let id = note.id.clone();
+        let dialog = cx.new(|cx| ShareDialog::new(note, self.team_of(&id), cx));
+        self.open_note_dialog(id, NoteDialog::Share(dialog.clone()), &dialog, window, cx);
+    }
+
+    pub(super) fn open_note_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.active_hackmd_note().cloned() else { return };
+        let id = note.id.clone();
+        let named = |folder| self.tree.path(folder).iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let place = self.team_of(&id).map_or("My Workspace".into(), |team| format!("@{team}"));
+        let place = std::iter::once(place).chain(note.folder_paths.iter().map(|f| f.name.clone()));
+        let place = place.collect::<Vec<_>>().join(" / ");
+        let folders = self.tree.folders.iter().map(|f| (f.id.clone(), named(Some(&f.id)).join(" / ")));
+        let folders = folders.collect();
+        let editor = self.active_editor();
+        let length = length_of(editor.map_or("", |editor| &editor.read(cx).doc.text));
+        let dialog = cx.new(|cx| NoteSettings::new(note, place, folders, length, window, cx));
+        self.open_note_dialog(id, NoteDialog::Settings(dialog.clone()), &dialog, window, cx);
+    }
+
+    fn open_note_dialog<T: EventEmitter<NoteDialogEvent> + Focusable>(
+        &mut self,
+        note_id: String,
+        dialog: NoteDialog,
+        view: &Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events: Subscription =
+            cx.subscribe_in(view, window, move |this, _, event: &NoteDialogEvent, window, cx| match event {
+                NoteDialogEvent::Close => this.close_note_dialog(window, cx),
+                NoteDialogEvent::Save(change) => this.save_from_dialog(&note_id, change.clone(), cx),
+                NoteDialogEvent::Done(says) => this.notice(ToastKind::Success, *says, cx),
+                NoteDialogEvent::Info(says) => this.notice(ToastKind::Info, *says, cx),
+                NoteDialogEvent::OpenVersions => {
+                    this.close_note_dialog(window, cx);
+                    this.run("show-note-versions", window, cx);
+                }
+            });
+        self.close_popups();
+        window.focus(&view.focus_handle(cx), cx);
+        self.note_dialog = Some((dialog, events));
+        cx.notify();
+    }
+
+    pub(super) fn close_note_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_dialog = None;
+        self.focus_content(window, cx);
+        cx.notify();
+    }
+
+    /// Saves changes to a note. It goes on once the dialog is closed.
+    fn save_from_dialog(&mut self, note_id: &str, change: UpdateNote, cx: &mut Context<Self>) {
+        let Some((service, team)) = self.hackmd_place_of(note_id) else { return };
+        let (id, scope) = (note_id.to_owned(), self.scope());
+        // Only a change to who can see the note is worth a word: the dialog shows the rest.
+        let sharing = change.read_permission.is_some()
+            || change.write_permission.is_some()
+            || change.permalink.is_some();
+        cx.spawn(async move |this, cx| {
+            let saved: Result<_, Error> = service.update_note(team.as_deref(), &id, &change).await;
+            this.update(cx, |this, cx| {
+                let shown = this.scope() == scope;
+                let dialog = this.note_dialog().cloned();
+                match saved {
+                    Ok(document) => {
+                        if shown {
+                            this.hackmd_note_changed(&document, cx);
+                        }
+                        if let Some(dialog) = dialog {
+                            dialog.saved(Some(document.note), cx);
+                        }
+                        if sharing {
+                            this.notice(ToastKind::Success, "Sharing settings updated.", cx);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(dialog) = dialog {
+                            dialog.saved(None, cx);
+                        }
+                        this.error(e.to_string(), cx);
+                    }
+                }
+                if shown {
+                    this.load_notes(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

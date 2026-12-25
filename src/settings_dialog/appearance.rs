@@ -2,7 +2,7 @@
 
 use super::SettingsDialog;
 use super::fonts::{FontPicker, FontPickerEvent, first_font};
-use super::parts::{Section, caption, field, label, select_box, stacked, switch};
+use super::parts::{Section, caption, field, label, segments, select_box, stacked, switch};
 use crate::assets::Icon;
 use crate::menu::Item;
 use crate::settings::{
@@ -291,61 +291,19 @@ impl SettingsDialog {
         ]
     }
 
-    /// Light, Dark or System, as a row of segments. One stop for Tab; Left and Right choose.
+    /// Light, Dark or System, as a row of segments.
     fn mode_control(
         &self,
         chosen: ThemeMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let colors = cx.colors().clone();
-        let focus = window.use_keyed_state("mode", cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true));
-        let focus = focus.read(cx).clone();
-        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
-        let segments = MODES.map(|(mode, name, icon)| {
-            let checked = mode == chosen;
-            let ink = if checked { colors.text_default } else { colors.text_subtle };
-            div()
-                .id(name)
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .w(px(84.1))
-                .h(px(28.))
-                .rounded(px(Theme::RADIUS_SMALL))
-                .text_size(cx.theme().xs())
-                .text_color(ink)
-                .when(checked, |d| d.bg(colors.background_selected).font_weight(FontWeight::MEDIUM))
-                .when(checked && ringed, |d| d.shadow(ui::inner_focus_ring(cx)))
-                .when(!checked, |d| d.hover(|d| d.text_color(colors.text_default)))
-                .child(ui::icon(icon, 20, ink))
-                .child(name)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_theme_mode(mode, cx)))
-        });
-        let at = MODES.iter().position(|(mode, ..)| *mode == chosen).unwrap_or(0);
-        let track = div()
-            .id("mode")
-            .track_focus(&focus)
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(2.))
-            .border_1()
-            .border_color(colors.border_default)
-            .rounded(px(Theme::RADIUS))
-            .bg(colors.background_muted)
-            .children(segments)
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                let next = match event.keystroke.key.as_str() {
-                    "right" | "down" => (at + 1) % MODES.len(),
-                    "left" | "up" => (at + MODES.len() - 1) % MODES.len(),
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.set_theme_mode(MODES[next].0, cx);
-            }));
-        div().flex().child(track)
+        let this = cx.weak_entity();
+        let choose = move |mode, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.set_theme_mode(mode, cx)).ok();
+        };
+        let segments = segments("mode", &MODES, chosen, Some(84.1), 20, choose, window, cx);
+        div().flex().child(segments)
     }
 
     /// A font and its size on one row.

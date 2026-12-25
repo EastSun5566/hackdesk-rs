@@ -28,6 +28,7 @@ mod history;
 mod links;
 mod listing;
 mod menus;
+mod note_dialogs;
 mod notes;
 mod page;
 mod panes;
@@ -37,6 +38,7 @@ mod trash;
 mod views;
 
 pub use details::Links;
+pub use note_dialogs::NoteDialog;
 
 pub use commands::is_available;
 pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
@@ -164,6 +166,8 @@ pub struct Workbench {
     settings_dialog: Option<(Entity<SettingsDialog>, Subscription)>,
     shortcuts_dialog: Option<(Entity<ShortcutsDialog>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
+    /// The open dialog of a HackMD note.
+    note_dialog: Option<(NoteDialog, Subscription)>,
     menu: Option<OpenMenu>,
     /// The workspace switcher is open.
     switcher: Option<Switcher>,
@@ -259,6 +263,7 @@ impl Workbench {
             settings_dialog: None,
             shortcuts_dialog: None,
             dialog: None,
+            note_dialog: None,
             menu: None,
             switcher: None,
             pictures: HashMap::new(),
@@ -1098,6 +1103,14 @@ impl Render for Workbench {
                     dialog,
                     false,
                     move |_, _, cx| close.update(cx, |_, cx| cx.emit(ShortcutsDialogEvent::Close)),
+                    cx,
+                ))
+            })
+            .when_some(self.note_dialog().map(NoteDialog::element), |d, dialog| {
+                d.child(ui::overlay(
+                    dialog,
+                    false,
+                    cx.listener(|this, _, window, cx| this.close_note_dialog(window, cx)),
                     cx,
                 ))
             })
