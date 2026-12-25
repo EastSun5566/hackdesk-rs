@@ -18,10 +18,12 @@
 
 mod context;
 mod front_matter;
+mod fuzzy;
 mod note_links;
 mod syntax;
 
 use crate::{Document, EditKind};
+use fuzzy::Matcher;
 use std::ops::Range;
 
 pub use note_links::{Paste, paste_formats};
@@ -124,34 +126,35 @@ pub struct Suggestion {
     pub completion: Completion,
     pub from: usize,
     pub to: Option<usize>,
+    /// The parts of the label that match the typing. None if it shows another label.
+    pub matched: Vec<Range<usize>>,
 }
 
 impl Suggestions {
     /// The options that match what is typed, best first. A list that no longer fits the typing
     /// drops out; options from lists that search for themselves keep their order.
     pub fn matching(&self, text: &str, pos: usize) -> Vec<Suggestion> {
-        let mut ranked: Vec<(u8, Suggestion)> = Vec::new();
+        let mut ranked: Vec<(i32, Suggestion)> = Vec::new();
         for list in self.lists.iter().filter(|l| l.still_valid(text, pos)) {
-            let typed = &text[list.from..pos];
+            let matcher = Matcher::new(&text[list.from..pos]);
             for option in &list.options {
-                let rank = if list.filter { match_rank(&option.label, typed) } else { Some(0) };
-                if let Some(rank) = rank {
-                    ranked.push((
-                        rank,
-                        Suggestion { completion: option.clone(), from: list.from, to: list.to },
-                    ));
+                let found = if list.filter {
+                    matcher.score(&option.label).map(|(score, parts)| (score + option.boost, parts))
+                } else {
+                    // They keep their order, above all others.
+                    Some((1_000_000_000 - ranked.len() as i32, Vec::new()))
+                };
+                let Some((score, mut matched)) = found else { continue };
+                if option.display_label.is_some() {
+                    matched.clear();
                 }
+                let (from, to) = (list.from, list.to);
+                ranked.push((score, Suggestion { completion: option.clone(), from, to, matched }));
             }
         }
-        // Stable, so unfiltered lists keep their own order among equal ranks.
-        ranked.sort_by(|(ra, a), (rb, b)| {
-            ra.cmp(rb).then(b.completion.boost.cmp(&a.completion.boost)).then_with(|| {
-                if self.lists.iter().all(|l| l.filter) {
-                    a.completion.label.cmp(&b.completion.label)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
+        ranked.sort_by(|(score_a, a), (score_b, b)| {
+            let labels = || collation(&a.completion.label).cmp(collation(&b.completion.label));
+            score_b.cmp(score_a).then_with(labels)
         });
         ranked.into_iter().map(|(_, s)| s).collect()
     }
@@ -162,24 +165,11 @@ impl Suggestions {
     }
 }
 
-/// How well `label` matches `typed`, lower is better; `None` for no match. A prefix beats a
-/// substring, which beats the letters in order.
-fn match_rank(label: &str, typed: &str) -> Option<u8> {
-    if typed.is_empty() {
-        return Some(0);
-    }
-    if label.starts_with(typed) {
-        return Some(0);
-    }
-    let (label, typed) = (label.to_lowercase(), typed.to_lowercase());
-    if label.starts_with(&typed) {
-        Some(1)
-    } else if label.contains(&typed) {
-        Some(2)
-    } else {
-        let mut letters = label.chars();
-        typed.chars().all(|c| letters.any(|l| l == c)).then_some(3)
-    }
+/// The order of labels, as `localeCompare` has it: punctuation, digits, then letters whatever their
+/// case.
+fn collation(label: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    const PUNCTUATION: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    label.chars().flat_map(char::to_lowercase).map(|c| (PUNCTUATION.find(c).unwrap_or(usize::MAX), c))
 }
 
 /// Every source's answer, in HackDesk's order: note links, HackMD syntax, then front matter.

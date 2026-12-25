@@ -2924,6 +2924,7 @@ dependencies = [
  "hackdesk-markdown",
  "pulldown-cmark",
  "regex",
+ "unicode-normalization",
  "unicode-segmentation",
 ]
 
