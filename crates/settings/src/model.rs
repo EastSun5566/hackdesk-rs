@@ -23,7 +23,8 @@ pub struct Settings {
     pub onboarding: Onboarding,
     pub local_vault: LocalVaults,
     pub editor: Editor,
-    /// Action id → shortcut (`mod+shift+p`, or `none` to turn the action's shortcut off).
+    /// Command id → shortcut (`mod+shift+p`, or `none` to turn the command's shortcut off). A
+    /// command this version does not know, from a plugin or a newer HackDesk, keeps its own.
     pub shortcuts: BTreeMap<String, String>,
     pub keyboard_navigation: KeyboardNavigation,
     pub workspace_navigation: WorkspaceNavigation,
@@ -32,7 +33,12 @@ pub struct Settings {
     pub offline: Offline,
     pub agent_bridge: AgentBridge,
     pub quick_capture: QuickCapture,
+    pub startup: Startup,
     pub app_icon: String,
+    /// Sections this version does not know, from a newer HackDesk sharing the file. They are
+    /// written back as they were.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -53,7 +59,9 @@ impl Default for Settings {
             offline: Offline::default(),
             agent_bridge: AgentBridge::default(),
             quick_capture: QuickCapture::default(),
+            startup: Startup::default(),
             app_icon: DEFAULT_APP_ICON.into(),
+            other: serde_json::Map::new(),
         }
     }
 }
@@ -293,6 +301,11 @@ pub struct QuickCapture {
     pub pin_shortcut: String,
     /// The global hotkey that opens and closes Quick Hack from any app; `none` turns it off.
     pub toggle_shortcut: String,
+    /// Windows and Linux: closing the last window leaves HackDesk running in the tray, so the
+    /// hotkey still opens Quick Hack. macOS always keeps running, as Mac apps do.
+    pub keep_running_in_tray: bool,
+    /// The app has said once that it is still running in the tray. Not shown in Settings.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for QuickCapture {
@@ -301,6 +314,16 @@ impl Default for QuickCapture {
             keep_open: false,
             pin_shortcut: DEFAULT_QUICK_CAPTURE_PIN.into(),
             toggle_shortcut: DEFAULT_QUICK_CAPTURE_TOGGLE.into(),
+            keep_running_in_tray: false,
+            tray_hint_shown: false,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Startup {
+    /// When HackDesk opens at login, it opens without a window: in the menu bar or the tray.
+    /// Whether it opens at login at all is the system's login item, not a setting here.
+    pub start_in_background: bool,
 }

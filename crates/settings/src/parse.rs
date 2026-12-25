@@ -12,7 +12,7 @@
 
 use crate::Invalid;
 use crate::accounts::HackmdAccounts;
-use crate::catalog::{ACTION_IDS, APP_ICON_IDS, DEFAULT_APP_ICON};
+use crate::catalog::{APP_ICON_IDS, DEFAULT_APP_ICON};
 use crate::json::{self, Object, boolean, integer, is_uuid, js_len, nullable_string, one_of, string};
 use crate::model::*;
 use crate::shortcut;
@@ -57,7 +57,9 @@ impl Settings {
             offline: offline(o.get("offline")).unwrap_or(d.offline),
             agent_bridge: agent_bridge(o.get("agentBridge")).unwrap_or(d.agent_bridge),
             quick_capture: stored_quick_capture(o.get("quickCapture")),
+            startup: startup(o.get("startup")).unwrap_or(d.startup),
             app_icon: app_icon(o.get("appIcon")),
+            other: other(o),
         })
     }
 
@@ -80,7 +82,9 @@ impl Settings {
             offline: offline(o.get("offline"))?,
             agent_bridge: agent_bridge(o.get("agentBridge"))?,
             quick_capture: quick_capture(o.get("quickCapture"))?,
+            startup: startup(o.get("startup"))?,
             app_icon: app_icon(o.get("appIcon")),
+            other: other(o),
         })
     }
 
@@ -265,28 +269,53 @@ fn editor(value: Option<&Value>) -> Result<Editor, Invalid> {
     Ok(Editor { mode: one_of(o.get("mode"), EditorMode::Standard, &modes)? })
 }
 
+/// A command's id: an app action (`new-note`) or a plugin's command (`acme.word-count.show`).
+fn is_command_id(id: &str) -> bool {
+    let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = id.as_bytes();
+    (1..=200).contains(&bytes.len())
+        && alphanumeric(bytes[0])
+        && bytes.iter().all(|&b| alphanumeric(b) || b == b'.' || b == b'-')
+}
+
+const MAX_SHORTCUTS: usize = 1000;
+
+/// Actions that became plugin commands: a shortcut saved for the old id moves to the new one.
+const RENAMED_COMMANDS: [(&str, &str); 2] =
+    [("export-note-markdown", "hackdesk.export.markdown"), ("open-command-palette", "hackdesk.palette.show")];
+
 fn shortcuts(value: Option<&Value>) -> Result<BTreeMap<String, String>, Invalid> {
     let o = section(value, "shortcuts")?;
+    if o.len() > MAX_SHORTCUTS {
+        return Err(Invalid::new("Too many shortcuts."));
+    }
     let mut out = BTreeMap::new();
-    for (action, shortcut) in o {
+    for (id, shortcut) in o {
         let shortcut = shortcut.as_str().map(str::trim).filter(|s| shortcut::is_valid_custom(s));
         let shortcut = shortcut.ok_or_else(|| Invalid::new(SHORTCUT_MESSAGE))?;
-        if !ACTION_IDS.contains(&action.as_str()) {
-            return Err(Invalid::new(format!("Unknown shortcut action: {action}")));
+        if !is_command_id(id) {
+            return Err(Invalid::new(format!("Not a command id: {id}")));
         }
-        out.insert(action.clone(), shortcut.to_string());
+        out.insert(id.clone(), shortcut.to_string());
     }
     Ok(out)
 }
 
-/// Stored shortcuts keep every valid override: a removed action or a bad shortcut drops alone.
+/// Stored shortcuts keep every valid one: a bad shortcut drops alone.
 fn stored_shortcuts(value: Option<&Value>) -> BTreeMap<String, String> {
     let Some(o) = value.and_then(Value::as_object) else { return BTreeMap::new() };
     o.iter()
-        .filter(|(action, _)| ACTION_IDS.contains(&action.as_str()))
-        .filter_map(|(action, s)| {
-            let s = s.as_str()?.trim();
-            shortcut::is_valid_custom(s).then(|| (action.clone(), s.to_string()))
+        .take(MAX_SHORTCUTS)
+        .filter_map(|(saved, shortcut)| {
+            let renamed = RENAMED_COMMANDS.iter().find(|(old, _)| old == saved).map(|(_, new)| *new);
+            // One already saved for the new id is the newer choice.
+            if renamed.is_some_and(|new| o.contains_key(new)) {
+                return None;
+            }
+            let id = renamed.unwrap_or(saved);
+            let shortcut = shortcut.as_str()?.trim();
+            (is_command_id(id) && shortcut::is_valid_custom(shortcut))
+                .then(|| (id.to_string(), shortcut.to_string()))
         })
         .collect()
 }
@@ -443,6 +472,8 @@ fn quick_capture(value: Option<&Value>) -> Result<QuickCapture, Invalid> {
         keep_open: boolean(o.get("keepOpen"), false, "keepOpen")?,
         pin_shortcut: pin_shortcut(o.get("pinShortcut"))?,
         toggle_shortcut: toggle_shortcut(o.get("toggleShortcut"))?,
+        keep_running_in_tray: boolean(o.get("keepRunningInTray"), false, "keepRunningInTray")?,
+        tray_hint_shown: boolean(o.get("trayHintShown"), false, "trayHintShown")?,
     })
 }
 
@@ -454,7 +485,45 @@ fn stored_quick_capture(value: Option<&Value>) -> QuickCapture {
         keep_open: boolean(o.get("keepOpen"), d.keep_open, "keepOpen").unwrap_or(d.keep_open),
         pin_shortcut: pin_shortcut(o.get("pinShortcut")).unwrap_or(d.pin_shortcut),
         toggle_shortcut: toggle_shortcut(o.get("toggleShortcut")).unwrap_or(d.toggle_shortcut),
+        keep_running_in_tray: boolean(o.get("keepRunningInTray"), false, "keepRunningInTray")
+            .unwrap_or_default(),
+        tray_hint_shown: boolean(o.get("trayHintShown"), false, "trayHintShown").unwrap_or_default(),
     }
+}
+
+fn startup(value: Option<&Value>) -> Result<Startup, Invalid> {
+    let o = section(value, "startup")?;
+    Ok(Startup { start_in_background: boolean(o.get("startInBackground"), false, "startInBackground")? })
+}
+
+/// Every section [`Settings`] reads, and the encrypted tokens the store handles itself.
+const KNOWN: [&str; 19] = [
+    "title",
+    "hackmdApiToken",
+    "hackmdAccounts",
+    "hackmdAccountTokensEncrypted",
+    "hackmdApiTokenEncrypted",
+    "appearance",
+    "onboarding",
+    "localVault",
+    "editor",
+    "shortcuts",
+    "keyboardNavigation",
+    "workspaceNavigation",
+    "ai",
+    "dictation",
+    "offline",
+    "agentBridge",
+    "quickCapture",
+    "startup",
+    "appIcon",
+];
+
+fn other(o: &Object) -> Object {
+    o.iter()
+        .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 /// An icon that no longer exists falls back to the default, even in a strict read.

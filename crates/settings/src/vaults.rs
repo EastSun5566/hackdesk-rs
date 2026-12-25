@@ -112,12 +112,8 @@ impl LocalVaults {
         let empty = Map::new();
         let source = value.and_then(Value::as_object).unwrap_or(&empty);
         let legacy = if source.contains_key("path") && !source.contains_key("vaults") {
-            vault_path(source.get("path")).map(|path| {
-                vec![Value::from(Map::from_iter([
-                    ("id".to_string(), Value::from(new_id())),
-                    ("path".to_string(), Value::from(path)),
-                ]))]
-            })
+            vault_path(source.get("path"))
+                .map(|path| vec![Value::from(Map::from_iter([("path".to_string(), Value::from(path))]))])
         } else {
             None
         };
@@ -126,10 +122,12 @@ impl LocalVaults {
         let mut ids = HashSet::new();
         let mut paths = HashSet::new();
         let mut vaults = Vec::new();
-        for raw in raw_vaults.into_iter().flatten() {
+        for (index, raw) in raw_vaults.into_iter().flatten().enumerate() {
             let Some(raw) = raw.as_object() else { continue };
             let Some(path) = vault_path(raw.get("path")) else { continue };
-            let id = stored_id(raw.get("id")).unwrap_or_else(new_id);
+            let id = stored_id(raw.get("id"));
+            // The same each time the file is read, until it is saved with the id.
+            let id = id.unwrap_or_else(|| format!("vault-{}", index + 1));
             // The same folder listed twice is one vault: the first entry wins.
             if ids.contains(&id) || paths.contains(&path) {
                 continue;

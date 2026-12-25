@@ -19,7 +19,7 @@
 use crate::token::{self, TokenCipher};
 use crate::{
     Account, AgentBridge, Ai, Appearance, Dictation, Editor, HackmdAccounts, Invalid, KeyboardNavigation,
-    LocalVaults, Offline, Onboarding, QuickCapture, Settings, WorkspaceChange, WorkspaceNavigation,
+    LocalVaults, Offline, Onboarding, QuickCapture, Settings, Startup, WorkspaceChange, WorkspaceNavigation,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -105,6 +105,7 @@ pub struct Update {
     pub dictation: Option<Dictation>,
     pub offline: Option<Offline>,
     pub agent_bridge: Option<AgentBridge>,
+    pub startup: Option<Startup>,
     pub app_icon: Option<String>,
     /// Each Quick Hack setting saves on its own.
     pub quick_capture: QuickCaptureUpdate,
@@ -126,6 +127,8 @@ pub struct QuickCaptureUpdate {
     pub keep_open: Option<bool>,
     pub pin_shortcut: Option<String>,
     pub toggle_shortcut: Option<String>,
+    pub keep_running_in_tray: Option<bool>,
+    pub tray_hint_shown: Option<bool>,
 }
 
 /// A change to the Local Vault folders.
@@ -157,6 +160,7 @@ pub struct SafeSettings {
     pub offline: Offline,
     pub agent_bridge: AgentBridge,
     pub quick_capture: QuickCapture,
+    pub startup: Startup,
     pub app_icon: String,
     pub has_hackmd_api_token: bool,
     pub hackmd_accounts: AccountSummaries,
@@ -403,8 +407,14 @@ impl<C: TokenCipher> Store<C> {
                 keep_open: qc.keep_open.unwrap_or(current.quick_capture.keep_open),
                 pin_shortcut: qc.pin_shortcut.unwrap_or(current.quick_capture.pin_shortcut),
                 toggle_shortcut: qc.toggle_shortcut.unwrap_or(current.quick_capture.toggle_shortcut),
+                keep_running_in_tray: qc
+                    .keep_running_in_tray
+                    .unwrap_or(current.quick_capture.keep_running_in_tray),
+                tray_hint_shown: qc.tray_hint_shown.unwrap_or(current.quick_capture.tray_hint_shown),
             },
+            startup: update.startup.unwrap_or(current.startup),
             app_icon: update.app_icon.unwrap_or(current.app_icon),
+            other: current.other,
         }
         .validate()?;
 
@@ -541,6 +551,7 @@ impl<C: TokenCipher> Store<C> {
             offline: settings.offline,
             agent_bridge: settings.agent_bridge,
             quick_capture: settings.quick_capture,
+            startup: settings.startup,
             app_icon: settings.app_icon,
             local_vault: settings.local_vault,
             onboarding: settings.onboarding,

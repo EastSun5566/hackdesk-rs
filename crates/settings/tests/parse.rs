@@ -303,17 +303,61 @@ fn an_empty_title_is_an_error() {
 fn shortcut_overrides_are_checked() {
     let s = strict(json!({
         "title": "W",
-        "shortcuts": { "open-command-palette": "mod+shift+p", "open-quick-open": "none" },
+        "shortcuts": { "hackdesk.palette.show": "mod+shift+p", "open-quick-open": "none" },
     }))
     .unwrap();
-    assert_eq!(s.shortcuts.get("open-command-palette").map(String::as_str), Some("mod+shift+p"));
+    assert_eq!(s.shortcuts.get("hackdesk.palette.show").map(String::as_str), Some("mod+shift+p"));
     assert_eq!(s.shortcuts.get("open-quick-open").map(String::as_str), Some("none"));
+    // A command that no longer exists, or a plugin's, keeps its shortcut.
+    let unknown = json!({ "removed-action": "mod+j", "acme.word-count.show": "mod+shift+w" });
+    let s = strict(json!({ "title": "W", "shortcuts": unknown })).unwrap();
+    assert_eq!(serde_json::to_value(&s.shortcuts).unwrap(), unknown);
     assert_eq!(
-        strict(json!({ "title": "W", "shortcuts": { "not-real": "mod+j" } })),
-        Err(Invalid("Unknown shortcut action: not-real".into()))
+        strict(json!({ "title": "W", "shortcuts": { "Not A Command": "mod+j" } })),
+        Err(Invalid("Not a command id: Not A Command".into()))
     );
-    let bare = strict(json!({ "title": "W", "shortcuts": { "open-command-palette": "j" } }));
+    let bare = strict(json!({ "title": "W", "shortcuts": { "hackdesk.palette.show": "j" } }));
     assert!(bare.unwrap_err().0.starts_with("Use a modifier-based shortcut"));
+}
+
+// "keeps saved shortcuts of commands it does not know and drops only a damaged one"
+#[test]
+fn stored_shortcuts_drop_only_damaged_ones() {
+    let s = stored(json!({ "title": "W", "shortcuts": {
+        "acme.word-count.show": "mod+shift+w",
+        "removed-action": "mod+j",
+        "hackdesk.palette.show": "j",
+        "Not A Command": "mod+k",
+    } }));
+    assert_eq!(s.shortcuts.keys().collect::<Vec<_>>(), ["acme.word-count.show", "removed-action"]);
+}
+
+// "opens at login with a window unless background start is chosen, and drops a damaged startup section"
+#[test]
+fn login_opens_a_window_unless_background_start_is_chosen() {
+    assert!(!Settings::default().startup.start_in_background);
+    assert!(stored(json!({ "startup": { "startInBackground": true } })).startup.start_in_background);
+    let damaged = stored(json!({ "title": "W", "startup": { "startInBackground": "yes" } }));
+    assert_eq!((damaged.title.as_str(), damaged.startup), ("W", Startup::default()));
+}
+
+// "quits when the last window closes until the tray is chosen, and keeps a damaged tray setting from the rest"
+#[test]
+fn a_damaged_tray_setting_falls_back_alone() {
+    let qc = |value| stored(json!({ "title": "W", "quickCapture": value })).quick_capture;
+    let tray = QuickCapture { keep_running_in_tray: true, tray_hint_shown: true, ..Default::default() };
+    assert_eq!(qc(json!({ "keepRunningInTray": true, "trayHintShown": true })), tray);
+    let open = QuickCapture { keep_open: true, ..Default::default() };
+    assert_eq!(qc(json!({ "keepOpen": true, "keepRunningInTray": "yes" })), open);
+}
+
+/// Both apps share one file, so saving here must not lose what a newer HackDesk added.
+#[test]
+fn sections_from_a_newer_hackdesk_are_written_back() {
+    let s = stored(json!({ "title": "W", "plugins": { "off": ["acme.word-count"] } }));
+    let saved: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+    assert_eq!(saved["plugins"], json!({ "off": ["acme.word-count"] }));
+    assert!(!s.to_json().unwrap().contains("hackmdAccountTokensEncrypted"));
 }
 
 // "defaults old settings to all-current-teams navigation and parses an explicit pin order"
@@ -339,12 +383,12 @@ fn one_invalid_field_leaves_the_others() {
         "hackmdApiToken": "secret-token",
         "localVault": { "vaults": [{ "id": "vault-1", "path": "/tmp/vault" }], "activeVaultId": "vault-1" },
         "editor": { "mode": "nano" },
-        "shortcuts": { "open-command-palette": "mod+shift+p", "removed-action": "mod+j" },
+        "shortcuts": { "hackdesk.palette.show": "mod+shift+p", "removed-action": "mod+j" },
     }));
     assert_eq!(s.title, "Workspace");
     assert_eq!(s.hackmd_api_token, "secret-token");
     assert_eq!(s.editor, Editor::default());
-    assert_eq!(s.shortcuts.keys().collect::<Vec<_>>(), ["open-command-palette"]);
+    assert_eq!(s.shortcuts.keys().collect::<Vec<_>>(), ["hackdesk.palette.show", "removed-action"]);
     assert_eq!(s.local_vault.active_path(), Some("/tmp/vault"));
 }
 

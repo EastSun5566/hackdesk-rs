@@ -70,7 +70,12 @@
   "quickCapture": {
     "keepOpen": false,
     "pinShortcut": "mod+shift+p",
-    "toggleShortcut": "control+alt+h"
+    "toggleShortcut": "control+alt+h",
+    "keepRunningInTray": false,
+    "trayHintShown": false
+  },
+  "startup": {
+    "startInBackground": false
   },
   "appIcon": "system"
 }

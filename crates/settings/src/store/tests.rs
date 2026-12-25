@@ -178,6 +178,7 @@ fn quick_hack_settings_save_one_at_a_time() {
         keep_open,
         pin_shortcut: pin.into(),
         toggle_shortcut: toggle.into(),
+        ..QuickCapture::default()
     };
     assert_eq!(store.safe_settings().unwrap().quick_capture, qc(false, "mod+shift+p", "control+alt+h"));
     let update = |q: QuickCaptureUpdate| Update { quick_capture: q, ..Update::default() };
@@ -200,6 +201,36 @@ fn quick_hack_settings_save_one_at_a_time() {
         store.update(title("Other")).unwrap().quick_capture,
         qc(true, "mod+alt+k", "control+shift+space")
     );
+}
+
+// "persists the startup setting and keeps it when another section saves"
+#[test]
+fn the_startup_setting_is_kept_when_another_section_saves() {
+    let s = setup();
+    let mut store = s.store();
+    let startup = Startup { start_in_background: true };
+    assert!(!store.safe_settings().unwrap().startup.start_in_background);
+    let update = Update { startup: Some(startup.clone()), ..Update::default() };
+    assert_eq!(store.update(update).unwrap().startup, startup);
+    assert_eq!(s.json()["startup"], json!({ "startInBackground": true }));
+    assert_eq!(store.update(title("Other")).unwrap().startup, startup);
+}
+
+// "keeps a shortcut saved for an action that is now a plugin command, unless the command has its own"
+#[test]
+fn shortcuts_follow_actions_that_became_plugin_commands() {
+    let s = setup();
+    let saved = |shortcuts: Value| {
+        s.write_settings(&json!({ "shortcuts": shortcuts }).to_string());
+        serde_json::to_value(s.store().safe_settings().unwrap().shortcuts).unwrap()
+    };
+    assert_eq!(
+        saved(json!({ "export-note-markdown": "mod+alt+e" })),
+        json!({ "hackdesk.export.markdown": "mod+alt+e" })
+    );
+    let both = json!({ "hackdesk.export.markdown": "mod+alt+m", "export-note-markdown": "mod+alt+e" });
+    assert_eq!(saved(both), json!({ "hackdesk.export.markdown": "mod+alt+m" }));
+    assert_eq!(saved(json!({ "open-command-palette": "none" })), json!({ "hackdesk.palette.show": "none" }));
 }
 
 // "defaults onboarding state for old settings files without exposing the token"
@@ -498,7 +529,7 @@ fn unknown_values_fall_back_and_the_rest_is_kept() {
             "hackmdApiToken": "secret-token",
             "localVault": { "path": "/tmp/vault" },
             "editor": { "mode": "nano" },
-            "shortcuts": { "open-command-palette": "mod+shift+p", "removed-action": "mod+j" },
+            "shortcuts": { "hackdesk.palette.show": "mod+shift+p", "removed-action": "mod+j" },
         })
         .to_string(),
     );
@@ -510,7 +541,7 @@ fn unknown_values_fall_back_and_the_rest_is_kept() {
         assert_eq!(settings.editor.mode, EditorMode::Standard);
         let shortcuts: Vec<(&str, &str)> =
             settings.shortcuts.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(shortcuts, [("open-command-palette", "mod+shift+p")]);
+        assert_eq!(shortcuts, [("hackdesk.palette.show", "mod+shift+p"), ("removed-action", "mod+j")]);
     };
     check(&store.read().unwrap());
 
@@ -653,12 +684,12 @@ fn shortcut_overrides_are_saved() {
     let s = setup();
     let mut store = s.store();
     let shortcuts = BTreeMap::from([
-        ("open-command-palette".to_string(), "mod+j".to_string()),
+        ("hackdesk.palette.show".to_string(), "mod+j".to_string()),
         ("open-quick-open".to_string(), "none".to_string()),
     ]);
     let saved = store.update(Update { shortcuts: Some(shortcuts.clone()), ..Update::default() }).unwrap();
     assert_eq!(saved.shortcuts, shortcuts);
-    assert!(s.content().contains(r#""open-command-palette": "mod+j""#));
+    assert!(s.content().contains(r#""hackdesk.palette.show": "mod+j""#));
 }
 
 // "persists and returns the pinned workspace order"
@@ -680,7 +711,7 @@ fn the_pinned_team_order_is_saved() {
 fn invalid_shortcut_overrides_are_rejected() {
     let s = setup();
     let mut store = s.store();
-    let shortcuts = BTreeMap::from([("open-command-palette".to_string(), "mod+d".to_string())]);
+    let shortcuts = BTreeMap::from([("hackdesk.palette.show".to_string(), "mod+d".to_string())]);
     let error = store.update(Update { shortcuts: Some(shortcuts), ..Update::default() }).unwrap_err();
     assert!(error.to_string().contains("Use a modifier-based shortcut"));
 }
