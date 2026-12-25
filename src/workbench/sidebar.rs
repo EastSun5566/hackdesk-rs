@@ -802,12 +802,13 @@ impl Workbench {
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 this.preview_note(&click, cx);
+                this.clicked(Item::Note(click.clone()), window, cx);
                 if event.click_count() == 2
                     && let Some(tab) = this.active_tab_id()
                 {
                     this.desk.tabs.keep(tab);
+                    this.focus_content(window, cx);
                 }
-                this.clicked(Item::Note(click.clone()), window, cx);
             }))
     }
 

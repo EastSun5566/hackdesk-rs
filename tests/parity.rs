@@ -183,7 +183,7 @@ fn render_preview(mode: &'static str) {
         std::fs::copy(fixture, folder.join(file)).unwrap();
     }
     let mut shots = Shots::open(home.path(), mode, 2300.);
-    shots.click((150., 148.), 2);
+    shots.click((110., 250.), 2);
     for screen in ["preview-0", "preview-1", "preview-2", "preview-3"] {
         shots.save(screen, (700., 2290.));
         shots.scroll((900., 1000.), 2100.);
