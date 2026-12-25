@@ -25,6 +25,7 @@ pub struct TextField {
     focus_handle: FocusHandle,
     doc: Document,
     placeholder: SharedString,
+    faint_placeholder: bool,
     selecting: bool,
     /// How far the text is scrolled left, so the cursor stays in view.
     scroll: Pixels,
@@ -49,12 +50,20 @@ impl TextField {
             focus_handle: cx.focus_handle(),
             doc: Document::default(),
             placeholder: placeholder.into(),
+            faint_placeholder: false,
             selecting: false,
             scroll: px(0.),
             drawn: None,
         };
         field.set_text(text, cx);
         field
+    }
+
+    /// Makes it a field of a form, as in the settings: Tab reaches it, and its placeholder steps back.
+    pub fn form_field(mut self) -> Self {
+        self.focus_handle = self.focus_handle.clone().tab_index(0).tab_stop(true);
+        self.faint_placeholder = true;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -101,7 +110,10 @@ impl TextField {
 
     fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // A pasted line break would make a second line: it becomes a space.
-        let line = text.lines().map(str::trim_end).collect::<Vec<_>>().join(" ");
+        let line = match text.contains('\n') {
+            true => text.lines().map(str::trim_end).collect::<Vec<_>>().join(" "),
+            false => text.to_owned(),
+        };
         self.doc.replace(self.doc.selection.clone(), &line, EditKind::Typing);
         self.changed(window, cx);
     }
@@ -265,8 +277,10 @@ impl Element for Line {
         cx: &mut App,
     ) -> ShapedLine {
         let style = window.text_style();
-        let (subtle, selected_ink) = (cx.colors().text_subtle, cx.colors().selection_foreground);
+        let selected_ink = cx.colors().selection_foreground;
         let field = self.field.read(cx);
+        let faint = field.faint_placeholder;
+        let subtle = if faint { cx.colors().text_subtler } else { cx.colors().text_subtle };
         let doc = &field.doc;
         let focused = field.focus_handle.is_focused(window);
         let run = |len, color| TextRun {
