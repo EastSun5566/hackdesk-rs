@@ -42,6 +42,8 @@ pub struct Row {
     /// Where the keys work, or what they do.
     pub note: SharedString,
     pub keys: SharedString,
+    /// The keys are shown without a box.
+    plain: bool,
 }
 
 pub struct ShortcutsDialog {
@@ -100,6 +102,7 @@ impl ShortcutsDialog {
                 label: command.name().to_owned().into(),
                 note: self.context(command).into(),
                 keys: keys.map_or_else(|| self.without_keys(command).into(), Into::into),
+                plain: false,
             })
         });
         let widgets = WIDGET_KEYS.into_iter().filter(|(region, label, keys, note)| {
@@ -110,8 +113,19 @@ impl ShortcutsDialog {
             label: label.into(),
             note: note.into(),
             keys: keys.into(),
+            plain: false,
         });
-        commands.chain(widgets).collect()
+        let primary = if platform == keymap::Platform::Mac { "⌘" } else { "Ctrl+" };
+        let here = !self.current_only || self.region == Place::Navigator;
+        let workspaces = Row {
+            label: "Go to Workspace".into(),
+            note: "1: My Workspace · 2–9: pinned teams".into(),
+            keys: format!("{primary}1…9").into(),
+            plain: true,
+        };
+        let workspaces =
+            (here && "go to workspace my workspace pinned teams".contains(&query)).then_some(workspaces);
+        commands.chain(widgets).chain(workspaces).collect()
     }
 
     /// Whether the list has a command, by the part of the window it belongs to.
@@ -157,12 +171,14 @@ impl ShortcutsDialog {
         let note = div().text_size(cx.theme().xs()).line_height(px(16.)).text_color(colors.text_subtle);
         let keys = div()
             .flex_none()
-            .px(px(8.))
-            .py(px(4.))
-            .border_1()
-            .border_color(colors.border_default)
-            .rounded(px(Theme::RADIUS))
-            .bg(colors.background_muted)
+            .when(!row.plain, |d| {
+                d.px(px(8.))
+                    .py(px(4.))
+                    .border_1()
+                    .border_color(colors.border_default)
+                    .rounded(px(Theme::RADIUS))
+                    .bg(colors.background_muted)
+            })
             .text_size(cx.theme().xs())
             .line_height(px(16.))
             .font_family(cx.theme().key_font())

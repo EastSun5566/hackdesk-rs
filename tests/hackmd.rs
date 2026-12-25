@@ -3,7 +3,7 @@
 mod common;
 
 use common::workbench::{is_dirty, notices, read, rows, tabs, text, update};
-use common::{click, open_workbench, press, redraw};
+use common::{click, open_workbench, open_workbench_with, press, redraw};
 use futures::channel::oneshot;
 use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
@@ -255,9 +255,38 @@ fn the_switcher_lists_the_hackmd_workspaces_and_shows_their_notes() {
 #[test]
 fn without_a_token_only_the_local_vault_is_offered() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut cx, window) = open_workbench(dir.path());
+    let (mut cx, window) = open_workbench_with(dir.path(), None);
     assert!(read(&mut cx, window, |w, _| w.account().is_none()));
-    assert_eq!(read(&mut cx, window, |w, _| w.workspace().clone()), Workspace::Local);
+    let labels = |cx: &mut _| read(cx, window, |w, cx| w.switcher_labels(cx));
+    // As in HackDesk, a first run without a folder shows My Workspace, which asks for a token.
+    assert_eq!(read(&mut cx, window, |w, _| w.workspace().clone()), Workspace::personal());
+    update(&mut cx, window, |w, window, cx| w.run("focus-workspace", window, cx));
+    assert_eq!(labels(&mut cx), ["My Workspace", "Open local folder"]);
+}
+
+#[test]
+fn pinned_teams_come_first_and_have_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let account = || Account::new(Arc::new(FakeHackmd::new()), "secret".into(), TokenOrigin::Env);
+    let (mut cx, window) = open_workbench_with(dir.path(), None);
+    update(&mut cx, window, |w, _, cx| w.set_account(Some(account()), cx));
+    let labels = |cx: &mut _| read(cx, window, |w, cx| w.switcher_labels(cx));
+    let shown = |cx: &mut _| read(cx, window, |w, _| w.workspace().name().to_owned());
+    let go_to_2 = if cfg!(target_os = "macos") { "cmd-2" } else { "ctrl-2" };
+    press(&mut cx, window, go_to_2);
+    assert_eq!(shown(&mut cx), "My Workspace", "no team is pinned");
+    update(&mut cx, window, |w, window, cx| w.run("focus-workspace", window, cx));
+    assert_eq!(labels(&mut cx), ["My Workspace", "Open local folder", "More"]);
+    press(&mut cx, window, "down down enter");
+    assert_eq!(labels(&mut cx), ["My Workspace", "Open local folder", "More", "Lab"]);
+    drop(cx);
+
+    let settings = r#"{"workspaceNavigation":{"pinnedTeamIds":["gone","lab-id"]}}"#;
+    std::fs::write(dir.path().join(".hackdesk/settings.json"), settings).unwrap();
+    let (mut cx, window) = open_workbench_with(dir.path(), None);
+    update(&mut cx, window, |w, _, cx| w.set_account(Some(account()), cx));
+    press(&mut cx, window, go_to_2);
+    assert_eq!(read(&mut cx, window, |w, _| w.workspace().name().to_owned()), "Lab");
 }
 
 #[test]

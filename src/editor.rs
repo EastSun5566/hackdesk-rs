@@ -29,8 +29,8 @@ use gpui::{
     Render, ScrollHandle, UTF16Selection, UniformListScrollHandle, Window, actions, div, prelude::*, px,
     size,
 };
-pub use images::ImageLoader;
 use images::Images;
+pub use images::{ImageLoader, decode_image};
 use layout::{Heights, Layout, WidgetKind};
 use reveal::Shown;
 use std::cell::RefCell;

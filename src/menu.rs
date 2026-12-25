@@ -7,11 +7,11 @@
 use crate::assets::Icon;
 use crate::scrollbar::{self, scrollbar};
 use crate::theme::{ActiveTheme, Theme};
-use crate::ui;
+use crate::ui::{self, Avatar};
 use gpui::{
     Anchor, AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Window, actions, anchored,
-    deferred, div, prelude::*, px,
+    FontWeight, IntoElement, KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Window, actions,
+    anchored, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -54,6 +54,10 @@ pub struct Item {
     /// Choosing it turns something on or off, and the menu stays open for more.
     toggles: bool,
     count: Option<usize>,
+    /// A picture and a second line, for an account.
+    account: Option<(Avatar, SharedString)>,
+    /// It opens in the browser.
+    external: bool,
     run: Handler,
 }
 
@@ -68,6 +72,8 @@ impl Item {
             checked: None,
             toggles: false,
             count: None,
+            account: None,
+            external: false,
             run: Rc::new(run),
         }
     }
@@ -104,6 +110,18 @@ impl Item {
         self.checked(on)
     }
 
+    /// Shows a picture instead of an icon, and `about` under the label.
+    pub fn account(mut self, picture: Avatar, about: impl Into<SharedString>) -> Self {
+        self.account = Some((picture, about.into()));
+        self
+    }
+
+    /// Marks an item that opens the browser.
+    pub fn external(mut self) -> Self {
+        self.external = true;
+        self
+    }
+
     /// How many things the item stands for, at its end.
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
@@ -123,6 +141,7 @@ pub struct Menu {
     /// The highlighted item, by its place in `entries`.
     selected: Option<usize>,
     max_height: f32,
+    width: Option<f32>,
     scroll: ScrollHandle,
 }
 
@@ -142,6 +161,7 @@ impl Menu {
             entries,
             selected: None,
             max_height: 600.,
+            width: None,
             scroll: ScrollHandle::new(),
         });
         window.focus(&menu.focus_handle(cx), cx);
@@ -164,7 +184,7 @@ impl Menu {
     pub fn above(menu: &Entity<Self>) -> AnyElement {
         let floating = anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(4.));
         let floating = deferred(floating.child(menu.clone())).with_priority(2);
-        div().absolute().left(px(8.)).top(px(4.)).child(floating).into_any_element()
+        div().absolute().left(px(8.)).top(px(2.)).child(floating).into_any_element()
     }
 
     /// The menu with its corner at `position` in the window.
@@ -176,6 +196,11 @@ impl Menu {
     /// Scrolls the items once they are taller than `height` pixels.
     pub fn limit_height(&mut self, height: f32) {
         self.max_height = height;
+    }
+
+    /// Gives the menu a width, whatever its items need.
+    pub fn set_width(&mut self, width: f32) {
+        self.width = Some(width);
     }
 
     /// Shows other items in the open menu.
@@ -253,7 +278,32 @@ impl Menu {
             .when(selected, |d| d.bg(colors.element_bg_hover))
             .when(!item.enabled, |d| d.opacity(0.5))
             .children(mark)
-            .child(div().min_w_0().truncate().child(item.label.clone()))
+            .map(|d| match &item.account {
+                None => d.child(div().min_w_0().truncate().child(item.label.clone())),
+                Some((picture, about)) => d.child(picture.show(32., cx)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.text_emphasize)
+                                .child(item.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(cx.theme().xs())
+                                .line_height(px(16.))
+                                .text_color(colors.text_subtle)
+                                .child(about.clone()),
+                        ),
+                ),
+            })
+            .when(item.external, |d| {
+                d.child(div().ml_auto().child(ui::icon(Icon::ExternalLink, 16, colors.icon_default)))
+            })
             .children(item.count.map(|count| {
                 div()
                     .ml_auto()
@@ -268,7 +318,7 @@ impl Menu {
                         .ml_auto()
                         .pl(px(16.))
                         .text_size(cx.theme().xs())
-                        .text_color(colors.text_subtler)
+                        .text_color(colors.text_subtle)
                         .font_family(cx.theme().key_font())
                         .child(keys),
                 )
@@ -296,7 +346,7 @@ impl Render for Menu {
                 .py(px(8.))
                 .text_size(cx.theme().xs())
                 .line_height(px(16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors.text_subtle)
                 .child(label.clone())
                 .into_any_element(),
@@ -337,6 +387,7 @@ impl Render for Menu {
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .min_w(px(208.))
+            .when_some(self.width, |d, width| d.w(px(width)))
             .bg(colors.background_raised)
             .border_1()
             .border_color(colors.border_default)

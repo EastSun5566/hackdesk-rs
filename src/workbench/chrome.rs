@@ -235,21 +235,8 @@ impl Workbench {
             (None, Some(_)) => "HackMD".into(),
             (None, None) => "Not signed in".into(),
         };
-        let initial =
-            self.user.as_ref().and_then(|u| u.name.chars().next()).map(|c| c.to_uppercase().to_string());
-        let avatar = match initial {
-            Some(initial) => div()
-                .flex()
-                .flex_none()
-                .size(px(20.))
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(colors.primary_soft)
-                .text_size(cx.theme().xxs())
-                .text_color(colors.primary_default)
-                .child(initial)
-                .into_any_element(),
+        let avatar = match &self.user {
+            Some(user) => self.user_avatar(user).show(20., cx).into_any_element(),
             None => ui::icon(Icon::UserRound, 16, colors.text_subtle).into_any_element(),
         };
         let account = div()
@@ -262,6 +249,7 @@ impl Workbench {
             .h(px(32.))
             .px(px(6.))
             .rounded(px(Theme::RADIUS_SMALL))
+            .when(menu.is_some(), |d| d.bg(colors.element_bg_hover))
             .hover(move |d| d.bg(colors.element_bg_hover))
             .child(avatar)
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))

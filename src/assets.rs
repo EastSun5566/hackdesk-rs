@@ -119,6 +119,7 @@ icons! {
     Pencil => "pencil",
     PencilLine => "pencil-line",
     Pin => "pin",
+    PinOff => "pin-off",
     Plus => "plus",
     Presentation => "presentation",
     Puzzle => "puzzle",

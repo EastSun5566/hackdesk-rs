@@ -1,7 +1,8 @@
 //! The workbench: one window's sidebar, tabs, panes and editors over a workspace.
 //!
 //! An outline of HackDesk's `ElectronHomeWorkspace`:
-//! - [`sidebar`]: the workspace switcher, the note search and the tree of folders and notes.
+//! - [`sidebar`]: the note search and the tree of folders and notes.
+//! - [`switcher`]: the workspace switcher over them.
 //! - [`panes`]: tabs and split panes. Which tabs are open and where is `hackdesk-workspace`'s job;
 //!   this only draws it.
 //! - [`page`]: what a pane shows: a note's header and editor, a New Tab page, or why there is none.
@@ -27,6 +28,7 @@ mod notes;
 mod page;
 mod panes;
 mod sidebar;
+mod switcher;
 mod views;
 
 pub use details::Links;
@@ -34,10 +36,11 @@ pub use details::Links;
 pub use commands::is_available;
 pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
 
+use self::switcher::Switcher;
 use crate::dialog::{Dialog, DialogEvent};
 use crate::finder::{self, FinderResult};
 use crate::hackmd::{Account, Team, User, Workspace};
-use crate::keymap::{self, Platform, Run};
+use crate::keymap::{self, GoToWorkspace, Platform, Run};
 use crate::menu::Menu;
 use crate::palette::{Palette, PaletteEvent, Source, Target};
 use crate::preferences::Preferences;
@@ -147,7 +150,9 @@ pub struct Workbench {
     dialog: Option<(Entity<Dialog>, Subscription)>,
     menu: Option<OpenMenu>,
     /// The workspace switcher is open.
-    switcher: Option<FocusHandle>,
+    switcher: Option<Switcher>,
+    /// Pictures of the user and teams, by address; none while one is read or if it cannot be.
+    pictures: HashMap<String, Option<Arc<gpui::RenderImage>>>,
     leader: Option<chrome::Leader>,
     /// Set while a note is typed in, which hides the key hints.
     typing: Option<Task<()>>,
@@ -239,6 +244,7 @@ impl Workbench {
             dialog: None,
             menu: None,
             switcher: None,
+            pictures: HashMap::new(),
             leader: None,
             typing: None,
             tab_bars: Default::default(),
@@ -274,6 +280,10 @@ impl Workbench {
         }
         workbench.apply_settings(cx);
         workbench.root = workbench.update_folders();
+        // The workspace open in the last run, unless this one was started with a folder.
+        let last = workbench.preferences.workspace.clone().filter(|_| workbench.started_with.is_none());
+        let first = if workbench.root.is_some() { Workspace::Local } else { Workspace::personal() };
+        workbench.workspace = last.unwrap_or(first);
         workbench.desk = workbench.load_desk();
         workbench.rescan(cx);
         workbench
@@ -471,6 +481,8 @@ impl Workbench {
         if after == before {
             return;
         }
+        let shown = self.workspace.clone();
+        self.keep_preference(|p| p.workspace = Some(shown), cx);
         let desk = self.other_desks.remove(&after).unwrap_or_else(|| self.load_desk());
         self.other_desks.insert(before, std::mem::replace(&mut self.desk, desk));
         self.tree = Tree::default();
@@ -968,6 +980,9 @@ impl Render for Workbench {
             .id("workbench")
             .key_context("Workbench")
             .on_action(cx.listener(|this, Run(id): &Run, window, cx| this.run(id, window, cx)))
+            .on_action(cx.listener(|this, GoToWorkspace(number): &GoToWorkspace, window, cx| {
+                this.go_to_workspace(*number, window, cx)
+            }))
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 if this.typing.take().is_some() {
                     cx.notify();

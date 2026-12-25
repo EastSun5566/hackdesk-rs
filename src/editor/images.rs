@@ -106,6 +106,11 @@ pub(super) fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> Option<Loaded> {
     Some(Loaded { image, natural, since })
 }
 
+/// Reads an image file for use outside an editor.
+pub fn decode_image(bytes: Vec<u8>, svg: SvgRenderer) -> Option<Arc<RenderImage>> {
+    Some(decode(bytes, svg)?.image)
+}
+
 /// An image as it is laid out, with its caption.
 pub(super) struct Figure {
     /// Nothing while it loads.

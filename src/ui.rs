@@ -12,8 +12,8 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::tree::NoteKind;
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontFeatures, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, Render, SharedString, Stateful, StyleRefinement, Svg, Window,
-    deferred, div, prelude::*, px, svg,
+    IntoElement, MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, SharedString, Stateful,
+    StyleRefinement, Svg, Window, deferred, div, img, prelude::*, px, svg,
 };
 use std::sync::Arc;
 
@@ -233,6 +233,55 @@ pub fn icon_button_in(
             icon(shows, icon_size, ink)
                 .when(enabled, |i| i.group_hover(group, move |i| i.text_color(emphasized))),
         )
+}
+
+/// The round picture of a person or a team, or their letters without one.
+#[derive(Clone)]
+pub struct Avatar {
+    letters: SharedString,
+    picture: Option<Arc<RenderImage>>,
+    team: bool,
+}
+
+impl Avatar {
+    /// The first letters of a person's first and last names.
+    pub fn person(name: &str, username: &str, picture: Option<Arc<RenderImage>>) -> Self {
+        let name = if name.trim().is_empty() { username } else { name };
+        let mut words = name.split_whitespace().filter_map(|word| word.chars().next());
+        let first = words.next().unwrap_or('U');
+        let letters: String = std::iter::once(first).chain(words.next_back()).collect();
+        Self { letters: letters.to_uppercase().into(), picture, team: false }
+    }
+
+    pub fn team(name: &str, picture: Option<Arc<RenderImage>>) -> Self {
+        let first = name.trim().chars().next().unwrap_or('T');
+        Self { letters: first.to_uppercase().to_string().into(), picture, team: true }
+    }
+
+    pub fn show(&self, size: f32, cx: &App) -> Div {
+        let colors = cx.colors();
+        let edge = div().absolute().inset_0().rounded_full().border_1();
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(size))
+            .rounded_full()
+            .bg(colors.background_selected_solid)
+            .text_size(cx.theme().xxs())
+            .line_height(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if self.team { colors.text_subtle } else { colors.text_default })
+            .map(|d| match self.picture.clone() {
+                Some(picture) => {
+                    d.child(img(picture).size(px(size)).rounded_full().object_fit(ObjectFit::Cover))
+                }
+                None => d.child(self.letters.clone()),
+            })
+            .child(edge.border_color(gpui::white().opacity(0.1)))
+    }
 }
 
 /// A key, as the hint bar and menus show it: `⌘N`.

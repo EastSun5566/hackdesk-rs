@@ -4,6 +4,7 @@
 //! share them. Everything the two apps do share is in [`crate::settings`].
 
 use crate::finder::View;
+use crate::hackmd::Workspace;
 use crate::theme::CodeTheme;
 use crate::tree::TagOrder;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,8 @@ pub struct Preferences {
     pub tag_groups: bool,
     pub tag_order: TagOrder,
     pub closed_tags: BTreeSet<String>,
+    /// The workspace last shown.
+    pub workspace: Option<Workspace>,
     /// How each workspace's notes are listed.
     pub views: BTreeMap<String, View>,
 }
@@ -56,6 +59,7 @@ impl Default for Preferences {
             tag_groups: true,
             tag_order: TagOrder::default(),
             closed_tags: BTreeSet::new(),
+            workspace: None,
             views: BTreeMap::new(),
         }
     }

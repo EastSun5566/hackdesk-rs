@@ -313,6 +313,38 @@ impl Workbench {
         self.change_view(|v| *v = View::default(), cx);
     }
 
+    /// A button over a HackMD workspace's list while no account is connected.
+    pub(super) fn render_connect(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.workspace.is_hackmd() || self.account.is_some() {
+            return None;
+        }
+        let colors = cx.colors().clone();
+        let button = div()
+            .id("connect-hackmd")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(32.))
+            .mx(px(8.))
+            .mt(px(-8.))
+            .mb(px(8.))
+            .px(px(8.))
+            .border_1()
+            .border_color(colors.border_default)
+            .rounded(px(Theme::RADIUS_SMALL))
+            .text_color(colors.text_subtle)
+            .hover(|d| {
+                d.bg(colors.element_bg_hover)
+                    .border_color(colors.element_border_hover)
+                    .text_color(colors.text_default)
+            })
+            .child(ui::icon(Icon::CircleAlert, 14, colors.text_subtle))
+            .child(div().min_w_0().truncate().child("Configure HackMD API Token"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Hackmd, window, cx)));
+        Some(button.into_any_element())
+    }
+
     /// What stands in the list's place when it has no notes.
     pub(super) fn render_no_notes(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = |label, kind, cx: &App| ui::dialog_button("no-notes", None, label, kind, cx);

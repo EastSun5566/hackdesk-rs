@@ -270,22 +270,23 @@ impl Workbench {
     /// The account and settings.
     pub(super) fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut entries: Vec<Entry> = Vec::new();
-        match self.user.as_ref().map(|u| (u.name.clone(), u.username.clone())) {
-            Some((name, username)) => {
-                entries.push(Entry::Label(name.into()));
-                let url = format!("https://hackmd.io/@{username}");
-                let open =
-                    Self::item(cx, Icon::UserRound, "HackMD Account", move |_, _, cx| cx.open_url(&url));
-                entries.push(open.into());
+        match &self.user {
+            Some(user) => {
+                let url = format!("https://hackmd.io/@{}", user.username);
+                let profile = Item::new(user.name.clone(), move |_, cx| cx.open_url(&url));
+                let profile = profile.account(self.user_avatar(user), format!("@{}", user.username));
+                entries.extend([profile.external().into(), Entry::Separator]);
+                let settings = |_: &mut Window, cx: &mut gpui::App| cx.open_url("https://hackmd.io/settings");
+                entries.push(Item::new("HackMD Account", settings).icon(Icon::UserCog).external().into());
             }
-            None => entries.push(
+            None => entries.extend([
                 Self::item(cx, Icon::LogIn, "Connect HackMD…", |this, window, cx| {
                     this.open_settings(Page::Hackmd, window, cx)
                 })
                 .into(),
-            ),
+                Entry::Separator,
+            ]),
         }
-        entries.push(Entry::Separator);
         entries.push(self.command_item("open-settings", Some("Settings…"), cx));
         if self.account.is_some() {
             let sign_out = Self::item(cx, Icon::LogOut, "Sign Out", |this, window, cx| {
@@ -302,9 +303,12 @@ impl Workbench {
                     cx,
                 );
             });
-            entries.push(sign_out.into());
+            entries.extend([Entry::Separator, sign_out.into()]);
         }
         self.open_menu(MenuPlace::Account, entries, window, cx);
+        if let Some(menu) = &self.menu {
+            menu.menu.update(cx, |menu, _| menu.set_width(256.));
+        }
     }
 
     /// The app's menu, where the system has no menu bar.

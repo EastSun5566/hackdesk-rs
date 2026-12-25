@@ -332,8 +332,9 @@ impl Transport for FakeHackmd {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
         let path = request.url.strip_prefix("https://api.hackmd.io/v1").unwrap();
         let path = path.split('?').next().unwrap();
-        let (team, rest) = match path.strip_prefix("/teams/lab") {
-            Some(rest) => (Some("lab"), rest),
+        let in_team = path.strip_prefix("/teams/").and_then(|path| path.split_once('/'));
+        let (team, rest) = match in_team {
+            Some((team, _)) => (Some(team), &path["/teams/".len() + team.len()..]),
             None => (None, path),
         };
         // November 20, 2026.
@@ -410,6 +411,44 @@ fn hackmd_workspace() {
             }
         }
         shots.save("23-filtered", AWAY);
+    }
+}
+
+/// The places HackDesk's switcher has its rows at, with one folder and no pinned teams.
+#[test]
+fn workspace_switcher() {
+    const AWAY: (f32, f32) = (700., 890.);
+    let switcher = (80., 66.);
+    for mode in ["light", "dark"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let account = || Account::new(Arc::new(FakeHackmd), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account()), cx));
+        shots.click((150., 845.), 1);
+        shots.save("24-profile", AWAY);
+        shots.press("escape");
+        shots.click(switcher, 1);
+        shots.click((60., 221.), 1);
+        shots.save("24-more", AWAY);
+        shots.save("24-team-hover", (90., 291.));
+        shots.click((271., 257.), 1); // Pins Lab. The teams under More are then 24 px lower.
+        shots.click((271., 315.), 1);
+        shots.save("24-pinned", AWAY);
+        shots.save("24-pinned-hover", (90., 277.));
+        shots.click((90., 243.), 1);
+        shots.save("24-team", AWAY);
+        let shown = |shots: &mut Shots| read(&mut shots.cx, shots.window, |w, _| w.workspace().clone());
+        assert_eq!(shown(&mut shots).name(), "Lab");
+        shots.click(switcher, 1);
+        shots.press("down");
+        shots.save("24-keyboard", AWAY);
+        shots.press("escape cmd-3");
+        assert_eq!(shown(&mut shots).name(), "Atlas");
+
+        // Another run opens the same workspace.
+        let mut shots = Shots::over(home.path(), mode, 900.);
+        assert_eq!(shown(&mut shots).name(), "Atlas");
+        shots.save("24-signed-out", AWAY);
     }
 }
 

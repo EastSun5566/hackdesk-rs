@@ -16,6 +16,11 @@ use hackdesk_settings::shortcut::{Shortcut, parse};
 #[action(namespace = workbench, no_json)]
 pub struct Run(pub &'static str);
 
+/// Shows My Workspace (1) or a pinned team (2 to 9).
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = workbench, no_json)]
+pub struct GoToWorkspace(pub usize);
+
 struct Os(Platform);
 
 impl Global for Os {}
@@ -57,6 +62,13 @@ pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, leader_space
                 }
             }
         }
+    }
+    let primary = if platform == Platform::Mac { "cmd" } else { "ctrl" };
+    for number in 1..=9 {
+        let keys = format!("{primary}-{number}");
+        let go = Box::new(GoToWorkspace(number));
+        let binding = KeyBinding::load(&keys, go, Some(everywhere.clone()), false, None, cx);
+        cx.bind_keys([binding.expect("valid keys")]);
     }
     if characters && leader_space {
         cx.bind_keys([KeyBinding::new(

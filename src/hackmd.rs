@@ -11,6 +11,7 @@
 
 use crate::settings::{NoKeyring, Store};
 pub use hackdesk_hackmd::*;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -87,7 +88,8 @@ pub async fn fetch_image(url: String) -> Option<Vec<u8>> {
 }
 
 /// What the sidebar shows: the Local Vault folder, or a HackMD workspace.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Workspace {
     Local,
     /// My Workspace (`team: None`) or a team, by path.
@@ -100,6 +102,10 @@ pub enum Workspace {
 impl Workspace {
     pub fn personal() -> Self {
         Workspace::Hackmd { team: None, name: "My Workspace".into() }
+    }
+
+    pub fn team(team: &Team) -> Self {
+        Workspace::Hackmd { team: Some(team.path.clone()), name: team.name.clone() }
     }
 
     pub fn name(&self) -> &str {

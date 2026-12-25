@@ -37,11 +37,15 @@ impl Workbench {
                 }
                 this.user = user.into_data();
                 this.teams = teams.into_data().unwrap_or_default();
+                this.load_pictures(this.user.iter().filter_map(|u| u.photo.clone()).collect(), cx);
+                let shown = this.teams.iter().filter(|t| Workspace::team(t) == this.workspace);
+                this.load_pictures(shown.filter_map(|t| t.logo.clone()).collect(), cx);
                 this.account_task = None;
                 cx.notify();
             })
             .ok();
         }));
+        self.load_notes(cx);
     }
 
     pub fn account(&self) -> Option<&Account> {
@@ -62,9 +66,7 @@ impl Workbench {
         if self.account.is_none() {
             return Vec::new();
         }
-        let team =
-            |t: &crate::hackmd::Team| Workspace::Hackmd { team: Some(t.path.clone()), name: t.name.clone() };
-        std::iter::once(Workspace::personal()).chain(self.teams.iter().map(team)).collect()
+        std::iter::once(Workspace::personal()).chain(self.teams.iter().map(Workspace::team)).collect()
     }
 
     /// Whether the account or a workspace's notes are being read.

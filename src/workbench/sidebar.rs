@@ -1,4 +1,4 @@
-//! The sidebar: the workspace switcher, the search box, and the tree of folders and notes or the
+//! The sidebar: the search box, and the tree of folders and notes or the
 //! search results. The account and settings buttons under it are in [`super::chrome`].
 //!
 //! The tree is one keyboard stop with a cursor of its own: Up and Down move it, Right and Left open
@@ -7,11 +7,10 @@
 
 use super::notes::Renaming;
 use super::panes::{DragLabel, DraggedNote};
-use super::{MenuPlace, Workbench, folder_name};
+use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
 use crate::finder;
 use crate::scrollbar::{self, edge_fades, scrollbar};
-use crate::settings_dialog::Page;
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Row, RowKind};
 use crate::ui;
@@ -383,6 +382,7 @@ impl Workbench {
             .h_full()
             .child(self.render_sidebar_title(window, cx))
             .child(self.render_sidebar_header(window, cx))
+            .children(self.render_connect(cx))
             .child(content)
             .child(self.render_footer(window, cx))
             .child(self.render_sidebar_edge(cx))
@@ -425,7 +425,11 @@ impl Workbench {
     }
 
     /// The workspace switcher and the search button, or the search box over them.
-    fn render_sidebar_header(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sidebar_header(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = cx.colors().clone();
         let header = div().relative().flex_none().h(px(52.)).pt(px(10.)).px(px(8.));
         if self.sidebar.searching {
@@ -471,34 +475,13 @@ impl Workbench {
                     .when(typed, |d| d.child(clear)),
             );
         }
-        let icon = if self.workspace.is_hackmd() { Icon::Folder } else { Icon::FolderOpen };
-        let switcher = div()
-            .id("workspace-switcher")
-            .flex()
-            .items_center()
-            .h(px(32.))
-            .max_w(px(self.sidebar.width - 56.))
-            .px(px(8.))
-            .rounded(px(Theme::RADIUS_SMALL))
-            .hover(|d| d.bg(colors.element_bg_hover))
-            .when(self.switcher.is_some(), |d| d.bg(colors.element_bg_hover))
-            .child(ui::icon(icon, 16, colors.text_subtle))
-            .child(
-                div()
-                    .ml(px(10.))
-                    .mr(px(8.))
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(self.workspace_name())),
-            )
-            .child(ui::icon(Icon::ChevronsUpDown, 14, colors.text_subtle))
-            .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)));
+        let switcher = self.render_switcher_button(cx);
         let search = ui::icon_button("search-notes", Icon::Search, 32., 16, true, cx)
             .tooltip(ui::tooltip("Search notes", self.keys("search-notes", cx).map(Into::into)))
             .on_click(cx.listener(|this, _, window, cx| this.search_notes(window, cx)));
         header
             .child(div().flex().items_center().justify_between().child(switcher).child(search))
-            .children(self.render_switcher(cx))
+            .children(self.render_switcher(window, cx))
     }
 
     /// The list of notes: the tree, results, or what says why there are none.
@@ -755,7 +738,7 @@ impl Workbench {
             .items_center()
             .gap(px(6.))
             .rounded(px(Theme::RADIUS_SMALL))
-            .text_color(if selected { colors.text_emphasize } else { colors.text_subtle })
+            .text_color(if selected { colors.text_default } else { colors.text_subtle })
             .when(selected, |d| d.bg(colors.background_selected_solid))
             .when(!selected, |d| {
                 d.hover(move |d| d.bg(colors.background_hover).text_color(colors.text_emphasize))
@@ -991,31 +974,6 @@ impl Workbench {
             .into_any_element()
     }
 
-    // The workspace switcher.
-
-    pub(super) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switcher.take().is_some() {
-            return self.focus_content(window, cx);
-        }
-        self.close_popups();
-        self.sidebar.collapsed = false;
-        self.sidebar.leave_search();
-        let handle = cx.focus_handle();
-        window.focus(&handle, cx);
-        self.switcher = Some(handle);
-        cx.notify();
-    }
-
-    pub fn switcher_is_open(&self) -> bool {
-        self.switcher.is_some()
-    }
-
-    fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.switcher = None;
-        self.focus_content(window, cx);
-        cx.notify();
-    }
-
     /// Asks for a folder of Markdown files, adds it to the settings and opens it.
     pub(super) fn choose_vault(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -1033,152 +991,12 @@ impl Workbench {
         .detach();
     }
 
-    fn change_vault(&mut self, change: crate::settings::VaultChange, cx: &mut Context<Self>) {
+    pub(super) fn change_vault(&mut self, change: crate::settings::VaultChange, cx: &mut Context<Self>) {
         self.save_settings(crate::settings::Update { vault: Some(change), ..Default::default() }, cx);
         if self.workspace.is_hackmd() {
             self.switch_workspace(crate::hackmd::Workspace::Local, cx);
         }
     }
-
-    fn render_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let handle = self.switcher.as_ref()?;
-        let colors = cx.colors().clone();
-        let mac = Self::is_mac(cx);
-        let hackmd = self.hackmd_workspaces();
-        let no_account = hackmd.is_empty();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let personal = if no_account { vec![crate::hackmd::Workspace::personal()] } else { hackmd };
-        for (i, workspace) in personal.into_iter().enumerate() {
-            let selected = workspace == self.workspace;
-            let keys = (i < 9).then(|| if mac { format!("⌘{}", i + 1) } else { format!("Ctrl+{}", i + 1) });
-            let name = workspace.name().to_owned();
-            rows.push(
-                switcher_row(("workspace", i), selected, cx)
-                    .pl(px(10.))
-                    .child(ui::icon(Icon::Folder, 18, colors.icon_default))
-                    .child(div().flex_1().truncate().child(name))
-                    .children(keys.map(|keys| {
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_size(cx.theme().xxs())
-                            .text_color(colors.text_subtle)
-                            .child(keys)
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_switcher(window, cx);
-                        if no_account {
-                            this.open_settings(Page::Hackmd, window, cx);
-                        } else {
-                            this.switch_workspace(workspace.clone(), cx);
-                        }
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let manage = ui::icon_button("manage-folders", Icon::Settings2, 24., 14, true, cx)
-            .tooltip(ui::tooltip("Manage local folders", None))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.close_switcher(window, cx);
-                this.open_settings(Page::Vault, window, cx);
-            }));
-        let add = ui::icon_button("add-folder", Icon::FolderPlus, 24., 14, true, cx)
-            .tooltip(ui::tooltip("Add local folder", None))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.close_switcher(window, cx);
-                this.choose_vault(cx);
-            }));
-        let heading = div()
-            .flex()
-            .items_center()
-            .mt(px(6.))
-            .pt(px(4.))
-            .pl(px(8.))
-            .pr(px(2.))
-            .border_t_1()
-            .border_color(colors.border_subtle)
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(cx.theme().xxs())
-                    .line_height(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors.text_subtle)
-                    .child("LOCAL FOLDERS"),
-            )
-            .child(manage)
-            .child(add);
-        // The folder this run was started with may not be in the settings.
-        let mut folders: Vec<(Option<String>, std::path::PathBuf)> = self
-            .settings
-            .iter()
-            .flat_map(|s| &s.saved().local_vault.vaults)
-            .map(|v| (Some(v.id.clone()), v.path.clone().into()))
-            .collect();
-        if let Some(started) = &self.started_with
-            && !folders.iter().any(|(_, path)| path == started)
-        {
-            folders.insert(0, (None, started.clone()));
-        }
-        let folders = folders.into_iter().enumerate().map(|(i, (id, path))| {
-            let selected = !self.workspace.is_hackmd() && self.root.as_ref() == Some(&path);
-            let name = folder_name(&path);
-            switcher_row(("folder", i), selected, cx)
-                .pl(px(12.))
-                .child(ui::icon(
-                    Icon::FolderOpen,
-                    14,
-                    if selected { colors.primary_default } else { colors.icon_default },
-                ))
-                .child(div().ml(px(2.)).flex_1().truncate().child(name))
-                .children(selected.then(|| ui::icon(Icon::Check, 14, colors.text_subtle)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    match &id {
-                        Some(id) => {
-                            this.change_vault(crate::settings::VaultChange::Activate(id.clone()), cx);
-                        }
-                        None => this.switch_workspace(crate::hackmd::Workspace::Local, cx),
-                    }
-                    this.close_switcher(window, cx);
-                }))
-        });
-        let popup = div()
-            .id("switcher")
-            .key_context("Switcher")
-            .track_focus(handle)
-            .occlude()
-            .on_action(
-                cx.listener(|this, _: &crate::menu::Dismiss, window, cx| this.close_switcher(window, cx)),
-            )
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_switcher(window, cx)))
-            .w(px(288.))
-            .p(px(6.))
-            .bg(colors.background_raised)
-            .border_1()
-            .border_color(colors.border_default)
-            .rounded(px(Theme::RADIUS_SMALL))
-            .shadow(ui::raised_shadow())
-            .children(rows)
-            .child(heading)
-            .children(folders);
-        let place = div().absolute().left(px(8.)).top(px(48.));
-        Some(place.child(gpui::deferred(popup).with_priority(2)).into_any_element())
-    }
-}
-
-fn switcher_row(id: impl Into<gpui::ElementId>, selected: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let colors = cx.colors().clone();
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .h(px(32.))
-        .pr(px(10.))
-        .rounded(px(Theme::RADIUS_SMALL))
-        .text_size(cx.theme().xs())
-        .font_weight(FontWeight::MEDIUM)
-        .when(selected, |d| d.bg(colors.background_selected_solid))
-        .when(!selected, |d| d.hover(move |d| d.bg(colors.element_bg_hover)))
 }
 
 /// A folder's icon, which turns into an arrow under the pointer and opens or closes the folder.
