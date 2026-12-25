@@ -11,6 +11,7 @@ use gpui::{
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, Style, TextAlign, Window,
     fill, point, px, relative, size,
 };
+use hackdesk_modes::CursorShape;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -68,12 +69,12 @@ impl Element for EditorElement {
         let view = window.content_mask().bounds;
         let visible = view.top()..view.bottom();
         let theme = cx.theme().clone();
-        let follow = self.editor.update(cx, |editor, _| std::mem::take(&mut editor.follow_cursor));
+        let follow = self.editor.update(cx, |editor, _| editor.take_followed());
         let editor = self.editor.read(cx);
         let width = bounds.size.width;
         let mut layout = Layout::new(editor, bounds.origin, width, visible.clone(), &theme, window);
         // Scrolls the least that brings the cursor into view.
-        if follow && let Some((caret, height)) = layout.caret(editor.doc.cursor()) {
+        if let Some((caret, height)) = follow.and_then(|at| layout.caret(at)) {
             let above = caret.y - CURSOR_MARGIN - visible.start;
             let below = caret.y + height + CURSOR_MARGIN - visible.end;
             let by = if above < px(0.) { above } else { below.max(px(0.)) };
@@ -84,14 +85,18 @@ impl Element for EditorElement {
                 layout = Layout::new(editor, origin, width, visible.clone(), &theme, window);
             }
         }
-        // Text shown from elsewhere goes near the top.
-        if let Some(offset) = self.editor.update(cx, |editor, _| editor.take_shown())
-            && let Some((caret, _)) = layout.caret(offset)
+        // Text shown from elsewhere goes near the top, and the cursor where a command puts it.
+        let (shown, align) = self.editor.update(cx, |editor, _| (editor.take_shown(), editor.take_align()));
+        let shown = shown.map(|at| (at, None)).or(align.map(|(at, part)| (at, Some(part))));
+        if let Some((offset, part)) = shown
+            && let Some((caret, height)) = layout.caret(offset)
             && visible.start < visible.end
         {
             let editor = self.editor.read(cx);
             let offset = editor.scroll.offset();
-            let y = offset.y - (caret.y - super::reveal::BELOW_TOP - visible.start);
+            let room = visible.end - visible.start - height;
+            let below = part.map_or(super::reveal::BELOW_TOP, |part| room * part);
+            let y = offset.y - (caret.y - below - visible.start);
             let y = y.clamp(-editor.scroll.max_offset().y, px(0.));
             editor.scroll.set_offset(point(offset.x, y));
             let origin = bounds.origin + point(px(0.), y - offset.y);
@@ -129,7 +134,11 @@ impl Element for EditorElement {
         let selection = editor.doc.selection.clone();
         let cursor = editor.doc.cursor();
         let focused = focus.is_focused(window);
-        window.handle_input(&focus, ElementInputHandler::new(layout.bounds, self.editor.clone()), cx);
+        let types = editor.types();
+        if types {
+            window.handle_input(&focus, ElementInputHandler::new(layout.bounds, self.editor.clone()), cx);
+        }
+        let editor = self.editor.read(cx);
         for hitbox in hitboxes.iter() {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
@@ -161,6 +170,7 @@ impl Element for EditorElement {
             window.paint_quad(fill(bounds, color));
         }
         let in_cell = editor.cell.is_some();
+        editor.paint_mode_marks(layout, colors, window);
         if !selection.is_empty() && !in_cell {
             for bounds in selected(layout, &selection, view) {
                 window.paint_quad(fill(bounds, colors.selection()));
@@ -200,7 +210,13 @@ impl Element for EditorElement {
             }
         }
 
-        if focused && let Some((p, height)) = layout.caret(cursor) {
+        let editor = self.editor.read(cx);
+        editor.paint_mode(layout, focused, colors, window);
+        let bar = editor.drawn_cursor().1 == CursorShape::Bar;
+        if focused
+            && bar
+            && let Some((p, height)) = layout.caret(cursor)
+        {
             window.paint_quad(fill(Bounds::new(p, size(px(1.2), height)), colors.primary_default));
         }
 

@@ -374,6 +374,31 @@ fn draws_books() {
 }
 
 #[test]
+fn draws_vim() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[]);
+        update(&mut shots.cx, shots.window, |w, window, cx| w.run("set-editor-mode-vim", window, cx));
+        common::workbench::open_note(&mut shots.cx, shots.window, "Welcome");
+        shots.click((560., 124.), 1);
+        shots.cx.advance_clock(Duration::from_millis(200));
+        for (name, keys) in [
+            ("vim", "escape g g j"),
+            ("vim-visual", "w v e e"),
+            ("vim-line", "escape shift-v j"),
+            ("vim-insert", "escape i"),
+            ("vim-prompt", "escape : s"),
+            ("vim-search", "escape / w o"),
+            ("vim-error", "escape : z z enter"),
+            ("vim-pending", "escape 2 d"),
+        ] {
+            press(&mut shots.cx, shots.window, keys);
+            shots.save(&format!("37-{name}"), (1000., 890.));
+        }
+    }
+}
+
+#[test]
 fn draws_note_cards() {
     for mode in modes() {
         let home = tempfile::tempdir().unwrap();

@@ -414,10 +414,12 @@ impl Workbench {
         }
         let (id, scope) = (tab.id, self.scope());
         let quiet = !self.preferences.focus_editor_on_open;
+        let mode = self.editor_mode();
         let workbench = cx.weak_entity();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, None, cx);
             editor.quiet = quiet;
+            editor.set_mode(mode, cx);
             let asked = workbench.clone();
             editor.ask(Rc::new(move |cx| match asked.upgrade() {
                 Some(workbench) => Box::new(TabHost { workbench: workbench.read(cx), tab: id }),

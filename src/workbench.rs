@@ -57,7 +57,7 @@ use crate::palette::{Palette, PaletteEvent, Source, Target};
 use crate::preferences::Preferences;
 use crate::search::front_matter::has_slide_type;
 use crate::search::{NoteIndex, NoteIndexOptions, ReadNotes, Scope};
-use crate::settings::{AppSettings, Update};
+use crate::settings::{AppSettings, EditorMode, Update};
 use crate::settings_dialog::{HackmdAccount, Page, SettingsDialog, SettingsDialogEvent, reset_question};
 use crate::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use crate::slides::Slides;
@@ -907,6 +907,11 @@ impl Workbench {
         cx.notify();
     }
 
+    /// What the editor's keys do.
+    fn editor_mode(&self) -> EditorMode {
+        self.settings.as_ref().map(|settings| settings.saved().editor.mode).unwrap_or_default()
+    }
+
     /// Follows the settings: theme, fonts, sizes and shortcuts.
     fn apply_settings(&self, cx: &mut App) {
         let appearance = self.settings.as_ref().map(|s| s.saved().appearance.clone());
@@ -939,6 +944,10 @@ impl Workbench {
             }
         };
         self.apply_settings(cx);
+        let mode = self.editor_mode();
+        for editor in self.editors() {
+            editor.update(cx, |editor, cx| editor.set_mode(mode, cx));
+        }
         if changes_folder {
             // A folder chosen in the settings replaces the one the app started with.
             self.started_with = None;

@@ -35,6 +35,7 @@ use gpui::{
 use images::Images;
 pub use images::{ImageLoader, decode_image};
 use layout::{Heights, Layout, WidgetKind};
+use modes::Modes;
 use reveal::Shown;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -51,6 +52,7 @@ mod find;
 mod images;
 mod inline;
 mod layout;
+mod modes;
 mod reveal;
 mod style;
 mod table;
@@ -194,6 +196,7 @@ pub(crate) fn bind_text_keys(context: &'static str, cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     bind_text_keys("Editor", cx);
     find::bind_keys(cx);
+    modes::bind_keys(cx);
     let editor = Some("Editor");
     let mac = cfg!(target_os = "macos");
     let pick = |mac_keys: &'static str, keys: &'static str| if mac { mac_keys } else { keys };
@@ -295,6 +298,8 @@ pub struct Editor {
     cell: Option<Cell>,
     /// HackMD's decorations of each line, kept between edits.
     lines: markdown::LineCache,
+    /// Vim and the like.
+    modes: Modes,
 }
 
 /// Gives what the editor asks the app for, at the moment it asks.
@@ -355,6 +360,7 @@ impl Editor {
             cards: Cards::default(),
             cell: None,
             lines: markdown::LineCache::default(),
+            modes: Modes::default(),
         };
         editor.analyze();
         cx.on_release(|editor, cx| {
@@ -450,6 +456,7 @@ impl Editor {
         self.menu = None;
         self.shown = None;
         self.analyze();
+        self.sync_mode();
         self.follow_cursor = true;
         self.dirty = true;
         self.goal_x = None;
@@ -480,6 +487,7 @@ impl Editor {
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.check_cell();
+        self.sync_mode();
         self.follow_cursor = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -847,6 +855,7 @@ impl Editor {
         if !std::mem::take(&mut self.selecting) {
             return;
         }
+        self.sync_mode();
         self.settling += 1;
         let press = self.settling;
         cx.spawn(async move |editor, cx| {
@@ -1156,8 +1165,17 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &FindNext, w, cx| this.find_step(true, w, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, w, cx| this.find_step(false, w, cx)))
             .on_action(cx.listener(|this, _: &CloseFind, w, cx| this.close_find(w, cx)))
-            .child(text)
-            .child(scrollbar("editor-scrollbar", &self.scroll))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(text)
+                    .child(scrollbar("editor-scrollbar", &self.scroll)),
+            )
+            .children(self.render_mode(window, cx))
             .children(self.render_find(window, cx))
     }
 }
@@ -1221,6 +1239,9 @@ impl EntityInputHandler for Editor {
             self.replace_in_cell(range, text, EditKind::Typing, w, cx);
             return;
         }
+        self.doc.selection = range.clone();
+        self.before_typing(text);
+        let range = self.doc.selection.clone();
         // Keys typed at the selection pair brackets; an IME commit is inserted as composed.
         let typed = self.doc.marked.is_none() && range == self.doc.selection;
         self.doc.selection = range;

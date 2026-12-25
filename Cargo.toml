@@ -29,6 +29,7 @@ hackdesk-commands = { path = "crates/commands" }
 hackdesk-document = { path = "crates/document" }
 hackdesk-hackmd = { path = "crates/hackmd" }
 hackdesk-markdown = { path = "crates/markdown" }
+hackdesk-modes = { path = "crates/modes" }
 hackdesk-search = { path = "crates/search" }
 hackdesk-settings = { path = "crates/settings" }
 hackdesk-theme = { path = "crates/theme" }

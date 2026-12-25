@@ -79,6 +79,8 @@ const AVAILABLE: &[&str] = &[
     "scroll-half-page-up",
     "scroll-half-page-down",
     "toggle-theme",
+    "set-editor-mode-standard",
+    "set-editor-mode-vim",
     "open-quick-open",
     "toggle-navigator",
     "toggle-inspector",
@@ -131,7 +133,7 @@ impl Workbench {
         let features = if hackmd { HACKMD_FEATURES } else { VAULT_FEATURES };
         let has_workspace = hackmd || self.root.is_some();
         hackdesk_commands::Context {
-            editor_mode: match self.settings.as_ref().map(|s| s.saved().editor.mode).unwrap_or_default() {
+            editor_mode: match self.editor_mode() {
                 EditorMode::Standard => "standard",
                 EditorMode::Emacs => "emacs",
                 EditorMode::Vim => "vim",
@@ -276,6 +278,11 @@ impl Workbench {
                 };
                 self.use_theme_mode(mode, cx);
             }
+            "set-editor-mode-standard" => self.use_editor_mode(EditorMode::Standard, cx),
+            "set-editor-mode-emacs" => self.use_editor_mode(EditorMode::Emacs, cx),
+            "set-editor-mode-vim" => self.use_editor_mode(EditorMode::Vim, cx),
+            "set-editor-mode-helix" => self.use_editor_mode(EditorMode::Helix, cx),
+            "set-editor-mode-kakoune" => self.use_editor_mode(EditorMode::Kakoune, cx),
             "open-quick-open" => self.open_palette(Mode::QuickOpen, window, cx),
             "hackdesk.palette.show" => self.open_palette(Mode::Commands, window, cx),
             "toggle-navigator" => {
@@ -425,6 +432,11 @@ impl Workbench {
         let Some(settings) = &self.settings else { return };
         let appearance = crate::settings::Appearance { theme: mode, ..settings.saved().appearance.clone() };
         self.save_settings(Update { appearance: Some(appearance), ..Default::default() }, cx);
+    }
+
+    fn use_editor_mode(&mut self, mode: EditorMode, cx: &mut Context<Self>) {
+        let editor = Some(crate::settings::Editor { mode });
+        self.save_settings(Update { editor, ..Default::default() }, cx);
     }
 
     fn use_theme(&mut self, preset_id: ThemePreset, cx: &mut Context<Self>) {

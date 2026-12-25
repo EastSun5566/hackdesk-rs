@@ -1,0 +1,533 @@
+//! Key modes such as Vim, in the editor. What the keys do is in `hackdesk_modes`; this hands them the
+//! keys before anything else sees them, and draws the line at the bottom of the note.
+//!
+//! In a mode that takes commands, no input method is asked for, so keys do not compose text.
+
+use super::Editor;
+use super::layout::Layout;
+use crate::settings::EditorMode;
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::{ActiveTheme, Colors, Theme};
+use gpui::{
+    App, Bounds, BoxShadow, ClipboardItem, Context, Entity, Focusable, IntoElement, KeyBinding, Keystroke,
+    Pixels, ScrollHandle, SharedString, Subscription, Window, actions, div, fill, outline, point, prelude::*,
+    px, rgb, size,
+};
+use hackdesk_document::Document;
+use hackdesk_modes::{CursorShape, Mode, Screen, text, vim::Vim};
+use std::rc::Rc;
+use std::time::Duration;
+
+actions!(mode_prompt, [Submit, Cancel, Older, Newer]);
+
+/// How long a message stays.
+const MESSAGE: Duration = Duration::from_secs(15);
+/// The width of a block cursor where there is no character.
+const NO_CHARACTER: Pixels = px(4.);
+
+pub(super) fn bind_keys(cx: &mut App) {
+    let prompt = Some("ModePrompt > TextField");
+    cx.bind_keys([
+        KeyBinding::new("enter", Submit, prompt),
+        KeyBinding::new("escape", Cancel, prompt),
+        KeyBinding::new("ctrl-c", Cancel, prompt),
+        KeyBinding::new("ctrl-[", Cancel, prompt),
+        KeyBinding::new("up", Older, prompt),
+        KeyBinding::new("down", Newer, prompt),
+    ]);
+}
+
+#[derive(Default)]
+pub(super) struct Modes {
+    kind: EditorMode,
+    mode: Option<Box<dyn Mode>>,
+    prompt: Option<PromptField>,
+    /// A message, and which one it is.
+    message: Option<(String, usize)>,
+    messages: usize,
+    /// Scroll the cursor to this part of the view's height in the next frame.
+    align: Option<f32>,
+    /// What to scroll to in the next frame, in place of the cursor: a match, while it is searched for.
+    reveal: Option<usize>,
+    _keys: Option<Subscription>,
+}
+
+struct PromptField {
+    field: Entity<TextField>,
+    _changed: Subscription,
+}
+
+/// The name of a key as Vim writes it. `None` for keys that are never a mode's.
+fn key_name(keystroke: &Keystroke) -> Option<String> {
+    let Keystroke { modifiers, key, key_char } = keystroke;
+    if modifiers.platform || modifiers.function {
+        return None;
+    }
+    let named = match key.as_str() {
+        "enter" => "CR",
+        "escape" => "Esc",
+        "backspace" => "BS",
+        "delete" => "Del",
+        "tab" => "Tab",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "insert" => "Ins",
+        "space" => "Space",
+        key if key.chars().count() == 1 => "",
+        _ => return None,
+    };
+    let plain = !modifiers.control && !modifiers.alt;
+    if named.is_empty() || (named == "Space" && plain && !modifiers.shift) {
+        let typed = key_char.clone().filter(|typed| typed.chars().count() == 1);
+        let typed = typed.filter(|typed| !typed.starts_with(char::is_control));
+        let shifted = || if modifiers.shift { key.to_uppercase() } else { key.clone() };
+        if plain {
+            return Some(if named.is_empty() { typed.unwrap_or_else(shifted) } else { " ".into() });
+        }
+    }
+    let mut name = String::from("<");
+    for (held, letter) in [(modifiers.control, "C-"), (modifiers.alt, "A-"), (modifiers.shift, "S-")] {
+        if held {
+            name += letter;
+        }
+    }
+    name += if named.is_empty() { key } else { named };
+    Some(name + ">")
+}
+
+/// Keys that find in the note, whatever the mode.
+fn finds(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    let secondary = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
+    keystroke.key == "f3"
+        || secondary
+            && !modifiers.alt
+            && match keystroke.key.as_str() {
+                "f" => !modifiers.shift,
+                "g" => true,
+                _ => false,
+            }
+}
+
+/// The window, as a mode sees it.
+struct View<'a> {
+    layout: Option<Rc<Layout>>,
+    scroll: ScrollHandle,
+    align: Option<f32>,
+    /// It scrolled, so the cursor does not have to be followed.
+    scrolled: bool,
+    save: bool,
+    cx: &'a mut App,
+}
+
+impl View<'_> {
+    fn scroll_by(&mut self, by: Pixels) {
+        let offset = self.scroll.offset();
+        let y = (offset.y - by).clamp(-self.scroll.max_offset().y, px(0.));
+        self.scroll.set_offset(point(offset.x, y));
+        self.scrolled = true;
+    }
+}
+
+impl Screen for View<'_> {
+    fn move_rows(&mut self, doc: &Document, offset: usize, rows: isize) -> usize {
+        let caret = self.layout.as_ref().and_then(|layout| Some((layout, layout.caret(offset)?.0)));
+        let Some((layout, caret)) = caret else { return text::line_step(&doc.text, offset, rows) };
+        (0..rows.unsigned_abs()).fold(offset, |at, _| layout.next_row(at, caret.x, rows > 0))
+    }
+
+    fn move_page(&mut self, doc: &Document, offset: usize, pages: f32) -> usize {
+        let caret = self.layout.as_ref().and_then(|layout| Some((layout, layout.caret(offset)?)));
+        let Some((layout, (caret, height))) = caret else { return offset };
+        let by = self.scroll.bounds().size.height * pages;
+        let y = caret.y + height / 2. + by;
+        let to = if y < layout.bounds.top() {
+            0
+        } else if y > layout.bounds.bottom() {
+            doc.text.len()
+        } else {
+            layout.offset_at(point(caret.x, y))
+        };
+        // Lines out of view are not laid out: there the column counts.
+        let to = if text::line_start(&doc.text, to) == to {
+            text::at_column(&doc.text, to, text::column(&doc.text, offset))
+        } else {
+            to
+        };
+        self.scroll_by(by);
+        self.scrolled = false;
+        to
+    }
+
+    fn row_at(&self, part: f32) -> usize {
+        let view = self.scroll.bounds();
+        let inside = view.size.height - px(24.);
+        self.layout.as_ref().map_or(0, |layout| {
+            layout.offset_at(point(layout.bounds.left(), view.top() + px(12.) + inside * part))
+        })
+    }
+
+    fn scroll_to_cursor(&mut self, part: f32) {
+        self.align = Some(part);
+        self.scrolled = true;
+    }
+
+    fn scroll_rows(&mut self, rows: isize) {
+        let row = self.cx.theme().editor_size * 1.6;
+        self.scroll_by(px(row * rows as f32));
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard()?.text()
+    }
+
+    fn copy(&mut self, text: &str) {
+        self.cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    }
+
+    fn save(&mut self) {
+        self.save = true;
+    }
+}
+
+impl Editor {
+    /// Chooses what the keys do.
+    pub fn set_mode(&mut self, kind: EditorMode, cx: &mut Context<Self>) {
+        if self.modes.kind == kind {
+            return;
+        }
+        if let Some(mut mode) = self.modes.mode.take() {
+            mode.leave(&mut self.doc);
+        }
+        let mode: Option<Box<dyn Mode>> = match kind {
+            EditorMode::Vim => Some(Box::new(Vim::default())),
+            _ => None,
+        };
+        let keys = mode.is_some().then(|| {
+            let editor = cx.weak_entity();
+            let focus = self.focus_handle.clone();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if !focus.is_focused(window) {
+                    return;
+                }
+                let done = editor.update(cx, |editor, cx| editor.mode_key(&event.keystroke, window, cx));
+                if done.unwrap_or(false) {
+                    cx.stop_propagation();
+                }
+            })
+        });
+        self.modes = Modes { kind, mode, _keys: keys, ..Modes::default() };
+        self.sync_mode();
+        cx.notify();
+    }
+
+    /// Whether typed text goes into the note, rather than being commands.
+    pub(super) fn types(&self) -> bool {
+        self.cell.is_some() || self.modes.mode.as_ref().is_none_or(|mode| mode.types())
+    }
+
+    pub(super) fn before_typing(&mut self, text: &str) {
+        if let Some(mode) = &mut self.modes.mode {
+            mode.before_typing(&mut self.doc, text);
+        }
+    }
+
+    /// Tells the mode that the selection changed. Not while the mouse still selects.
+    pub(super) fn sync_mode(&mut self) {
+        if !self.selecting
+            && self.cell.is_none()
+            && let Some(mode) = &mut self.modes.mode
+        {
+            mode.sync(&mut self.doc);
+        }
+    }
+
+    /// The offset to bring into view in this frame, if there is one.
+    pub(super) fn take_followed(&mut self) -> Option<usize> {
+        let place = self.modes.reveal.take();
+        std::mem::take(&mut self.follow_cursor).then(|| place.unwrap_or(self.drawn_cursor().0))
+    }
+
+    /// Where the cursor goes in this frame: a part of the view's height.
+    pub(super) fn take_align(&mut self) -> Option<(usize, f32)> {
+        self.modes.align.take().map(|part| (self.drawn_cursor().0, part))
+    }
+
+    /// Where the cursor is drawn, and how.
+    pub(super) fn drawn_cursor(&self) -> (usize, CursorShape) {
+        match &self.modes.mode {
+            Some(mode) if self.cell.is_none() => mode.cursor(&self.doc),
+            _ => (self.doc.cursor(), CursorShape::Bar),
+        }
+    }
+
+    fn mode_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let finds = finds(keystroke) || (keystroke.key == "escape" && self.find_field().is_some());
+        if self.cell.is_some() || finds {
+            return false;
+        }
+        let Some(key) = key_name(keystroke) else { return false };
+        self.with_mode(window, cx, |mode, doc, view| mode.key(doc, view, &key))
+    }
+
+    /// Lets the mode do something, and then what the editor has to do after it. `false`: it did
+    /// nothing.
+    fn with_mode(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut dyn Mode, &mut Document, &mut View) -> bool,
+    ) -> bool {
+        let Some(mut mode) = self.modes.mode.take() else { return false };
+        let (text, from) = (self.doc.text.clone(), self.doc.cursor());
+        let mut view = View {
+            layout: self.layout.clone(),
+            scroll: self.scroll.clone(),
+            align: None,
+            scrolled: false,
+            save: false,
+            cx,
+        };
+        let done = run(mode.as_mut(), &mut self.doc, &mut view);
+        let View { align, scrolled, save, .. } = view;
+        let (error, asks) = (mode.status().error, mode.prompt().cloned());
+        self.modes.mode = Some(mode);
+        if !done {
+            return false;
+        }
+        if text != self.doc.text {
+            self.changed(window, cx);
+        } else if from != self.doc.cursor() {
+            self.pass_table(from);
+            self.moved(window, cx);
+        }
+        self.modes.align = align;
+        self.follow_cursor = !scrolled;
+        if let Some(error) = error {
+            self.show_message(error, cx);
+        }
+        match asks {
+            Some(prompt) if self.modes.prompt.is_none() => self.open_prompt(&prompt.text, window, cx),
+            None => self.close_prompt(window, cx),
+            _ => {}
+        }
+        if save {
+            self.save(&super::Save, window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// A table is drawn as a whole, so a cursor that steps into its source goes on to the other side.
+    fn pass_table(&mut self, from: usize) {
+        if !self.doc.selection.is_empty() {
+            return;
+        }
+        let (line, was) = (self.line_of(self.doc.cursor()), self.line_of(from));
+        if line.abs_diff(was) != 1 {
+            return;
+        }
+        let Some(table) = self.analysis.tables.iter().find(|table| table.lines.contains(&line)) else {
+            return;
+        };
+        let beyond = if line > was { Some(table.lines.end) } else { table.lines.start.checked_sub(1) };
+        let beyond = beyond.and_then(|line| self.line_ranges.get(line));
+        let to = beyond.map_or(from, |line| line.start);
+        self.doc.move_to(to, false);
+        self.sync_mode();
+    }
+
+    fn show_message(&mut self, message: String, cx: &mut Context<Self>) {
+        self.modes.messages += 1;
+        let which = self.modes.messages;
+        self.modes.message = Some((message, which));
+        cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(MESSAGE).await;
+            let _ = editor.update(cx, |editor, cx| {
+                if editor.modes.message.as_ref().is_some_and(|(_, shown)| *shown == which) {
+                    editor.modes.message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    // The prompt.
+
+    fn open_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.modes.message = None;
+        let field = cx.new(|cx| TextField::new(text, "", cx));
+        let _changed = cx.subscribe(&field, |editor, field, _: &TextFieldEvent, cx| {
+            let text = field.read(cx).text().to_owned();
+            let Some(mode) = &mut editor.modes.mode else { return };
+            if let Some(found) = mode.prompt_changed(&editor.doc, &text) {
+                editor.modes.reveal = Some(found);
+                editor.follow_cursor = true;
+            }
+            cx.notify();
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.modes.prompt = Some(PromptField { field, _changed });
+    }
+
+    fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.modes.prompt.take() else { return };
+        if prompt.field.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.modes.prompt.as_ref().map(|p| p.field.read(cx).text().to_owned()) else {
+            return;
+        };
+        self.with_mode(window, cx, |mode, doc, view| {
+            mode.submit(doc, view, &text);
+            true
+        });
+    }
+
+    fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mode) = &mut self.modes.mode {
+            mode.cancel_prompt();
+        }
+        self.follow_cursor = true;
+        self.close_prompt(window, cx);
+        cx.notify();
+    }
+
+    fn step_prompt(&mut self, older: bool, cx: &mut Context<Self>) {
+        let (Some(prompt), Some(mode)) = (&self.modes.prompt, &mut self.modes.mode) else { return };
+        let typed = prompt.field.read(cx).text().to_owned();
+        if let Some(text) = mode.prompt_history(&typed, older) {
+            prompt.field.update(cx, |field, cx| field.set_text(text, cx));
+        }
+    }
+
+    /// What the line at the bottom of the note says first.
+    pub fn mode_line(&self) -> Option<String> {
+        let mode = self.modes.mode.as_ref()?;
+        let message = self.modes.message.as_ref().map(|(message, _)| message.clone());
+        Some(match mode.prompt() {
+            Some(prompt) => prompt.label.clone(),
+            None => message.unwrap_or(mode.status().state),
+        })
+    }
+
+    /// The line at the bottom of the note: the mode, or what it asks for.
+    pub(super) fn render_mode(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let mode = self.modes.mode.as_ref()?;
+        let status = mode.status();
+        let colors = cx.colors().clone();
+        let theme = cx.theme();
+        let panel = div()
+            .flex_none()
+            .min_h(px(32.))
+            .border_t_1()
+            .border_color(colors.border_subtle)
+            .bg(colors.background_default)
+            .flex()
+            .items_center()
+            .font_family(theme.code_font.clone())
+            .text_size(px(f32::from(theme.sm()) - 2.))
+            .text_color(colors.text_subtle);
+        let pending = SharedString::from(status.pending);
+        let Some((asked, prompt)) = mode.prompt().zip(self.modes.prompt.as_ref()) else {
+            let message = self.modes.message.as_ref().map(|(message, _)| SharedString::from(message));
+            let state = match message {
+                Some(message) => div().text_color(rgb(0xff0000)).child(message),
+                None => div().child(SharedString::from(status.state)),
+            };
+            return Some(panel.px(px(16.)).justify_between().child(state).child(pending));
+        };
+        let focused = prompt.field.focus_handle(cx).is_focused(window);
+        let field = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(26.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(if focused { colors.focus_ring } else { colors.border_default })
+            .rounded(px(Theme::RADIUS))
+            .bg(colors.background_default)
+            .text_color(colors.text_default)
+            .when(focused, |d| d.shadow(vec![ring(&colors)]))
+            .child(prompt.field.clone());
+        let label = SharedString::from(asked.label.clone());
+        let panel = panel
+            .key_context("ModePrompt")
+            .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit_prompt(window, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel_prompt(window, cx)))
+            .on_action(cx.listener(|this, _: &Older, _, cx| this.step_prompt(true, cx)))
+            .on_action(cx.listener(|this, _: &Newer, _, cx| this.step_prompt(false, cx)))
+            .pt(px(4.))
+            .px(px(16.))
+            .pb(px(6.))
+            .child(div().mr(px(8.)).child(label))
+            .child(field)
+            .child(pending);
+        Some(panel)
+    }
+
+    /// Draws a cursor that is over a character, and what else a mode marks.
+    pub(super) fn paint_mode(&self, layout: &Layout, focused: bool, colors: &Colors, window: &mut Window) {
+        let Some(mode) = self.modes.mode.as_ref().filter(|_| self.cell.is_none()) else { return };
+        let (at, shape) = mode.cursor(&self.doc);
+        if shape == CursorShape::Bar {
+            return;
+        }
+        let Some((corner, height)) = layout.caret(at) else { return };
+        let over = layout.spans(&(at..text::after(&self.doc.text, at)));
+        let width = over.first().map(|b| b.size.width).filter(|w| *w > px(0.)).unwrap_or(NO_CHARACTER);
+        let mut bounds = Bounds::new(corner, size(width, height));
+        if shape == CursorShape::HalfBlock {
+            bounds.origin.y += height / 2.;
+            bounds.size.height = height / 2.;
+        }
+        if focused {
+            window.paint_quad(fill(bounds, colors.primary_default.opacity(0.55)));
+        } else {
+            window.paint_quad(outline(bounds, colors.primary_default, gpui::BorderStyle::Solid));
+        }
+    }
+
+    /// Draws what a mode searched for and the parts of its selection, behind the text.
+    pub(super) fn paint_mode_marks(&self, layout: &Layout, colors: &Colors, window: &mut Window) {
+        let Some(mode) = &self.modes.mode else { return };
+        for block in mode.blocks(&self.doc) {
+            for bounds in layout.spans(&block) {
+                window.paint_quad(fill(bounds, colors.selection()));
+            }
+        }
+        let Some(view) = layout.source_in_view(window.content_mask().bounds) else { return };
+        if let Some(query) = mode.searched() {
+            for found in query.find_iter(&self.doc.text[view.clone()]).filter(|found| !found.is_empty()) {
+                let range = found.start() + view.start..found.end() + view.start;
+                super::find::paint(layout, &range, colors.primary_default.opacity(0.26), None, window);
+            }
+        }
+    }
+}
+
+fn ring(colors: &Colors) -> BoxShadow {
+    BoxShadow {
+        color: colors.focus_ring.opacity(0.26),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }
+}

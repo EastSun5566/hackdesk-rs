@@ -41,6 +41,14 @@ pub struct Document {
     typing: bool,
     /// Closing brackets that typing an opener added, by offset. Typing that closer moves over it.
     closers: Vec<usize>,
+    /// Set while changes are one undo step ([`Document::begin_group`]).
+    group: Option<Group>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Unchanged,
+    Changed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,9 +100,14 @@ impl Document {
         selection: Range<usize>,
         kind: EditKind,
     ) {
-        if !(kind == EditKind::Typing && self.typing) {
+        let continues = match self.group {
+            Some(group) => group == Group::Changed,
+            None => kind == EditKind::Typing && self.typing,
+        };
+        if !continues {
             self.undo.push(self.snapshot());
         }
+        self.group = self.group.map(|_| Group::Changed);
         self.redo.clear();
         self.typing = kind == EditKind::Typing;
         let mut sorted: Vec<_> = changes.iter().collect();
@@ -107,6 +120,23 @@ impl Document {
         self.reversed = false;
         self.marked = None;
         self.keep_closers_on_cursor_line();
+    }
+
+    /// Makes `changes` as one undo step and selects `selection`, which is in the new text. Changes must
+    /// not overlap; their ranges are offsets before any of them.
+    pub fn apply(&mut self, changes: &[(Range<usize>, String)], selection: Range<usize>) {
+        let changes: Vec<_> = changes.iter().map(|(range, new)| (range.clone(), new.as_str())).collect();
+        self.change(&changes, selection, EditKind::Other);
+    }
+
+    /// From now on all changes are one undo step, until [`Self::end_group`].
+    pub fn begin_group(&mut self) {
+        self.group.get_or_insert(Group::Unchanged);
+    }
+
+    pub fn end_group(&mut self) {
+        self.group = None;
+        self.typing = false;
     }
 
     /// Makes changes from outside the text, such as moving a section, as one undo step. The cursor
@@ -285,6 +315,7 @@ impl Document {
         self.reversed = false;
         self.marked = None;
         self.typing = false;
+        self.group = self.group.map(|_| Group::Unchanged);
     }
 
     pub fn previous_boundary(&self, offset: usize) -> usize {
@@ -334,6 +365,21 @@ mod tests {
         assert_eq!(d.text, "");
         d.redo();
         assert_eq!(d.text, "abc");
+    }
+
+    #[test]
+    fn a_group_of_changes_is_one_undo_step() {
+        let mut d = Document::new("");
+        d.insert("a");
+        d.begin_group();
+        d.insert("b\n");
+        d.insert("c");
+        d.end_group();
+        d.insert("d");
+        d.undo();
+        assert_eq!(d.text, "ab\nc");
+        d.undo();
+        assert_eq!(d.text, "a");
     }
 
     #[test]
