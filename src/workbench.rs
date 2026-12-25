@@ -17,6 +17,7 @@
 
 mod chrome;
 mod commands;
+mod details;
 mod documents;
 mod hackmd;
 mod links;
@@ -26,6 +27,8 @@ mod page;
 mod panes;
 mod sidebar;
 mod views;
+
+pub use details::Links;
 
 pub use commands::is_available;
 pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
@@ -62,6 +65,7 @@ pub fn bind_keys(cx: &mut App) {
     sidebar::bind_keys(cx);
     panes::bind_keys(cx);
     chrome::bind_keys(cx);
+    details::bind_keys(cx);
 }
 
 /// What is typed is on disk this long after it was typed, at the latest.
@@ -139,6 +143,8 @@ pub struct Workbench {
     /// Set while a note is typed in, which hides the key hints.
     typing: Option<Task<()>>,
     tab_bars: panes::TabBars,
+    /// The note details of the panes that show them.
+    details: HashMap<PaneId, details::Details>,
     /// The title row was pressed, so moving the pointer moves the window.
     moving_window: bool,
     /// Where a dragged tab or note would go.
@@ -224,6 +230,7 @@ impl Workbench {
             leader: None,
             typing: None,
             tab_bars: Default::default(),
+            details: HashMap::new(),
             moving_window: false,
             drop_target: None,
             index,
@@ -284,6 +291,7 @@ impl Workbench {
             done.await;
             this.update(cx, |this, cx| {
                 this.indexing = None;
+                this.forget_links();
                 this.refresh_finder(cx);
             })
             .ok();

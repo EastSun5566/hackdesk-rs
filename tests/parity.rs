@@ -49,6 +49,20 @@ const NOTES: &[(&str, &str)] = &[
     ),
 ];
 
+/// A note with links to others, and slides.
+const LINKS: (&str, &str) = (
+    "Reference/Links.md",
+    "# Links\n\n[Plan](../Projects/Project%20plan.md) and [[Project plan]] and \
+     [Notes](../Ideas/Reading%20notes.md).\n",
+);
+const TALK: (&str, &str) = (
+    "Talk.md",
+    "---\ntype: slide\ntitle: A talk\n---\n\n# A talk\n\nWith **bold**, `code` and [a \
+     link](https://hackmd.io)\n\n---\n\n## Points\n\n- First\n- Second\n  - Under it\n\n1. One\n2. \
+     Two\n\n----\n\n### Below\n\n> A quote\n\n---\n\n## Code\n\n```ts\nconst next = [\"write\", \
+     \"review\"];\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n$x^2$\n",
+);
+
 struct Shots {
     cx: HeadlessAppContext,
     window: WindowHandle<Workbench>,
@@ -57,10 +71,14 @@ struct Shots {
 
 impl Shots {
     fn open(home: &Path, mode: &'static str, height: f32) -> Self {
+        Self::open_with(home, mode, height, &[])
+    }
+
+    fn open_with(home: &Path, mode: &'static str, height: f32, more: &[(&str, &str)]) -> Self {
         let folder = home.join("Studio notes");
         // November 20, 2026.
         let changed = UNIX_EPOCH + Duration::from_secs(1_795_132_800);
-        for (path, text) in NOTES {
+        for (path, text) in NOTES.iter().chain(more) {
             let path = folder.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, text).unwrap();
@@ -168,12 +186,12 @@ fn walk(mode: &'static str) {
     shots.save("11-search", AWAY);
     shots.press("escape escape");
     shots.click((150., 250.), 1);
-    shots.click((1365., 66.), 1);
+    shots.click((1329., 66.), 1);
     shots.save("12-outline", AWAY);
     drag(&mut shots.cx, shots.window, (900., 179.), &[(910., 170.), (930., 133.)]);
     shots.capture("12-outline-drag");
     release(&mut shots.cx, shots.window, (900., 179.));
-    shots.click((1365., 66.), 1);
+    shots.click((1329., 66.), 1);
     shots.press("cmd-t");
     shots.save("14-new-tab", AWAY);
     shots.press("cmd-w");
@@ -208,6 +226,36 @@ fn write_and_find(mode: &'static str) {
 #[test]
 fn draws_finding_and_completing() {
     write_and_find("light");
+}
+
+/// Note details, which list the notes that link to a note.
+fn details(mode: &'static str) {
+    let home = tempfile::tempdir().unwrap();
+    let mut shots = Shots::open_with(home.path(), mode, 900., &[LINKS, TALK]);
+    let settle = |shots: &mut Shots| {
+        // The index reads the notes, and the card slides in.
+        std::thread::sleep(Duration::from_millis(100));
+        redraw(&mut shots.cx, shots.window);
+        shots.cx.advance_clock(Duration::from_millis(300));
+        redraw(&mut shots.cx, shots.window);
+    };
+    let toggle = |w: &mut Workbench, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+        w.run("toggle-inspector", window, cx)
+    };
+    settle(&mut shots);
+    common::workbench::open_note(&mut shots.cx, shots.window, "Links");
+    common::workbench::open_note(&mut shots.cx, shots.window, "Project plan");
+    common::workbench::update(&mut shots.cx, shots.window, toggle);
+    settle(&mut shots);
+    shots.save("details-0", (1365., 66.));
+    common::workbench::open_note(&mut shots.cx, shots.window, "Release checklist");
+    shots.save("details-1", (700., 890.));
+}
+
+#[test]
+fn note_details() {
+    details("light");
+    details("dark");
 }
 
 /// The note HackDesk checks its editor with, in a tall window, one screen after the other.

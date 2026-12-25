@@ -242,15 +242,18 @@ impl Workbench {
         parent.map_or(Item::Root, Item::Folder)
     }
 
-    /// Enter: selects a folder, or shows a note.
-    fn open_at_cursor(&mut self, cx: &mut Context<Self>) {
+    /// Enter: selects a folder, or shows a note and gives it the keyboard.
+    fn open_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar.cursor.clone() {
             Item::Root => self.desk.selected_folder = None,
             Item::Folder(id) => {
                 self.desk.open_folders.insert(id.clone());
                 self.desk.selected_folder = Some(id);
             }
-            Item::Note(id) => self.preview_note(&id, cx),
+            Item::Note(id) => {
+                self.preview_note(&id, cx);
+                self.focus_content(window, cx);
+            }
         }
         cx.notify();
     }
@@ -492,7 +495,7 @@ impl Workbench {
             .on_action(cx.listener(|this, _: &TreePrevious, _, cx| this.step_cursor(-1, cx)))
             .on_action(cx.listener(|this, _: &TreeFirst, _, cx| this.move_cursor(Item::Root, cx)))
             .on_action(cx.listener(|this, _: &TreeLast, _, cx| this.step_cursor(isize::MAX, cx)))
-            .on_action(cx.listener(|this, _: &TreeOpen, _, cx| this.open_at_cursor(cx)))
+            .on_action(cx.listener(|this, _: &TreeOpen, window, cx| this.open_at_cursor(window, cx)))
             .on_action(cx.listener(|this, _: &TreeExpand, _, cx| this.expand(cx)))
             .on_action(cx.listener(|this, _: &TreeCollapse, _, cx| this.collapse(cx)))
             .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
@@ -927,9 +930,10 @@ impl Workbench {
                     this.open_note_menu(&menu, event.position, window, cx)
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.finder_selected = index;
                 this.preview_note(&open, cx);
+                this.focus_content(window, cx);
             }))
             .into_any_element()
     }

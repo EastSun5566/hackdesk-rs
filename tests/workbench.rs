@@ -3,10 +3,10 @@
 mod common;
 
 use common::workbench::{close_tabs, is_dirty, notices, open_note, read, rows, tabs, text, update};
-use common::{open_workbench, press};
+use common::{open_workbench, press, redraw};
 use gpui::{HeadlessAppContext, WindowHandle};
 use hackdesk_rs::tree::RowKind;
-use hackdesk_rs::workbench::Workbench;
+use hackdesk_rs::workbench::{Links, Workbench};
 use std::fs;
 
 const QUICK_OPEN: &str = if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" };
@@ -295,4 +295,40 @@ fn closing_the_palette_gives_the_keyboard_back_to_the_note() {
     press(&mut cx, window, QUICK_OPEN);
     press(&mut cx, window, "q escape y");
     assert_eq!(text(&mut cx, window), "yalpha");
+}
+
+#[test]
+fn note_details_list_the_notes_that_link_here() {
+    let dir = vault();
+    fs::write(dir.path().join("Links.md"), "[Plan](Plan.md)").unwrap();
+    let (mut cx, window) = open_workbench(dir.path());
+    let settled = |cx: &mut HeadlessAppContext| {
+        for _ in 0..200 {
+            redraw(cx, window);
+            if !read(cx, window, |w, _| w.is_indexing()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    settled(&mut cx);
+    let id = |cx: &mut HeadlessAppContext, title| common::workbench::note_id(cx, window, title);
+    let (plan, links) = (id(&mut cx, "Plan"), id(&mut cx, "Links"));
+    let found = |cx: &mut HeadlessAppContext, id: &str| read(cx, window, |w, _| w.links_to(id));
+    let from = Links::Found(vec![(links.clone(), "Links".into(), "Local Vault".into())]);
+    assert_eq!(found(&mut cx, &plan), from);
+    assert_eq!(found(&mut cx, &links), Links::Found(vec![]));
+
+    // Escape closes the details when the keyboard is in them, and gives it back to the note.
+    open_note(&mut cx, window, "Plan");
+    let toggle = |cx: &mut HeadlessAppContext| {
+        update(cx, window, |w, window, cx| w.run("toggle-inspector", window, cx));
+    };
+    let open = |cx: &mut HeadlessAppContext| read(cx, window, |w, _| w.details_open());
+    toggle(&mut cx);
+    assert!(open(&mut cx));
+    press(&mut cx, window, "f6 escape");
+    assert!(!open(&mut cx));
+    press(&mut cx, window, "x");
+    assert!(text(&mut cx, window).contains('x'));
 }

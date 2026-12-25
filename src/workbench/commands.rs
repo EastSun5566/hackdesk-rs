@@ -57,6 +57,7 @@ const AVAILABLE: &[&str] = &[
     "toggle-theme",
     "open-quick-open",
     "toggle-navigator",
+    "toggle-inspector",
     "toggle-key-hints",
     "refresh",
     "search-notes",
@@ -128,7 +129,7 @@ impl Workbench {
             recently_closed_tab_count: tabs.recently_closed().len(),
             pane_count: tabs.panes().len(),
             pane_zoomed: tabs.zoomed().is_some(),
-            inspector_collapsed: true,
+            inspector_collapsed: !self.details_open(),
             has_local_vault: self.root.is_some(),
             key_hints_visible: self.keyboard_navigation().key_hints_visible,
             ..Default::default()
@@ -239,6 +240,10 @@ impl Workbench {
                 if self.sidebar.collapsed && !self.editor_is_focused(window, cx) {
                     self.focus_content(window, cx);
                 }
+            }
+            "toggle-inspector" => {
+                let pane = self.desk.tabs.active_pane().id;
+                self.toggle_details(pane, window, cx);
             }
             "toggle-key-hints" => {
                 let navigation = self.keyboard_navigation();
@@ -377,6 +382,8 @@ impl Workbench {
         }
         regions.push(self.tabs_focus.clone());
         regions.extend(self.content_focus(cx));
+        let pane = self.desk.tabs.active_pane().id;
+        regions.extend(self.details.get(&pane).map(|d| d.focus.clone()));
         let at = regions.iter().position(|r| r.is_focused(window)).unwrap_or(0);
         let next = (at as isize + step).rem_euclid(regions.len() as isize) as usize;
         self.sidebar.cursor_shown = regions[next] == self.focus_handle;

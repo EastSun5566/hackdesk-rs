@@ -46,7 +46,15 @@ impl Workbench {
             .size_full()
             .child(self.render_header(pane, &tab, window, cx))
             .children(self.render_conflict(&tab, cx))
-            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(content)
+                    .children(self.render_details(pane, &tab, cx)),
+            )
             .into_any_element()
     }
 
@@ -111,6 +119,18 @@ impl Workbench {
             .child(ui::icon(save_icon, 16, save_color))
             .tooltip(ui::tooltip(tip, self.keys("save-note", cx).map(Into::into)))
             .on_click(cx.listener(move |this, _, _, cx| this.save(id, cx)));
+        let (details_icon, details_tip) = match self.shows_details(pane) {
+            true => (Icon::PanelRightClose, "Collapse note details"),
+            false => (Icon::PanelRightOpen, "Expand note details"),
+        };
+        let details = ui::icon_button(("note-details", pane.0 as usize), details_icon, 32., 16, true, cx)
+            .tooltip(ui::tooltip(details_tip, self.keys("toggle-inspector", cx).map(Into::into)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_details(pane, window, cx);
+                if this.shows_details(pane) {
+                    window.focus(&this.details[&pane].focus, cx);
+                }
+            }));
         let more = div()
             .relative()
             .child(
@@ -131,7 +151,7 @@ impl Workbench {
             .when(!shown, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
             .child(save)
             .child(self.render_outline_button(tab, cx))
-            .when(!tab.is_draft(), |d| d.child(more));
+            .when(!tab.is_draft(), |d| d.child(details).child(more));
         div()
             .group(group)
             .flex()

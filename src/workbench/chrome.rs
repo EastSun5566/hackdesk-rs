@@ -291,6 +291,8 @@ impl Workbench {
             Place::Tabs
         } else if self.finder.focus_handle(cx).is_focused(window) {
             Place::Finder
+        } else if self.details.values().any(|d| d.focus.contains_focused(window, cx)) {
+            Place::Inspector
         } else {
             Place::Navigator
         }

@@ -33,12 +33,17 @@ impl Workbench {
         let note_id = self.active_note_id()?;
         let vault_id = self.snapshot.as_ref().map(|s| s.vault_id.clone());
         let from = match &self.workspace {
-            Workspace::Local => LinkSource::Local { vault_id: vault_id.clone()?, note_id },
+            Workspace::Local => LinkSource::Local { vault_id: vault_id?, note_id },
             Workspace::Hackmd { team, .. } => LinkSource::Hackmd { team_path: team.clone(), note_id },
         };
-        match (self.index.as_ref()?.resolve_link(target, LinkKind::Url, &from)?, &self.workspace) {
-            (LinkTarget::Local { vault_id: vault, note_id, .. }, Workspace::Local) => {
-                (Some(vault) == vault_id).then_some(note_id)
+        self.note_here(self.index.as_ref()?.resolve_link(target, LinkKind::Url, &from)?)
+    }
+
+    /// The id of a note the index found, if it is in the shown workspace.
+    pub(super) fn note_here(&self, found: LinkTarget) -> Option<String> {
+        match (found, &self.workspace) {
+            (LinkTarget::Local { vault_id, note_id, .. }, Workspace::Local) => {
+                (Some(vault_id) == self.snapshot.as_ref().map(|s| s.vault_id.clone())).then_some(note_id)
             }
             (LinkTarget::Hackmd { team_path, note_id, .. }, Workspace::Hackmd { team, .. }) => {
                 (team_path == *team).then_some(note_id)

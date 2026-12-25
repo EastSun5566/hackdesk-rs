@@ -260,6 +260,8 @@ impl Workbench {
         desk.documents.retain(|key, document| {
             kept.contains(key) || matches!(document, Document::Open(Saved { sync: Sync::Saving(_), .. }))
         });
+        let panes = &self.desk.tabs;
+        self.details.retain(|pane, _| panes.pane(*pane).is_some());
         self.follow_active_tab();
         self.keep_soon(cx);
         cx.notify();
