@@ -1,0 +1,170 @@
+//! Draws the workbench over a small folder of notes, as a Mac shows it, in light and dark mode, and
+//! writes PNGs to `.local/shots/parity/`. HackDesk's own window over the same folder, at the same
+//! size, is what they should look like.
+//!
+//! Run with `cargo test --test parity`.
+
+mod common;
+
+use common::{click, hover, press, redraw, text_system};
+use gpui::{AppContext, Focusable, HeadlessAppContext, MouseButton, WindowHandle, px, size};
+use hackdesk_rs::assets::Assets;
+use hackdesk_rs::keymap::{Platform, set_platform};
+use hackdesk_rs::workbench::Workbench;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+const NOTES: &[(&str, &str)] = &[
+    (
+        "Ideas/Reading notes.md",
+        "# Reading notes\n\nShort notes collected while planning the guide.\n\n- Keep examples small and \
+         concrete.\n- Link related pages instead of repeating setup steps.\n",
+    ),
+    (
+        "Projects/Project plan.md",
+        "# Project plan\n\nA small documentation site for a fictional project.\n\n## This week\n\n- [x] Sketch \
+         the outline\n- [ ] Review the examples\n- [ ] Share the first draft\n\n## Writing principles\n\nKeep \
+         each page focused on one reader task. Use short steps and concrete examples.\n\n> Make the next \
+         action easy to find.\n\n```ts\nconst next = [\"write\", \"review\", \"share\"];\n```\n",
+    ),
+    (
+        "Projects/Release checklist.md",
+        "# Release checklist\n\nA checklist for our fictional project.\n\n## Before sharing\n\n- [x] Check the \
+         links\n- [x] Review the examples\n- [ ] Ask a friend to try the guide\n\n## Follow up\n\nCollect \
+         questions and improve the steps.\n\n:::info\nStart small. Publish when the first task is easy to \
+         finish.\n:::\n",
+    ),
+    (
+        "Reference/Writing guide.md",
+        "# Writing guide\n\nUse active sentences and keep each heading tied to one task.\n",
+    ),
+    (
+        "Welcome.md",
+        "# Welcome\n\nHello **world**, `code`, [link](https://hackmd.io) and ==mark==.\n\n| A | B |\n| --- | \
+         --- |\n| 1 | 2 |\n\n1. One\n2. Two\n",
+    ),
+];
+
+struct Shots {
+    cx: HeadlessAppContext,
+    window: WindowHandle<Workbench>,
+    mode: &'static str,
+}
+
+impl Shots {
+    fn open(home: &Path, mode: &'static str) -> Self {
+        let folder = home.join("Studio notes");
+        // November 20, 2026.
+        let changed = UNIX_EPOCH + Duration::from_secs(1_795_132_800);
+        for (path, text) in NOTES {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(changed).unwrap();
+        }
+        let settings = format!(
+            r#"{{"appearance":{{"theme":"{mode}","presetId":"hackmd-neo","customSeed":{{}}}},
+            "localVault":{{"vaults":[{{"id":"studio","path":{:?}}}],"activeVaultId":"studio"}}}}"#,
+            folder
+        );
+        std::fs::create_dir_all(home.join(".hackdesk")).unwrap();
+        std::fs::write(home.join(".hackdesk/settings.json"), settings).unwrap();
+
+        let mut cx = HeadlessAppContext::with_platform(
+            text_system(),
+            Arc::new(Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(|cx| set_platform(Platform::Mac, cx));
+        cx.update(hackdesk_rs::init);
+        let window = cx
+            .open_window(size(px(1440.), px(900.)), |window, cx| {
+                let workbench = cx.new(|cx| Workbench::new(home, None, cx));
+                window.focus(&workbench.focus_handle(cx), cx);
+                workbench
+            })
+            .unwrap();
+        redraw(&mut cx, window);
+        Self { cx, window, mode }
+    }
+
+    fn click(&mut self, at: (f32, f32), count: usize) {
+        click(&mut self.cx, self.window, at, MouseButton::Left, count);
+    }
+
+    fn right_click(&mut self, at: (f32, f32)) {
+        click(&mut self.cx, self.window, at, MouseButton::Right, 1);
+    }
+
+    fn press(&mut self, keys: &'static str) {
+        press(&mut self.cx, self.window, keys);
+    }
+
+    /// Draws the window with the pointer at `pointer`, and saves it.
+    fn save(&mut self, name: &str, pointer: (f32, f32)) {
+        hover(&mut self.cx, self.window, pointer);
+        let image = self.cx.capture_screenshot(self.window.into()).expect("headless renderer available");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local/shots/parity").join(self.mode);
+        std::fs::create_dir_all(&dir).unwrap();
+        image.save(dir.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+/// Goes through the window's parts. Rows and buttons are clicked where HackDesk has them.
+fn walk(mode: &'static str) {
+    const AWAY: (f32, f32) = (700., 890.);
+    let home = tempfile::tempdir().unwrap();
+    let mut shots = Shots::open(home.path(), mode);
+    let titles = |shots: &mut Shots| {
+        let window = shots.window;
+        shots.cx.update(|app| window.read(app).unwrap().desk.titles())
+    };
+
+    shots.click((150., 148.), 1); // Ideas. Projects opened with the note that opens by itself.
+    shots.click((150., 182.), 2); // Ideas/Reading notes
+    shots.click((150., 250.), 2); // Projects/Project plan
+    assert_eq!(titles(&mut shots), ["Project plan", "Reading notes"]);
+    shots.save("02-note", AWAY);
+    shots.click((150., 352.), 2);
+    shots.save("03-welcome", AWAY);
+    shots.click((80., 66.), 1);
+    shots.save("04-switcher", AWAY);
+    shots.press("escape");
+    shots.press("cmd-k");
+    shots.save("05-palette", AWAY);
+    shots.press("escape cmd-p");
+    shots.save("06-quick-open", AWAY);
+    shots.press("escape");
+    shots.right_click((150., 250.));
+    shots.save("07-note-menu", AWAY);
+    shots.press("escape");
+    shots.right_click((150., 216.));
+    shots.save("08-folder-menu", AWAY);
+    shots.press("escape");
+    shots.click((302., 110.), 1);
+    shots.save("10-view-options", AWAY);
+    shots.press("escape");
+    shots.click((376., 66.), 1);
+    shots.press("r e v i e w");
+    shots.save("11-search", AWAY);
+    shots.press("escape escape");
+    shots.press("cmd-t");
+    shots.save("14-new-tab", AWAY);
+    shots.press("cmd-w");
+    shots.click((150., 284.), 2);
+    shots.press("cmd-\\");
+    shots.save("15-split", AWAY);
+    shots.press("cmd-j");
+    shots.save("16-leader", AWAY);
+}
+
+#[test]
+fn light() {
+    walk("light");
+}
+
+#[test]
+fn dark() {
+    walk("dark");
+}
