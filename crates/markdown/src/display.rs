@@ -183,7 +183,14 @@ impl DisplayLine {
                         cuts.iter().copied().filter(|c| *c > range.start && *c < range.end).chain([range.end])
                     {
                         let mut style = style_at(&spans, a, shown);
-                        style.syntax = syntax;
+                        // The marks of bold and italic text look like it. HackMD's own marks look
+                        // like any text.
+                        let mark = &text[range.clone()];
+                        if syntax && !mark.is_empty() && mark.bytes().all(|c| matches!(c, b'*' | b'_')) {
+                            style.strong |= mark.len() > 1;
+                            style.emphasis |= mark.len() != 2;
+                        }
+                        style.syntax = syntax && !matches!(mark, "==" | "++" | "^" | "~" | "||");
                         out.push(&text[a..b], style);
                         a = b;
                     }
@@ -354,7 +361,7 @@ mod tests {
         let syntax: Vec<_> = d.runs.iter().map(|(len, s)| (*len, s.syntax, s.strong)).collect();
         assert_eq!(
             syntax,
-            [(2, false, false), (2, true, false), (4, false, true), (2, true, false), (2, false, false)]
+            [(2, false, false), (2, true, true), (4, false, true), (2, true, true), (2, false, false)]
         );
         for i in 0..=d.text.len() {
             assert_eq!(d.to_source(i), i);

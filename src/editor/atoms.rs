@@ -13,7 +13,7 @@ use crate::markdown::lists::BulletStyle;
 use crate::theme::{Colors, Theme};
 use gpui::{
     App, BorderStyle, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign, TextRun,
-    TransformationMatrix, Window, fill, font, point, px, quad, size, transparent_black,
+    TransformationMatrix, Window, fill, font, point, px, quad, rgb, size, transparent_black,
 };
 
 const PERSON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5" r="3"/><path d="M2.5 14.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/></svg>"##;
@@ -135,8 +135,9 @@ fn paint_checkbox(bounds: Bounds<Pixels>, checked: bool, colors: &Colors, window
         let check = bounds.inset(bounds.size.width * 0.08);
         paint_svg(check, Icon::Check.path(8), None, colors.background_default, window, cx);
     } else {
-        let ink = colors.icon_default.opacity(0.85);
-        window.paint_quad(quad(bounds, radius, colors.background_default, px(1.), ink, BorderStyle::Solid));
+        // Chromium's own colours, whatever the theme.
+        let (ink, ground) = if colors.dark { (0x858585, 0x3b3b3b) } else { (0x767676, 0xffffff) };
+        window.paint_quad(quad(bounds, radius, rgb(ground), px(1.), rgb(ink), BorderStyle::Solid));
     }
 }
 
