@@ -20,7 +20,11 @@ const HEIGHT: f32 = 256.;
 const PADDING: f32 = 6.;
 
 impl Editor {
+    /// There are none in a table's cell.
     pub(super) fn show_completions(&mut self, _: &ShowCompletions, _: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return;
+        }
         self.ask_completions(true, cx);
         cx.notify();
     }

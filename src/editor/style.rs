@@ -41,6 +41,8 @@ pub(super) struct LineStyle {
     pub align: TextAlign,
     /// The number of a line of code, and where it ends.
     pub number: Option<(u64, Pixels)>,
+    /// The size of inline code, in em. It is as large as the text around it in a table.
+    pub code_size: f32,
 }
 
 /// The corners of code panels, containers and tables.
@@ -66,6 +68,7 @@ impl LineStyle {
             rounded: (false, false),
             align: TextAlign::Left,
             number: None,
+            code_size: 0.88,
         }
     }
 
@@ -461,7 +464,7 @@ fn face(style: RunStyle, len: usize, token: Option<(Hsla, bool)>, line: &LineSty
     } else if style.highlight {
         face.boxed = boxed(colors.mark(), 3., px(0.));
     } else if style.code {
-        face.size = em * 0.88;
+        face.size = em * line.code_size;
         face.boxed = if style.muted {
             boxed(colors.background_muted.opacity(0.7), 3., px(0.))
         } else {

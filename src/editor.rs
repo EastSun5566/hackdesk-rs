@@ -14,8 +14,8 @@
 //! Each frame re-parses nothing: `analysis` is refreshed after each edit, in `analyze`.
 
 use crate::completion::Menu;
-use crate::document::Document;
 use crate::document::completions::{Host, LocalTime};
+use crate::document::{Document, EditKind};
 use crate::markdown::code::Highlighter;
 use crate::markdown::{self, Active, Analysis, Atom};
 use crate::rich::Pictures;
@@ -23,6 +23,7 @@ use crate::scrollbar::{self, scrollbar};
 use crate::theme::ActiveTheme;
 use cards::Cards;
 pub use cards::{CardSource, Embed, NoteCard};
+use cell::Cell;
 use element::EditorElement;
 use find::{CloseFind, Find, FindNext, FindPrevious, FindState};
 use gpui::{
@@ -43,6 +44,7 @@ use std::time::Duration;
 
 mod atoms;
 mod cards;
+mod cell;
 mod completions;
 mod element;
 mod find;
@@ -59,6 +61,7 @@ actions!(
         Backspace,
         Delete,
         Enter,
+        ShiftEnter,
         Left,
         Right,
         Up,
@@ -196,7 +199,7 @@ pub fn bind_keys(cx: &mut App) {
     let pick = |mac_keys: &'static str, keys: &'static str| if mac { mac_keys } else { keys };
     cx.bind_keys([
         KeyBinding::new("enter", Enter, editor),
-        KeyBinding::new("shift-enter", Enter, editor),
+        KeyBinding::new("shift-enter", ShiftEnter, editor),
         KeyBinding::new(secondary!("enter"), NewLineBelow, editor),
         KeyBinding::new("tab", Indent, editor),
         KeyBinding::new("shift-tab", Outdent, editor),
@@ -288,6 +291,8 @@ pub struct Editor {
     shown: Option<Shown>,
     /// What completions read from the app: notes, tags, the user's name, the time.
     host: HostSource,
+    /// The table cell being edited, which the selection is in.
+    cell: Option<Cell>,
     /// HackMD's decorations of each line, kept between edits.
     lines: markdown::LineCache,
 }
@@ -348,6 +353,7 @@ impl Editor {
             shown: None,
             host: Rc::new(|_| Box::new(LocalHost)),
             cards: Cards::default(),
+            cell: None,
             lines: markdown::LineCache::default(),
         };
         editor.analyze();
@@ -370,6 +376,7 @@ impl Editor {
         // Forget the code of blocks that are gone.
         self.highlighter.get_mut().keep(self.analysis.fences.len());
         self.find.refresh(&self.doc.text);
+        self.check_cell();
         // Where the source shows must fit the new text, even while the mouse is down.
         if self.revealed.is_some() {
             self.reveal();
@@ -378,7 +385,7 @@ impl Editor {
 
     /// Shows the source of what the cursor is in now.
     fn reveal(&mut self) {
-        self.revealed = Some(Active::new(self.doc.selection.clone(), &self.line_ranges));
+        self.revealed = Some(self.active());
     }
 
     /// The line that holds source offset `offset`.
@@ -404,10 +411,12 @@ impl Editor {
             cursor if cursor >= old_end => cursor - old_end + new_end,
             cursor => cursor.min(start),
         };
-        self.doc.replace(start..old_end, &text[start..new_end], crate::document::EditKind::Other);
-        self.doc.move_to(cursor, false);
         self.menu = None;
-        self.analyze();
+        self.keep_cell(|editor| {
+            editor.doc.replace(start..old_end, &text[start..new_end], EditKind::Other);
+            editor.doc.move_to(cursor, false);
+            editor.analyze();
+        });
         cx.notify();
     }
 
@@ -436,12 +445,14 @@ impl Editor {
 
     /// Undoes or redoes the last change.
     pub fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if undo {
-            self.doc.undo()
-        } else {
-            self.doc.redo()
-        }
-        self.changed(window, cx);
+        self.keep_cell(|editor| {
+            if undo {
+                editor.doc.undo()
+            } else {
+                editor.doc.redo()
+            }
+            editor.changed(window, cx);
+        });
     }
 
     /// Makes changes from outside the text, as one undo step.
@@ -453,6 +464,7 @@ impl Editor {
     /// Call after only the selection changed.
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.check_cell();
         self.follow_cursor = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -461,6 +473,13 @@ impl Editor {
     // Key actions.
 
     fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return self.delete_in_cell(self.next_in_cell(false), w, cx);
+        }
+        if let Some(table) = self.table_beside(true) {
+            self.go(table.start, false, w, cx);
+            return self.go(table.end, true, w, cx);
+        }
         let menu = self.menu.take();
         if !self.doc.delete_markup() {
             self.doc.backspace();
@@ -472,6 +491,13 @@ impl Editor {
         }
     }
     fn delete(&mut self, _: &Delete, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return self.delete_in_cell(self.next_in_cell(true), w, cx);
+        }
+        if let Some(table) = self.table_beside(false) {
+            self.go(table.start, false, w, cx);
+            return self.go(table.end, true, w, cx);
+        }
         self.doc.delete();
         self.changed(w, cx);
     }
@@ -479,35 +505,46 @@ impl Editor {
         if self.menu.is_some() {
             return self.accept(w, cx);
         }
+        if self.cell.is_some() {
+            return self.go_to_next_cell(true, w, cx);
+        }
         if !self.doc.continue_markup() {
             self.doc.new_line();
         }
         self.changed(w, cx);
     }
-    /// Edits whole lines.
+    /// Edits whole lines. Does nothing in a table's cell.
     fn edit_lines(&mut self, edit: impl FnOnce(&mut Document), w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return;
+        }
         edit(&mut self.doc);
         self.changed(w, cx);
     }
-    fn left(&mut self, _: &Left, w: &mut Window, cx: &mut Context<Self>) {
+    /// Moves the cursor by a character.
+    fn step(&mut self, forward: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return self.step_in_cell(forward, extend, w, cx);
+        }
         self.goal_x = None;
-        self.doc.left(false);
+        if forward {
+            self.doc.right(extend)
+        } else {
+            self.doc.left(extend)
+        }
         self.moved(w, cx);
+    }
+    fn left(&mut self, _: &Left, w: &mut Window, cx: &mut Context<Self>) {
+        self.step(false, false, w, cx);
     }
     fn right(&mut self, _: &Right, w: &mut Window, cx: &mut Context<Self>) {
-        self.goal_x = None;
-        self.doc.right(false);
-        self.moved(w, cx);
+        self.step(true, false, w, cx);
     }
     fn select_left(&mut self, _: &SelectLeft, w: &mut Window, cx: &mut Context<Self>) {
-        self.goal_x = None;
-        self.doc.left(true);
-        self.moved(w, cx);
+        self.step(false, true, w, cx);
     }
     fn select_right(&mut self, _: &SelectRight, w: &mut Window, cx: &mut Context<Self>) {
-        self.goal_x = None;
-        self.doc.right(true);
-        self.moved(w, cx);
+        self.step(true, true, w, cx);
     }
     fn up(&mut self, _: &Up, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.menu {
@@ -537,6 +574,9 @@ impl Editor {
     }
     /// To the edge of the row the cursor is on, or if it is there, of its line.
     fn go_row_edge(&mut self, start: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return self.go_line_edge(start, extend, w, cx);
+        }
         let cursor = self.doc.cursor();
         let line = self.doc.line_bounds(cursor);
         let edge = if start { line.start } else { line.end };
@@ -554,6 +594,9 @@ impl Editor {
     }
     /// Moves the cursor by the height of the view, which scrolls along.
     fn go_page(&mut self, down: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return;
+        }
         let Some(layout) = self.layout.clone() else { return };
         let Some((caret, row)) = layout.caret(self.doc.cursor()) else { return };
         if !extend && !self.doc.selection.is_empty() {
@@ -581,23 +624,37 @@ impl Editor {
         self.doc.move_to(offset, extend);
         self.moved(w, cx);
     }
-    /// Moves the cursor to `offset`; with `extend`, selects up to it.
+    /// Moves the cursor to `offset`, or as far as it gets in a table's cell; with `extend`, selects
+    /// up to it.
     fn go(&mut self, offset: usize, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let offset = self.cell.as_ref().map_or(offset, |c| offset.clamp(c.range.start, c.range.end));
         self.goal_x = None;
         self.doc.move_to(offset, extend);
         self.moved(w, cx);
     }
     fn delete_to(&mut self, offset: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return self.delete_in_cell(offset, w, cx);
+        }
         self.doc.delete_to(offset);
         self.changed(w, cx);
     }
     fn select_all(&mut self, _: &SelectAll, w: &mut Window, cx: &mut Context<Self>) {
-        self.doc.select_all();
+        match &self.cell {
+            Some(cell) => {
+                self.doc.selection = cell.range.clone();
+                self.doc.reversed = false;
+            }
+            None => self.doc.select_all(),
+        }
         self.moved(w, cx);
     }
-    /// Without a selection, copies the cursor's line.
+    /// Without a selection, copies the cursor's line. In a table's cell, copies nothing then.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let line = self.doc.selection.is_empty();
+        if line && self.cell.is_some() {
+            return;
+        }
         let range = if line { self.doc.selected_lines() } else { self.doc.selection.clone() };
         let text = self.doc.text[range].to_string();
         if !text.is_empty() {
@@ -607,25 +664,31 @@ impl Editor {
     }
     fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
         self.copy(&Copy, w, cx);
+        if self.cell.is_some() {
+            return self.delete_in_cell(self.doc.cursor(), w, cx);
+        }
         if self.doc.selection.is_empty() {
             self.doc.select_lines();
         }
-        self.doc.replace(self.doc.selection.clone(), "", crate::document::EditKind::Other);
+        self.doc.replace(self.doc.selection.clone(), "", EditKind::Other);
         self.changed(w, cx);
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
-        if self.doc.selection.is_empty() && self.copied_line.as_ref() == Some(&text) {
+        if self.cell.is_some() {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.replace_in_cell(self.doc.selection.clone(), &text, EditKind::Other, w, cx);
+        } else if self.doc.selection.is_empty() && self.copied_line.as_ref() == Some(&text) {
             // A line that was copied whole goes over this one.
             let start = self.doc.line_bounds(self.doc.cursor()).start;
             let cursor = self.doc.cursor() + text.len() + 1;
-            self.doc.replace(start..start, &(text + "\n"), crate::document::EditKind::Other);
+            self.doc.replace(start..start, &(text + "\n"), EditKind::Other);
             self.doc.move_to(cursor, false);
             self.changed(w, cx);
         } else if self.doc.paste_link(&text) {
             self.changed(w, cx);
         } else {
-            self.doc.replace(self.doc.selection.clone(), &text, crate::document::EditKind::Other);
+            self.doc.replace(self.doc.selection.clone(), &text, EditKind::Other);
             self.changed(w, cx);
             self.offer_paste_formats(&text, cx);
         }
@@ -666,6 +729,9 @@ impl Editor {
         let Some(layout) = self.layout.clone() else { return };
         let Some((caret, _)) = layout.caret(self.doc.cursor()) else { return };
         let x = *self.goal_x.get_or_insert(caret.x);
+        if self.cell.is_some() {
+            return self.vertical_in_cell(&layout, x, dir > 0, extend, w, cx);
+        }
         let target = layout.next_row(self.doc.cursor(), x, dir > 0);
         self.doc.move_to(target, extend);
         self.moved(w, cx);
@@ -687,19 +753,30 @@ impl Editor {
             }
             return;
         }
-        let offset = layout.offset_at(e.position);
+        if let Some(url) = layout.cell_link_at(e.position).map(|link| link.url.clone()) {
+            return cx.emit(EditorEvent::OpenLink(url));
+        }
+        let mut offset = layout.offset_at(e.position);
+        let mut extend = e.modifiers.shift;
+        let place = layout.cell_at(e.position);
+        match place.as_ref().and_then(|place| Some((place, self.click_cell(place, w, cx)?))) {
+            Some((place, same)) => {
+                offset = self.cell.as_ref().map_or(offset, |cell| cell.range.start + place.offset);
+                extend &= same;
+            }
+            None => offset = self.leave_cell(offset, w, cx),
+        }
         self.goal_x = None;
         self.selecting = true;
         match e.click_count {
             2 | 3 => {
                 let range =
                     if e.click_count == 2 { self.doc.word_at(offset) } else { self.doc.line_bounds(offset) };
-                self.doc.move_to(range.start, false);
-                self.doc.move_to(range.end, true);
+                self.go(range.start, false, w, cx);
+                self.go(range.end, true, w, cx);
             }
-            _ => self.doc.move_to(offset, e.modifiers.shift),
+            _ => self.go(offset, extend, w, cx),
         }
-        self.moved(w, cx);
         self.follow_cursor = false;
     }
 
@@ -716,7 +793,7 @@ impl Editor {
                 let mark = source.start + mark + 1;
                 let len = self.doc.text[mark..].chars().next().map_or(0, char::len_utf8);
                 let new = if checked { " " } else { "x" };
-                self.doc.replace(mark..mark + len, new, crate::document::EditKind::Other);
+                self.doc.replace(mark..mark + len, new, EditKind::Other);
                 self.doc.move_to(source.end, false);
                 self.changed(w, cx);
             }
@@ -724,6 +801,9 @@ impl Editor {
         }
     }
     fn mouse_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting && self.cell.is_some() {
+            return self.drag_in_cell(e.position, w, cx);
+        }
         if self.selecting
             && let Some(layout) = self.layout.clone()
         {
@@ -734,7 +814,8 @@ impl Editor {
         let atom = layout.and_then(|l| l.atom_at(e.position));
         let atom = atom.filter(|(a, _)| atoms::clickable(a.atom)).map(|(_, source)| source.start);
         let button = || layout?.card_at(e.position).filter(|(_, card)| card.on_button(e.position));
-        let hovered = atom.or_else(|| button().map(|(line, _)| line));
+        let link = || Some(layout?.cell_link_at(e.position)?.source);
+        let hovered = atom.or_else(|| button().map(|(line, _)| line)).or_else(link);
         if self.hovered != hovered {
             self.hovered = hovered;
             cx.notify();
@@ -872,6 +953,10 @@ impl Render for Editor {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(|this, _: &ShiftEnter, w, cx| match this.cell {
+                Some(_) => this.go_to_next_cell(false, w, cx),
+                None => this.enter(&Enter, w, cx),
+            }))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::up))
@@ -892,11 +977,18 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &PageDown, w, cx| this.go_page(true, false, w, cx)))
             .on_action(cx.listener(|this, _: &SelectPageUp, w, cx| this.go_page(false, true, w, cx)))
             .on_action(cx.listener(|this, _: &SelectPageDown, w, cx| this.go_page(true, true, w, cx)))
-            .on_action(cx.listener(|this, _: &Indent, w, cx| this.edit_lines(Document::indent, w, cx)))
-            .on_action(cx.listener(|this, _: &Outdent, w, cx| this.edit_lines(Document::outdent, w, cx)))
-            .on_action(
-                cx.listener(|this, _: &NewLineBelow, w, cx| this.edit_lines(Document::new_line_below, w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Indent, w, cx| match this.cell {
+                Some(_) => this.go_to_next_cell(true, w, cx),
+                None => this.edit_lines(Document::indent, w, cx),
+            }))
+            .on_action(cx.listener(|this, _: &Outdent, w, cx| match this.cell {
+                Some(_) => this.go_to_next_cell(false, w, cx),
+                None => this.edit_lines(Document::outdent, w, cx),
+            }))
+            .on_action(cx.listener(|this, _: &NewLineBelow, w, cx| match this.cell {
+                Some(_) => this.go_to_next_cell(true, w, cx),
+                None => this.edit_lines(Document::new_line_below, w, cx),
+            }))
             .on_action(cx.listener(|this, _: &SplitLine, w, cx| this.edit_lines(Document::split_line, w, cx)))
             .on_action(
                 cx.listener(|this, _: &MoveLinesUp, w, cx| {
@@ -927,6 +1019,9 @@ impl Render for Editor {
                 this.edit_lines(Document::toggle_block_comment, w, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectLines, w, cx| {
+                if this.cell.is_some() {
+                    return;
+                }
                 this.doc.select_lines();
                 this.moved(w, cx);
             }))
@@ -1059,6 +1154,10 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let range = self.input_range(range);
+        if self.cell.is_some() {
+            self.replace_in_cell(range, text, EditKind::Typing, w, cx);
+            return;
+        }
         // Keys typed at the selection pair brackets; an IME commit is inserted as composed.
         let typed = self.doc.marked.is_none() && range == self.doc.selection;
         self.doc.selection = range;
@@ -1084,11 +1183,17 @@ impl EntityInputHandler for Editor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = self.input_range(range);
-        self.doc.selection = range.clone();
-        self.doc.insert(text);
+        let mut range = self.input_range(range);
+        if self.cell.is_some() {
+            let Some(new) = self.replace_in_cell(range, text, EditKind::Typing, w, cx) else { return };
+            range = new;
+        } else {
+            self.doc.selection = range.clone();
+            self.doc.insert(text);
+            range.end = range.start + text.len();
+        }
         if !text.is_empty() {
-            self.doc.marked = Some(range.start..range.start + text.len());
+            self.doc.marked = Some(range.clone());
         }
         if let Some(sel) = selected {
             let base = self.doc.to_utf16(range.start);

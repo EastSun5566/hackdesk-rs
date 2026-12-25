@@ -101,10 +101,12 @@ impl Element for EditorElement {
         let atoms =
             layout.lines.iter().filter_map(|l| l.shaped.as_ref()).flat_map(|s| s.text.atoms(s.origin));
         let cards = layout.lines.iter().filter_map(|l| l.widget.as_ref()?.card()?.button());
+        let links = layout.lines.iter().filter_map(|l| l.widget.as_ref()?.grid()).flat_map(|g| g.links());
         let hitboxes = atoms
             .filter(|a| atoms::clickable(a.atom))
             .map(|a| a.bounds)
             .chain(cards)
+            .chain(links.map(|link| link.bounds))
             .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
             .collect();
         (Rc::new(layout), hitboxes)
@@ -143,8 +145,9 @@ impl Element for EditorElement {
             window.paint_quad(fill(bounds, color).corner_radii(corners));
         }
         let tinted = focused || !editor.quiet;
+        let marked = editor.cursor_outside_tables();
         let cursor_line =
-            in_view.iter().find(|l| tinted && l.source.start <= cursor && cursor <= l.source.end);
+            in_view.iter().find(|l| tinted && l.source.start <= marked && marked <= l.source.end);
         if let Some(line) = cursor_line
             && let Some(shaped) = &line.shaped
             && let Some(color) = shaped.style.active_fill(&line.info, colors)
@@ -157,7 +160,8 @@ impl Element for EditorElement {
             let bounds = Bounds::new(point(column.start, span.start), size(width, span.end - span.start));
             window.paint_quad(fill(bounds, color));
         }
-        if !selection.is_empty() {
+        let in_cell = editor.cell.is_some();
+        if !selection.is_empty() && !in_cell {
             for bounds in selected(layout, &selection, view) {
                 window.paint_quad(fill(bounds, colors.selection()));
             }
@@ -166,7 +170,7 @@ impl Element for EditorElement {
         editor.paint_shown(layout, colors, window);
         editor.paint_matches(layout, colors, window);
 
-        if focused {
+        if focused && !in_cell {
             editor.paint_brackets(layout, colors, window);
         }
 
@@ -192,7 +196,7 @@ impl Element for EditorElement {
                 }
             }
             if let Some(widget) = &line.widget {
-                paint_widget(widget, &theme, window, cx);
+                paint_widget(widget, focused.then_some(&selection), &theme, window, cx);
             }
         }
 
@@ -276,11 +280,18 @@ fn selected(layout: &Layout, selection: &Range<usize>, view: Bounds<Pixels>) -> 
     ]
 }
 
-/// Draws a table or a block's picture, or why there is no picture.
-fn paint_widget(widget: &Widget, theme: &Theme, window: &mut Window, cx: &mut App) {
+/// Draws a table or a block's picture, or why there is no picture. `selection` is for the table
+/// whose cell is being edited.
+fn paint_widget(
+    widget: &Widget,
+    selection: Option<&Range<usize>>,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let bounds = widget.bounds;
     match &widget.kind {
-        WidgetKind::Table(Some(grid)) | WidgetKind::Csv(Some(grid)) => grid.paint(window, cx),
+        WidgetKind::Table(Some(grid)) | WidgetKind::Csv(Some(grid)) => grid.paint(selection, window, cx),
         WidgetKind::Table(None) | WidgetKind::Csv(None) => {}
         WidgetKind::Picture(picture) => {
             let _ = window.paint_image(bounds, bounds, Corners::default(), picture.image.clone(), 0, false);

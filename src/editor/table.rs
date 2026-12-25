@@ -1,17 +1,18 @@
-//! Tables drawn as a grid while the cursor is outside them: GFM tables, as HackDesk's
+//! Tables drawn as a grid while the cursor is outside their source: GFM tables, as HackDesk's
 //! `hackmd-tables.ts` draws them, and ```` ```csvpreview ```` fences. A cell of a GFM table shows
 //! its Markdown with `tables::cell_line` and keeps its source range, so a click lands on the right
-//! source offset.
+//! source offset. `cell.rs` edits it there.
 //!
 //! Columns start at their widest cell (at least 8rem, or 7rem in CSV, as HackDesk's CSS sets) and
 //! stretch or shrink in proportion to fill the width; cells wrap within their column.
 
 use super::atoms;
+use super::cell;
 use super::inline::{Lines, Tools, natural_width};
 use super::style::{LineStyle, PANEL_RADIUS};
 use crate::display::{DisplayLine, Style as RunStyle};
 use crate::markdown::csv::Csv;
-use crate::markdown::{TableBlock, tables};
+use crate::markdown::{Atom, TableBlock, tables};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
     App, BorderStyle, Bounds, Corners, FontWeight, Pixels, Point, TextAlign, Window, fill, point, px, quad,
@@ -20,31 +21,36 @@ use gpui::{
 use std::ops::Range;
 
 /// What a grid shows.
-#[derive(Clone, Copy)]
 pub(super) enum Table<'a> {
-    /// A GFM table, and the note's text.
-    Markdown(&'a TableBlock, &'a str),
+    Markdown {
+        table: &'a TableBlock,
+        /// The note's text.
+        text: &'a str,
+        edited: Option<&'a cell::Cell>,
+        /// The input method's composition in the edited cell.
+        marked: Option<Range<usize>>,
+    },
     Csv(&'a Csv),
 }
 
 impl Table<'_> {
     fn has_header(&self) -> bool {
         match self {
-            Table::Markdown(..) => true,
+            Table::Markdown { .. } => true,
             Table::Csv(csv) => csv.header.is_some(),
         }
     }
 
     fn min_column(&self) -> Pixels {
         match self {
-            Table::Markdown(..) => px(128.),
+            Table::Markdown { .. } => px(128.),
             Table::Csv(_) => px(112.),
         }
     }
 
     fn row_count(&self) -> usize {
         match self {
-            Table::Markdown(table, _) => table.rows.len(),
+            Table::Markdown { table, .. } => table.rows.len(),
             Table::Csv(csv) => csv.rows.len() + usize::from(csv.header.is_some()),
         }
     }
@@ -52,9 +58,17 @@ impl Table<'_> {
     /// Every cell's text and, in a GFM table, where it is in the source.
     fn cells(&self) -> Vec<Vec<(DisplayLine, Range<usize>)>> {
         match self {
-            Table::Markdown(table, text) => {
-                let cell = |c: &Range<usize>| (tables::cell_line(&text[c.clone()]), c.clone());
-                table.rows.iter().map(|row| row.iter().map(cell).collect()).collect()
+            Table::Markdown { table, text, edited, .. } => {
+                let cell = |r: usize, c: usize, range: &Range<usize>| {
+                    // While it is edited, spaces at its ends are part of it.
+                    let edited = edited.filter(|cell| (cell.row, cell.column) == (r, c));
+                    let range = edited.map_or(range, |cell| &cell.range).clone();
+                    (tables::cell_line(&text[range.clone()]), range)
+                };
+                let row = |(r, row): (usize, &Vec<Range<usize>>)| {
+                    row.iter().enumerate().map(|(c, range)| cell(r, c, range)).collect()
+                };
+                table.rows.iter().enumerate().map(row).collect()
             }
             Table::Csv(csv) => {
                 let plain = |cell: &String| {
@@ -74,9 +88,12 @@ impl Table<'_> {
 
     fn cell_style(&self, row: usize, theme: &Theme) -> LineStyle {
         let mut style = LineStyle::body(theme);
+        if let Table::Markdown { .. } = self {
+            style.code_size = 1.;
+        }
         // In rem, so it does not grow with the note's text.
         (style.left, style.top) = match self {
-            Table::Markdown(..) => (px(9.6), px(7.2)),
+            Table::Markdown { .. } => (px(9.6), px(7.2)),
             Table::Csv(_) => (px(9.28), px(6.72)),
         };
         if row == 0 && self.has_header() {
@@ -108,9 +125,54 @@ pub(super) struct Cell {
 }
 
 impl Cell {
+    /// The height its own text takes. Its row is as high as the highest cell.
+    fn own_height(&self) -> Pixels {
+        self.text.height + self.style.top * 2.
+    }
+
     fn text_origin(&self) -> Point<Pixels> {
         self.bounds.origin + padding(&self.style)
     }
+
+    /// The source offset nearest to a window position.
+    pub fn offset_at(&self, p: Point<Pixels>) -> usize {
+        self.source.start + self.display.to_source(self.text.offset_at(p - self.text_origin()))
+    }
+
+    fn to_display(&self, offset: usize) -> usize {
+        self.display.to_display(offset - self.source.start)
+    }
+
+    /// The top-left of the cursor at source offset `offset`, and its height.
+    pub fn caret(&self, offset: usize) -> (Point<Pixels>, Pixels) {
+        let (p, height) = self.text.caret(self.to_display(offset));
+        (self.text_origin() + p, height)
+    }
+
+    /// The boxes around the text of a range of the source.
+    pub fn spans(&self, range: &Range<usize>) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
+        let origin = self.text_origin();
+        let shown = self.to_display(range.start)..self.to_display(range.end);
+        self.text.spans(shown).map(move |b| Bounds::new(origin + b.origin, b.size))
+    }
+
+    /// The offset one row above the one at `offset` (`down` false) or below it, nearest to window
+    /// position `x`. `None` if there is no such row.
+    pub fn next_row(&self, offset: usize, x: Pixels, down: bool) -> Option<usize> {
+        let row = self.text.row_of(self.to_display(offset));
+        let row = if down { row + 1 } else { row.checked_sub(1)? };
+        let at =
+            (row < self.text.row_count()).then(|| self.text.offset_in_row(row, x - self.text_origin().x));
+        Some(self.source.start + self.display.to_source(at?))
+    }
+}
+
+/// The arrow after a link in a cell.
+pub(super) struct CellLink {
+    pub url: String,
+    pub bounds: Bounds<Pixels>,
+    /// Where the link's cell is in the source, and which of its links it is: a key for hovering.
+    pub source: usize,
 }
 
 pub(super) struct Grid {
@@ -118,6 +180,9 @@ pub(super) struct Grid {
     /// Row by row, header first.
     pub cells: Vec<Vec<Cell>>,
     header: bool,
+    /// The row and column of the cell being edited.
+    edited: Option<(usize, usize)>,
+    links: Vec<CellLink>,
 }
 
 /// The space around a cell's text.
@@ -152,7 +217,14 @@ impl Grid {
         let total: Pixels = natural.iter().copied().sum();
         let scale = if total > px(0.) { inner / total } else { 1. };
 
+        let (note, edited, marked) = match &table {
+            Table::Markdown { text, edited, marked, .. } => {
+                (*text, edited.map(|cell| (cell.row, cell.column)), marked.clone())
+            }
+            Table::Csv(_) => ("", None, None),
+        };
         let mut cells = Vec::new();
+        let mut links = Vec::new();
         let mut y = origin.y + RULE;
         for (r, row) in rows.into_iter().enumerate() {
             let mut x = origin.x + RULE;
@@ -161,9 +233,25 @@ impl Grid {
                 let style = table.cell_style(r, theme);
                 let width = natural[c] * scale;
                 let room = (width - style.left * 2.).max(px(1.));
-                let text = Lines::new(&display, &style, room, None, &[], tools, window);
+                let marked = marked.as_ref().filter(|_| edited == Some((r, c))).map(|m| {
+                    let shown =
+                        |at: usize| display.to_display(at.clamp(source.start, source.end) - source.start);
+                    shown(m.start)..shown(m.end)
+                });
+                let text = Lines::new(&display, &style, room, marked, &[], tools, window);
                 let bounds = Bounds::new(point(x, y), size(width, text.height + style.top * 2.));
-                laid.push(Cell { bounds, text, display, style, source });
+                let cell = Cell { bounds, text, display, style, source };
+                if cell.text.atoms(cell.text_origin()).next().is_some() {
+                    let urls = tables::cell_links(&note[cell.source.clone()]);
+                    let arrows = cell.text.atoms(cell.text_origin());
+                    links.extend(arrows.filter_map(|arrow| {
+                        let Atom::OpenLink(i) = arrow.atom else { return None };
+                        let url = urls.get(i as usize)?.to_string();
+                        let source = cell.source.start + i as usize;
+                        Some(CellLink { url, bounds: arrow.bounds, source })
+                    }));
+                }
+                laid.push(cell);
                 x += width;
             }
             let height = laid.iter().map(|c| c.bounds.size.height).fold(px(0.), Pixels::max);
@@ -173,16 +261,38 @@ impl Grid {
             y += height + RULE;
             cells.push(laid);
         }
-        Self { bounds: Bounds::new(origin, size(width, y - origin.y)), cells, header: table.has_header() }
+        let bounds = Bounds::new(origin, size(width, y - origin.y));
+        Self { bounds, cells, header: table.has_header(), edited, links }
+    }
+
+    /// The row, the column and the offset in the cell's source that a click at `p` means, if it is
+    /// on a cell. Below the cell's text, that is its end.
+    pub fn cell_at(&self, p: Point<Pixels>) -> Option<(usize, usize, usize)> {
+        self.cells.iter().enumerate().find_map(|(r, row)| {
+            let c = row.iter().position(|cell| cell.bounds.contains(&p))?;
+            let cell = &row[c];
+            let below = p.y >= cell.bounds.top() + cell.own_height();
+            Some((r, c, if below { cell.source.len() } else { cell.offset_at(p) - cell.source.start }))
+        })
     }
 
     /// The source offset a click at `p` means, if it is on a cell. Only for a GFM table.
     pub fn offset_at(&self, p: Point<Pixels>) -> Option<usize> {
-        let cell = self.cells.iter().flatten().find(|c| c.bounds.contains(&p))?;
-        Some(cell.source.start + cell.display.to_source(cell.text.offset_at(p - cell.text_origin())))
+        let (row, column, offset) = self.cell_at(p)?;
+        Some(self.cells[row][column].source.start + offset)
     }
 
-    pub fn paint(&self, window: &mut Window, cx: &mut App) {
+    pub fn edited(&self) -> Option<&Cell> {
+        let (row, column) = self.edited?;
+        self.cells.get(row)?.get(column)
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = &CellLink> {
+        self.links.iter()
+    }
+
+    /// `selection` is the one in the cell being edited, while the editor has the keyboard.
+    pub fn paint(&self, selection: Option<&Range<usize>>, window: &mut Window, cx: &mut App) {
         let theme = cx.theme().clone();
         let colors = &theme.colors;
         let frame = self.bounds;
@@ -213,11 +323,24 @@ impl Grid {
             colors.border_default,
             BorderStyle::Solid,
         ));
+        if let Some((cell, selection)) = self.edited().zip(selection) {
+            let last = self.cells[0].len() - 1;
+            let rule = if self.edited.is_some_and(|(_, column)| column == last) { px(0.) } else { RULE };
+            let inside = size(cell.bounds.size.width - rule, cell.own_height());
+            let bounds = Bounds::new(cell.bounds.origin, inside);
+            let (tint, ring) = (colors.background_selected.opacity(0.36), colors.focus_ring);
+            window.paint_quad(quad(bounds, px(0.), tint, px(2.), ring, BorderStyle::Solid));
+            for bounds in cell.spans(selection) {
+                window.paint_quad(fill(bounds, colors.selection()));
+            }
+        }
+        let pointer = window.mouse_position();
         for cell in self.cells.iter().flatten() {
             let origin = cell.text_origin();
             cell.text.paint(origin, window, cx);
             for atom in cell.text.atoms(origin) {
-                atoms::paint(&atom, &cell.style, false, &theme, window, cx);
+                let hovered = atom.bounds.contains(&pointer);
+                atoms::paint(&atom, &cell.style, hovered, &theme, window, cx);
             }
         }
     }

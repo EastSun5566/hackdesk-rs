@@ -4,6 +4,7 @@
 //! Ported from the model helpers in HackDesk's `hackmd-tables.ts`.
 
 use crate::display::{DisplayLine, Piece, Style};
+use crate::{Atom, Replacement};
 use fancy_regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -46,11 +47,12 @@ pub fn split_row_cells(line: &str) -> Vec<String> {
     cells
 }
 
-/// The byte ranges of a row's cells, trimmed, split as `split_row_cells` splits them.
+/// The byte ranges of a row's cells, trimmed, split as `split_row_cells` splits them. An empty cell
+/// is where its text would start.
 ///
 /// ```
 /// use hackdesk_markdown::tables::row_cell_ranges;
-/// assert_eq!(row_cell_ranges("| a |  | b \\| c |"), [2..3, 7..7, 9..15]);
+/// assert_eq!(row_cell_ranges("| a |  | b \\| c |"), [2..3, 6..6, 9..15]);
 /// ```
 pub fn row_cell_ranges(line: &str) -> Vec<Range<usize>> {
     let mut from = line.len() - line.trim_start().len();
@@ -63,8 +65,11 @@ pub fn row_cell_ranges(line: &str) -> Vec<Range<usize>> {
     }
     let trim = |r: Range<usize>| {
         let cell = &line[r.clone()];
-        let start = r.start + cell.len() - cell.trim_start().len();
-        start..start.max(r.start + cell.trim_end().len())
+        if cell.trim().is_empty() {
+            let start = r.start + cell.chars().next().map_or(0, char::len_utf8);
+            return start..start;
+        }
+        r.start + cell.len() - cell.trim_start().len()..r.start + cell.trim_end().len()
     };
     let mut cells = Vec::new();
     let mut start = from;
@@ -86,24 +91,37 @@ pub fn row_cell_ranges(line: &str) -> Vec<Range<usize>> {
 }
 
 /// How a cell's Markdown is drawn in the table widget, as HackDesk draws it: inline code, links,
-/// bold, strikethrough and italic, with their markers hidden. A link shows its text.
+/// bold, strikethrough and italic, with their markers hidden. A link shows its text and, if it is a
+/// web or mail address, an arrow that opens it: `Atom::OpenLink`, an index in [`cell_links`].
+///
+/// An escaped pipe is drawn as `|`, as it is on hackmd.io. HackDesk shows its backslash until the
+/// cell is edited.
 ///
 /// ```
 /// use hackdesk_markdown::tables::cell_line;
-/// assert_eq!(cell_line("**a** [docs](https://x.io)").text, "a docs");
+/// assert_eq!(cell_line("**a** [plan](plan.md) \\| b").text, "a plan | b");
 /// ```
 pub fn cell_line(raw: &str) -> DisplayLine {
     let mut out = DisplayLine::default();
-    let keep = |out: &mut DisplayLine, range: Range<usize>, style: Style| {
-        let start = out.text.len();
-        out.push(&raw[range.clone()], style);
-        out.pieces.push(Piece { source: range, display: start..out.text.len(), kept: true });
-    };
     let hide = |out: &mut DisplayLine, range: Range<usize>| {
         let at = out.text.len();
         out.pieces.push(Piece { source: range, display: at..at, kept: false });
     };
+    let keep = |out: &mut DisplayLine, range: Range<usize>, style: Style| {
+        let mut from = range.start;
+        let pipes = raw[range.clone()].match_indices("\\|").map(|(at, _)| range.start + at);
+        for end in pipes.chain([range.end]) {
+            let start = out.text.len();
+            out.push(&raw[from..end], style);
+            out.pieces.push(Piece { source: from..end, display: start..out.text.len(), kept: true });
+            if end < range.end {
+                hide(out, end..end + 1);
+            }
+            from = end + 1;
+        }
+    };
     let mut cursor = 0;
+    let mut links = 0;
     while let Some(token) = next_cell_token(raw, cursor) {
         if token.start > cursor {
             keep(&mut out, cursor..token.start, Style::default());
@@ -111,6 +129,13 @@ pub fn cell_line(raw: &str) -> DisplayLine {
         hide(&mut out, token.start..token.text.start);
         keep(&mut out, token.text.clone(), token.style);
         hide(&mut out, token.text.end..token.end);
+        if token.address(raw).is_some() {
+            let start = out.text.len();
+            out.push_replacement(Replacement::Atom(Atom::OpenLink(links)));
+            links += 1;
+            let display = start..out.text.len();
+            out.pieces.push(Piece { source: token.end..token.end, display, kept: false });
+        }
         cursor = token.end;
     }
     if cursor < raw.len() {
@@ -119,11 +144,31 @@ pub fn cell_line(raw: &str) -> DisplayLine {
     out
 }
 
+/// The web and mail addresses a cell links to, in order.
+pub fn cell_links(raw: &str) -> Vec<&str> {
+    let mut cursor = 0;
+    let tokens = std::iter::from_fn(|| {
+        let token = next_cell_token(raw, cursor)?;
+        cursor = token.end;
+        Some(token)
+    });
+    tokens.filter_map(|token| token.address(raw)).collect()
+}
+
 struct CellToken {
     start: usize,
     end: usize,
     text: Range<usize>,
     style: Style,
+}
+
+impl CellToken {
+    /// Where the link leads, if it is a web or mail address.
+    fn address<'a>(&self, raw: &'a str) -> Option<&'a str> {
+        // What is hidden after a link's text is `](address)`.
+        let url = raw[self.text.end..self.end].strip_prefix("](")?.strip_suffix(')')?;
+        crate::safe_external_link(url).filter(|_| self.style.link)
+    }
 }
 
 /// The earliest inline token at or after `from`. On a tie the first pattern wins.
@@ -182,24 +227,66 @@ pub fn serialize_table(table: &Table) -> String {
     lines.join("\n")
 }
 
-/// The widget shows header-width rows without the delimiter. An edit puts the shown cells over the
-/// table's current source, which keeps column alignment and cells beyond the header.
-pub fn merge_shown_cells(source: Option<&Table>, shown: Table) -> Table {
-    let Some(source) = source else {
-        return shown;
+/// A table's source after an edit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edited {
+    pub source: String,
+    /// Where the edited cell is in it, spaces at the cell's ends included.
+    pub cell: Range<usize>,
+    /// Where the new text is in it.
+    pub new: Range<usize>,
+}
+
+/// Makes the cell at `row` (0 is the header) and `column` of the table `source` hold `text` with
+/// `new` in the middle, and writes the whole table again. Column alignment, the lines' indents and
+/// cells beyond the header stay. `None` if `source` has no such cell.
+///
+/// ```
+/// use hackdesk_markdown::tables::edit_cell;
+/// let edited = edit_cell("|a|b|\n|-|-|\n|1|", 1, 1, ["x", "|", ""]).unwrap();
+/// assert_eq!(edited.source, "| a | b |\n| - | - |\n| 1 | x\\| |");
+/// assert_eq!(&edited.source[edited.new], "\\|");
+/// ```
+pub fn edit_cell(source: &str, row: usize, column: usize, text: [&str; 3]) -> Option<Edited> {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let mut table = parse_table(&lines)?;
+    if column >= table.header.len() {
+        return None;
+    }
+    let cells = if row == 0 { &mut table.header } else { table.rows.get_mut(row - 1)? };
+    cells.resize(cells.len().max(column + 1), String::new());
+    cells[column] = text.concat();
+    // Escaping looks at one character back only, so what comes before is written the same alone.
+    let [start, end] = [text[..1].concat(), text[..2].concat()].map(|t| escape_cell(&t).len());
+    let len = escape_cell(&cells[column]).len();
+    let source = write_like(&table, &lines);
+    let line = if row == 0 { 0 } else { row + 1 };
+    let line_start = source.split('\n').take(line).map(|l| l.len() + 1).sum::<usize>();
+    let slot = row_cell_ranges(source.split('\n').nth(line)?).get(column)?.start;
+    // Spaces typed at the start of the cell are part of it, though not of its trimmed range.
+    let written = escape_cell(&text.concat());
+    let spaces = if written.trim().is_empty() { 0 } else { written.len() - written.trim_start().len() };
+    let at = line_start + slot - spaces;
+    Some(Edited { source, cell: at..at + len, new: at + start..at + end })
+}
+
+/// The table `source` with an empty row at its end.
+pub fn add_row(source: &str) -> Option<String> {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let mut table = parse_table(&lines)?;
+    table.rows.push(vec![String::new(); table.header.len()]);
+    Some(write_like(&table, &lines))
+}
+
+/// Writes `table` with the indents of the lines it had. More lines get the last one's.
+fn write_like(table: &Table, lines: &[&str]) -> String {
+    let written = serialize_table(table);
+    let indent = |n: usize| {
+        let line = lines[n.min(lines.len() - 1)];
+        &line[..line.len() - line.trim_start().len()]
     };
-    let rows = shown
-        .rows
-        .into_iter()
-        .enumerate()
-        .map(|(i, mut row)| {
-            if let Some(extra) = source.rows.get(i).and_then(|r| r.get(row.len()..)) {
-                row.extend_from_slice(extra);
-            }
-            row
-        })
-        .collect();
-    Table { header: shown.header, delimiter: source.delimiter.clone(), rows }
+    let lines: Vec<_> = written.split('\n').enumerate().map(|(n, l)| format!("{}{l}", indent(n))).collect();
+    lines.join("\n")
 }
 
 /// A cell on one line, with its pipes escaped.
@@ -280,20 +367,34 @@ mod tests {
         );
     }
 
-    // Added in the port: an edit round-trips through the source table.
+    // Added in the port: an edit keeps what the grid does not show.
     #[test]
-    fn merges_shown_cells_over_the_source() {
-        let source = parse_table(&["| A | B |", "| :- | -: |", "| 1 | 2 | extra |"]).unwrap();
-        let shown = Table {
-            header: strings(&["A", "B"]),
-            delimiter: vec![],
-            rows: vec![strings(&["one\ntwo", "2"])],
-        };
-        assert_eq!(
-            serialize_table(&merge_shown_cells(Some(&source), shown)),
-            ["| A | B |", "| :- | -: |", "| one two | 2 | extra |"].join("\n")
-        );
-        assert_eq!(parse_table(&["| A |"]), None);
+    fn an_edit_keeps_alignment_indents_and_extra_cells() {
+        let source = "  | A | B |\n  | :- | -: |\n  | 1 | 2 | extra |\n  | short |";
+        let edit = |row, column, text| edit_cell(source, row, column, text).unwrap();
+        let one = edit(1, 0, ["one", " ", ""]);
+        assert_eq!(one.source, "  | A | B |\n  | :- | -: |\n  | one  | 2 | extra |\n  | short |  |");
+        assert_eq!((&one.source[one.cell], one.new.len()), ("one ", 1));
+        // A cell its row lacks, a header, and spaces at the start.
+        let added = edit(2, 1, ["", "x", ""]);
+        assert!(added.source.ends_with("| short | x |"));
+        assert_eq!((added.cell.clone(), added.source.len()), (added.new, added.cell.end + 2));
+        let header = edit(0, 1, [" ", "|", "B"]);
+        assert!(header.source.starts_with("  | A |  \\|B |\n"));
+        assert_eq!((&header.source[header.cell], &header.source[header.new]), (" \\|B", "\\|"));
+        let blank = edit(1, 1, ["", " ", ""]);
+        assert_eq!((&blank.source[blank.cell], blank.new.len()), (" ", 1));
+        assert_eq!(edit_cell(source, 1, 2, ["", "", ""]), None);
+        assert_eq!(edit_cell("| A |", 0, 0, ["", "", ""]), None);
+        assert!(add_row(source).unwrap().ends_with("  | short |  |\n  |  |  |"));
+    }
+
+    #[test]
+    fn a_cells_links_open_web_and_mail_addresses() {
+        let raw = "[a](https://a.io) [b](b.md) `[c](https://c.io)` [d](mailto:d@d.io)";
+        assert_eq!(cell_links(raw), ["https://a.io", "mailto:d@d.io"]);
+        let atoms: Vec<_> = cell_line(raw).runs.iter().filter_map(|(_, style)| style.atom).collect();
+        assert_eq!(atoms, [Atom::OpenLink(0), Atom::OpenLink(1)]);
     }
 
     /// The drawn text of each styled run of a cell.
@@ -319,7 +420,7 @@ mod tests {
         assert_eq!(styled(raw, |s| s.strikethrough), ["gone"]);
         assert_eq!(styled(raw, |s| s.code), ["code"]);
         assert_eq!(styled(raw, |s| s.link), ["docs"]);
-        assert_eq!(cell_line(raw).text, "strong em gone code docs");
+        assert_eq!(cell_line(raw).text, "strong em gone code docs\u{fffc}");
     }
 
     // Added in the port: every drawn offset maps back into the cell's source.

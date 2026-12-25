@@ -7,10 +7,11 @@
 use super::Editor;
 use super::cards;
 use super::cards::Card;
+use super::cell::Place;
 use super::images::Figure;
 use super::inline::{Lines, PlacedAtom, Tools};
 use super::style::{LineStyle, PANEL_GAP, token_ink};
-use super::table::{Grid, Table};
+use super::table::{self, CellLink, Grid, Table};
 use crate::display::{DisplayLine, Piece, Style as RunStyle};
 use crate::markdown::code::LineRole;
 use crate::markdown::hfm::BlockKind;
@@ -99,6 +100,8 @@ impl Heights {
 pub struct Layout {
     pub(super) bounds: Bounds<Pixels>,
     pub(super) lines: Vec<LaidLine>,
+    /// The line with the table whose cell is being edited.
+    edited: Option<usize>,
 }
 
 impl Layout {
@@ -122,7 +125,10 @@ impl Layout {
         if heights.width != width || heights.by_key.len() > 4 * sources.len() + 64 {
             *heights = Heights { width, by_key: HashMap::new() };
         }
-        let cursor_line = editor.line_of(editor.doc.cursor());
+        let cursor_line = editor.line_of(editor.cursor_outside_tables());
+        let edited = editor.cell.as_ref();
+        let edits = |table: &Range<usize>| edited.is_some_and(|cell| cell.table == table.start);
+        let mut edited_line = None;
 
         // For each line, the table or other block it is part of.
         let mut block_of = vec![None; sources.len()];
@@ -159,7 +165,8 @@ impl Layout {
                 let top = y + WIDGET_GAP;
                 let known = heights.by_key.get(&key).copied();
                 let estimate = known.unwrap_or_else(|| table.estimate_height(theme));
-                let grid = (top + estimate > visible.start && top < visible.end)
+                let edit = matches!(table, Table::Markdown { edited: Some(_), .. });
+                let grid = (edit || top + estimate > visible.start && top < visible.end)
                     .then(|| Grid::new(table, point(origin.x, top), width, tools, window));
                 let height = grid.as_ref().map_or(estimate, |g| g.bounds.size.height);
                 if grid.is_some() {
@@ -171,9 +178,15 @@ impl Layout {
             // A table is a grid, and a diagram or formula a picture, unless the cursor is in it. Their
             // lines take no height; the widget hangs under the last one.
             let replaced = match (table_of[n], block_of[n]) {
-                (Some(t), _) if !being_edited(&t.lines) => {
-                    let widget = (n + 1 == t.lines.end).then(|| {
-                        let (grid, bounds, cursor) = grid(Table::Markdown(t, text), t.lines.start, window);
+                (Some(table), _) if edits(&table.lines) || !being_edited(&table.lines) => {
+                    let widget = (n + 1 == table.lines.end).then(|| {
+                        let edited = edited.filter(|_| edits(&table.lines));
+                        if edited.is_some() {
+                            edited_line = Some(n);
+                        }
+                        let marked = edited.and(editor.doc.marked.clone());
+                        let shown = Table::Markdown { table, text, edited, marked };
+                        let (grid, bounds, cursor) = grid(shown, table.lines.start, window);
                         Widget { kind: WidgetKind::Table(grid), bounds, cursor, below: WIDGET_GAP }
                     });
                     Some(widget)
@@ -272,7 +285,28 @@ impl Layout {
             }
             lines.push(LaidLine { source, info, shown, top, height, shaped, widget });
         }
-        Self { bounds: Bounds::new(origin, size(width, y - origin.y)), lines }
+        Self { bounds: Bounds::new(origin, size(width, y - origin.y)), lines, edited: edited_line }
+    }
+
+    /// The table cell being edited.
+    pub(super) fn edited(&self) -> Option<&table::Cell> {
+        self.lines[self.edited?].widget.as_ref()?.grid()?.edited()
+    }
+
+    /// The cell of a GFM table under a window position.
+    pub(super) fn cell_at(&self, p: Point<Pixels>) -> Option<Place> {
+        let n = self.lines.partition_point(|l| l.bottom() <= p.y);
+        let line = self.lines.get(n)?;
+        let WidgetKind::Table(Some(grid)) = &line.widget.as_ref()?.kind else { return None };
+        let (row, column, offset) = grid.cell_at(p)?;
+        // The delimiter row is not in the grid.
+        Some(Place { table: n + 1 - (grid.cells.len() + 1), row, column, offset })
+    }
+
+    /// The arrow of a link in a table under a window position.
+    pub(super) fn cell_link_at(&self, p: Point<Pixels>) -> Option<&CellLink> {
+        let n = self.lines.partition_point(|l| l.bottom() <= p.y);
+        self.lines.get(n)?.widget.as_ref()?.grid()?.links().find(|link| link.bounds.contains(&p))
     }
 
     /// The index of the line that holds source offset `offset`.
@@ -282,6 +316,12 @@ impl Layout {
 
     /// The top-left of the cursor at `offset`, and its height.
     pub(super) fn caret(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
+        if let Some(cell) = self.edited()
+            && cell.source.start <= offset
+            && offset <= cell.source.end
+        {
+            return Some(cell.caret(offset));
+        }
         let line = self.lines.get(self.line_at(offset))?;
         let shaped = line.shaped.as_ref()?;
         let (p, height) = shaped.text.caret(shaped.display.to_display(offset - line.source.start));
@@ -387,6 +427,13 @@ impl Layout {
 }
 
 impl Widget {
+    pub(super) fn grid(&self) -> Option<&Grid> {
+        match &self.kind {
+            WidgetKind::Table(grid) | WidgetKind::Csv(grid) => grid.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn card(&self) -> Option<&Card> {
         match &self.kind {
             WidgetKind::Card(card) => Some(card),

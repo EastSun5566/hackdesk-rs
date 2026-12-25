@@ -201,7 +201,7 @@ impl DisplayLine {
         out
     }
 
-    fn push_replacement(&mut self, with: Replacement) {
+    pub(crate) fn push_replacement(&mut self, with: Replacement) {
         let atom = |atom| Style { atom: Some(atom), ..Default::default() };
         match with {
             Replacement::Text(text) => self.push(text, Style::default()),

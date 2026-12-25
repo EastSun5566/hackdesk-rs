@@ -65,6 +65,11 @@ const CARDS: (&str, &str) = (
     "Cards.md",
     "# Cards\n\nBefore\n\n{%hackmd @ada/plan %}\n\n{%preview https://example.com/a/page %}\nAfter\n",
 );
+const TABLE: (&str, &str) = (
+    "Table.md",
+    "Before\n\n| Name | Notes | N |\n| :--- | --- | ---: |\n| **Bold** one | see \
+     [docs](https://example.com) now | 1 |\n| `code` |  | 2 |\n| short |\n\nAfter\n",
+);
 const TALK: (&str, &str) = (
     "Talk.md",
     "---\ntype: slide\ntitle: A talk\n---\n\n# A talk\n\nWith **bold**, `code` and [a \
@@ -296,6 +301,21 @@ fn a_note_changed_on_disk() {
         shots.save("32-compare", away);
         shots.click((1264., 361.), 1);
         shots.save("32-compare-plain", away);
+    }
+}
+
+#[test]
+fn edits_table_cells() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[TABLE]);
+        common::workbench::open_note(&mut shots.cx, shots.window, "Table");
+        let away = (700., 890.);
+        shots.save("33-table", away);
+        shots.click((911., 230.), 1);
+        shots.save("33-table-cell", away);
+        shots.press("end space a n d space space | space m o r e");
+        shots.save("33-table-typed", away);
     }
 }
 
