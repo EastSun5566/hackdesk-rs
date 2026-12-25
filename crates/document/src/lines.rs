@@ -9,7 +9,7 @@ const INDENT: &str = "  ";
 const COMMENT: (&str, &str) = ("<!--", "-->");
 
 /// Where `offset` is after `changes`. Text inserted right there goes before it.
-fn after(changes: &[(Range<usize>, &str)], offset: usize) -> usize {
+fn moved(changes: &[(Range<usize>, &str)], offset: usize) -> usize {
     let mut to = offset as isize;
     for (range, new) in changes {
         if range.end <= offset {
@@ -46,7 +46,7 @@ impl Document {
 
     /// Makes changes and selects the text that was selected before, wherever it went.
     fn change_around(&mut self, changes: &[(Range<usize>, &str)]) {
-        let selection = after(changes, self.selection.start)..after(changes, self.selection.end);
+        let selection = moved(changes, self.selection.start)..moved(changes, self.selection.end);
         self.change_selected(changes, selection);
     }
 
@@ -233,14 +233,14 @@ impl Document {
         let changes = changes.each_ref().map(|(range, new)| (range.clone(), new.as_str()));
         // The end of the selection stays inside the comment.
         let end = after_open(&changes, self.selection.end);
-        let start = after(&changes, self.selection.start);
+        let start = moved(&changes, self.selection.start);
         self.change_selected(&changes, start.min(end)..end);
     }
 }
 
 /// Where `offset` is after a comment's marks change, before the closing one.
 fn after_open(changes: &[(Range<usize>, &str); 2], offset: usize) -> usize {
-    after(&changes[..1], offset).min(after(&changes[..1], changes[1].0.start))
+    moved(&changes[..1], offset).min(moved(&changes[..1], changes[1].0.start))
 }
 
 #[cfg(test)]
