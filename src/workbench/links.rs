@@ -1,6 +1,7 @@
 //! The links of a note: opening them as hackmd.io would, and what the editor asks to complete and
 //! describe them. A note HackDesk knows opens in a tab, and anything else in the browser.
 
+use super::book::ChapterLink;
 use super::{ToastKind, Workbench, Workspace};
 use crate::document::completions::{Host, LocalTime, NoteCandidate};
 use crate::editor::{Embed, NoteCard, local_time};
@@ -32,6 +33,18 @@ fn names(note: &crate::hackmd::Note) -> HackmdNoteNames<'_> {
 impl Workbench {
     /// Opens what a link, or the card of an embedded note, in the active tab's note leads to.
     pub(super) fn open_link(&mut self, embed: Embed, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_link(embed, self.active_note_id(), None, window, cx);
+    }
+
+    /// Opens what a link in the text of `from` leads to. A chapter's opens in the book's tab.
+    pub(super) fn follow_link(
+        &mut self,
+        embed: Embed,
+        from: Option<String>,
+        chapter: Option<ChapterLink>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Embed { kind, target } = embed;
         let on_hackmd = kind == LinkKind::Embed || parse_hackmd_url(&target).is_some();
         let relative = !on_hackmd && !has_scheme(&target) && !target.starts_with('#');
@@ -43,16 +56,19 @@ impl Workbench {
         }
         if relative && self.workspace.is_hackmd() {
             // It means what it means on hackmd.io.
-            let base = self.active_hackmd_note().and_then(|note| Url::parse(&note.url()).ok());
+            let base = from
+                .as_deref()
+                .and_then(|id| self.hackmd_note(id))
+                .and_then(|note| Url::parse(&note.url()).ok());
             if let Some(url) = base.and_then(|base| base.join(&target).ok()) {
                 cx.open_url(url.as_str());
             }
             return;
         }
-        if let Some(found) = self.resolve(&target, kind, self.active_note_id())
+        if let Some(found) = self.resolve(&target, kind, from)
             && self.can_open(&found)
         {
-            return self.open_target(found, window, cx);
+            return self.open_target(found, chapter.as_ref(), window, cx);
         }
         let service = self.account.as_ref().map(|a| a.service.clone()).filter(|_| on_hackmd);
         let Some(service) = service else { return self.not_found(&target, kind, cx) };
@@ -68,7 +84,7 @@ impl Workbench {
                         short_id: note.short_id,
                         snippet: None,
                     };
-                    this.open_target(found, window, cx);
+                    this.open_target(found, chapter.as_ref(), window, cx);
                 }
                 Err(_) => this.not_found(&target, kind, cx),
             })
@@ -87,7 +103,12 @@ impl Workbench {
     }
 
     /// The note that `target`, in the text of `note_id`, leads to, from what this computer has.
-    fn resolve(&self, target: &str, kind: LinkKind, note_id: Option<String>) -> Option<LinkTarget> {
+    pub(super) fn resolve(
+        &self,
+        target: &str,
+        kind: LinkKind,
+        note_id: Option<String>,
+    ) -> Option<LinkTarget> {
         let note_id = note_id?;
         let from = match &self.workspace {
             Workspace::Local => {
@@ -111,8 +132,15 @@ impl Workbench {
     }
 
     /// Opens a note the index found in a tab. One on the other side, Local Vault or HackMD, changes
-    /// the workspace.
-    pub(super) fn open_target(&mut self, found: LinkTarget, window: &mut Window, cx: &mut Context<Self>) {
+    /// the workspace. A chapter of the open book is shown in the book's tab.
+    pub(super) fn open_target(
+        &mut self,
+        found: LinkTarget,
+        chapter: Option<&ChapterLink>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_hackmd = self.workspace.is_hackmd();
         let (identity, title) = match found {
             LinkTarget::Local { vault_id, note_id, title, .. } => {
                 self.switch_workspace(Workspace::Local, cx);
@@ -127,7 +155,11 @@ impl Workbench {
             }
         };
         let note = self.note(&identity.id).unwrap_or_else(|| Note::new(identity, &title));
-        self.desk.tabs.open_note(&note, None);
+        // Another workspace has tabs of its own.
+        let chapter = chapter.filter(|_| self.workspace.is_hackmd() == was_hackmd);
+        if !chapter.is_some_and(|chapter| self.turn_to(chapter, &note)) {
+            self.desk.tabs.open_note(&note, None);
+        }
         self.settle(cx);
         self.focus_opened(window, cx);
     }

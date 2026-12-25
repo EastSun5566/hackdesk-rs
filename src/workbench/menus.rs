@@ -245,6 +245,7 @@ impl Workbench {
         }
         entries.push(self.command_item("save-as-template", None, cx));
         entries.push(self.command_item("present-note", None, cx));
+        entries.push(self.command_item("open-as-book", None, cx));
         if !hackmd {
             entries.push(self.command_item("reveal-note-in-finder", Some(reveal_label(cx)), cx));
         }

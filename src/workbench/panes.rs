@@ -7,6 +7,7 @@
 //!   to split it, near the outer edge to split all panes, or in a pane's middle to go into it.
 //!   Dropping a tab with Alt held leaves a copy behind.
 
+use super::book::BookPlace;
 use super::documents::Status;
 use super::dragging::DraggedNote;
 use super::{MenuPlace, Workbench, tab_key};
@@ -581,6 +582,15 @@ impl Workbench {
                 cx.stop_propagation();
                 this.close_tab(id, window, cx);
             }));
+        let place = self.book_place(tab);
+        let kind = tab.note().map_or(NoteKind::Note, |n| self.tree.kind(&n.id));
+        let kind = if place.is_some() { NoteKind::Book } else { kind };
+        // The tab of a chapter begins with the book's name.
+        let book = matches!(place, Some(BookPlace::Chapter(_))).then(|| self.book()).flatten();
+        let book = book.map(|book| {
+            let title = div().max_w(px(96.)).truncate().text_color(colors.text_subtle);
+            title.child(SharedString::from(format!("{} ›", book.title)))
+        });
         let (min, max) = if split { (112., 208.) } else { (160., 224.) };
         div()
             .id(("tab", key))
@@ -611,18 +621,13 @@ impl Workbench {
             })
             .when(ringed, |d| d.border_color(colors.focus_ring))
             .child(ui::icon(
-                ui::note_icon(tab.note().map_or(NoteKind::Note, |n| self.tree.kind(&n.id))),
+                ui::note_icon(kind),
                 14,
                 if selected { colors.text_default } else { colors.text_subtle },
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(tab.is_preview(), |d| d.italic())
-                    .child(title.clone()),
-            )
+            .child(div().flex().flex_1().min_w_0().gap(px(8.)).children(book).child(
+                div().min_w_0().truncate().when(tab.is_preview(), |d| d.italic()).child(title.clone()),
+            ))
             .child(status_mark(self.desk.status(tab), cx))
             .child(close)
             .tooltip(ui::tooltip(title.clone(), None))

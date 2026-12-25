@@ -272,7 +272,8 @@ impl FakeHackmd {
 
     fn answer_note(&self, request: &Request, team: Option<&str>, id: &str, body: Value) -> Response {
         let mut notes = self.notes.lock().unwrap();
-        // A link is looked up without its team.
+        // A link is looked up as it is, and without its team.
+        let id = id.rsplit("%2F").next().unwrap();
         let found = notes.get_mut(id).filter(|n| n.team == team || request.method == Method::Get);
         let Some(note) = found else {
             assert_eq!(request.method, Method::Get, "a known note");
@@ -1008,6 +1009,43 @@ fn an_embedded_note_opens_in_a_tab() {
     assert_eq!(text(&mut cx, window), "# Lab notes\n");
     open(&mut cx, "gone");
     assert_eq!(notices(&mut cx, window), ["Could not find the embedded note “gone”."]);
+}
+
+#[test]
+fn a_note_published_as_a_book_opens_as_one() {
+    let fake = FakeHackmd::new();
+    let text = "- [Plan](/n1)\n- [Lab](https://hackmd.io/t1)\n";
+    let about = [("publishType".to_owned(), json!("book"))].into_iter().collect();
+    let book =
+        Stored { title: "Handbook".into(), content: text.into(), version: 1, about, ..Default::default() };
+    fake.notes.lock().unwrap().insert("b1".into(), book);
+    let (_dir, _fake, mut cx, window) = signed_in_to(fake);
+    open_plan(&mut cx, window);
+    let place = |cx: &mut HeadlessAppContext| {
+        redraw(cx, window);
+        read(cx, window, |w, _| w.open_chapters().map(|(_, at)| at))
+    };
+    let run = |cx: &mut HeadlessAppContext, id: &str| {
+        update(cx, window, |w, window, cx| w.run(id, window, cx));
+        redraw(cx, window);
+        redraw(cx, window);
+    };
+    assert_eq!(place(&mut cx), None);
+    common::workbench::open_note(&mut cx, window, "Handbook");
+    assert_eq!(place(&mut cx), Some(0));
+    // Closed, it stays closed while it is shown.
+    run(&mut cx, "close-book");
+    assert_eq!(place(&mut cx), None);
+    run(&mut cx, "focus-previous-tab");
+    run(&mut cx, "focus-next-tab");
+    assert_eq!(place(&mut cx), Some(0));
+
+    // Its links are those of hackmd.io, to notes of any workspace.
+    for (at, note) in [(1, "# Plan\n"), (2, "# Lab notes\n")] {
+        run(&mut cx, "next-chapter");
+        assert_eq!(place(&mut cx), Some(at));
+        assert_eq!(common::workbench::text(&mut cx, window), note);
+    }
 }
 
 #[test]

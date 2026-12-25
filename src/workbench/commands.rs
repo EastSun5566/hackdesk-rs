@@ -99,6 +99,11 @@ const AVAILABLE: &[&str] = &[
     super::views::OUTLINE,
     super::views::SLIDES,
     "present-note",
+    "open-as-book",
+    "toggle-book-contents",
+    "close-book",
+    "previous-chapter",
+    "next-chapter",
     "use-theme-mode.light",
     "use-theme-mode.dark",
     "use-theme-mode.system",
@@ -153,6 +158,8 @@ impl Workbench {
             pane_count: tabs.panes().len(),
             pane_zoomed: tabs.zoomed().is_some(),
             inspector_collapsed: !self.details_open(),
+            book_open: self.book().is_some(),
+            book_contents_hidden: self.book().is_some_and(|book| book.hidden),
             has_local_vault: self.root.is_some(),
             key_hints_visible: self.keyboard_navigation().key_hints_visible,
             ..Default::default()
@@ -324,6 +331,11 @@ impl Workbench {
             "focus-editor" => self.focus_content(window, cx),
             super::views::OUTLINE | super::views::SLIDES => self.toggle_view(id, window, cx),
             "present-note" => self.present_note(window, cx),
+            "open-as-book" => self.open_as_book(cx),
+            "toggle-book-contents" => self.toggle_book_contents(cx),
+            "close-book" => self.close_book(cx),
+            "previous-chapter" => self.open_adjacent_chapter(-1, window, cx),
+            "next-chapter" => self.open_adjacent_chapter(1, window, cx),
             "find-in-note" => {
                 self.leave_view(window, cx);
                 if let Some(editor) = self.active_editor().cloned() {

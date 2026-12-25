@@ -16,6 +16,7 @@
 //! A window shows one workspace at a time: a Local Vault folder, My Workspace or a team. Each
 //! keeps its own [`Desk`] of open tabs, so switching away and back changes nothing in it.
 
+mod book;
 mod cards;
 mod chrome;
 mod commands;
@@ -1050,6 +1051,7 @@ impl Render for Workbench {
         }
         self.show_wanted_text(window, cx);
         self.focus_awaited(window, cx);
+        self.follow_book(cx);
         self.uncover_slides(cx);
         let colors = cx.colors().clone();
         let sidebar = (!self.sidebar.collapsed).then(|| self.render_sidebar(window, cx));

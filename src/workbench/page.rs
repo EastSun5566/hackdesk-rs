@@ -1,6 +1,7 @@
 //! What a pane shows under its tabs: a note's header and editor, the New Tab page, or why there is
 //! no note.
 
+use super::book::BookPlace;
 use super::documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Document, Status, Sync};
 use super::views::View;
 use super::{MenuPlace, Workbench};
@@ -43,11 +44,16 @@ impl Workbench {
             }
             _ => message(Icon::FileText, "Loading note…", None, cx).into_any_element(),
         };
-        div()
+        let place = self.book_place(&tab);
+        let book_note = (place == Some(BookPlace::Contents)).then(|| self.render_book_note(cx));
+        let note = div()
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .child(self.render_header(pane, &tab, window, cx))
+            .children(book_note)
             .children(self.render_conflict(&tab, cx))
             .child(
                 div()
@@ -58,6 +64,12 @@ impl Workbench {
                     .child(content)
                     .children(self.render_details(pane, &tab, cx)),
             )
+            .children(place.and_then(|place| self.render_chapter_buttons(place, cx)));
+        div()
+            .flex()
+            .size_full()
+            .children(place.and_then(|place| self.render_book_contents(place, cx)))
+            .child(note)
             .into_any_element()
     }
 
@@ -92,7 +104,13 @@ impl Workbench {
                 );
             [crumb.into_any_element(), div().flex_none().w(px(5.)).opacity(0.6).child("/").into_any_element()]
         });
-        let crumbs: Vec<AnyElement> = crumbs.collect();
+        let mut crumbs: Vec<AnyElement> = crumbs.collect();
+        if let Some(BookPlace::Chapter(_)) = self.book_place(tab) {
+            // A chapter's place is its book, not its folder.
+            crumbs.clear();
+            crumbs.extend(self.render_book_crumb(cx));
+            crumbs.push(div().flex_none().w(px(5.)).opacity(0.6).child("/").into_any_element());
+        }
         let title = if tab.is_draft() { "Unsaved draft".into() } else { tab.title.clone() };
         let dirty = self.desk.is_dirty(tab);
         let saving = self.desk.is_saving(tab);

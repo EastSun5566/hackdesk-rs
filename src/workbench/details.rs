@@ -259,44 +259,43 @@ impl Workbench {
             }
             Links::Found(notes) => {
                 let last = notes.len() - 1;
-                let rows =
-                    notes.into_iter().enumerate().map(|(i, link)| {
-                        let (LinkTarget::Local { title, .. } | LinkTarget::Hackmd { title, .. }) = &link;
-                        let title = if title.is_empty() { "Untitled".into() } else { title.clone() };
-                        let workspace = self.place_of(&link);
-                        let group: SharedString = format!("backlink-{i}").into();
-                        let emphasized = colors.text_default;
-                        let arrow = ui::icon(Icon::ArrowUpRight, 14, colors.text_subtler)
-                            .group_hover(group.clone(), move |icon| icon.text_color(emphasized));
-                        div()
-                            .id(("backlink", i))
-                            .group(group)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .py(px(10.))
-                            .when(i < last, |d| d.border_b_1().border_color(colors.border_subtle))
-                            .hover(|d| d.bg(colors.background_hover))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(menu)
-                                            .line_height(px(20.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(SharedString::from(title)),
-                                    )
-                                    .child(ui::subtle(workspace, cx).truncate()),
-                            )
-                            .child(arrow)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_target(link.clone(), window, cx)
-                            }))
-                    });
+                let rows = notes.into_iter().enumerate().map(|(i, link)| {
+                    let (LinkTarget::Local { title, .. } | LinkTarget::Hackmd { title, .. }) = &link;
+                    let title = if title.is_empty() { "Untitled".into() } else { title.clone() };
+                    let workspace = self.place_of(&link);
+                    let group: SharedString = format!("backlink-{i}").into();
+                    let emphasized = colors.text_default;
+                    let arrow = ui::icon(Icon::ArrowUpRight, 14, colors.text_subtler)
+                        .group_hover(group.clone(), move |icon| icon.text_color(emphasized));
+                    div()
+                        .id(("backlink", i))
+                        .group(group)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .when(i < last, |d| d.border_b_1().border_color(colors.border_subtle))
+                        .hover(|d| d.bg(colors.background_hover))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(menu)
+                                        .line_height(px(20.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(SharedString::from(title)),
+                                )
+                                .child(ui::subtle(workspace, cx).truncate()),
+                        )
+                        .child(arrow)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_target(link.clone(), None, window, cx)
+                        }))
+                });
                 div()
                     .overflow_hidden()
                     .rounded(px(Theme::RADIUS_LARGE))

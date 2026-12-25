@@ -11,6 +11,7 @@
 //! As in HackDesk, nothing is saved by itself: closing a tab with unsaved changes asks first. A
 //! save names the revision it started from, so text changed elsewhere is never overwritten.
 
+use super::book::OpenBook;
 use super::links::TabHost;
 use super::views::OpenView;
 use super::{ToastKind, Workbench};
@@ -58,6 +59,10 @@ pub struct Desk {
     emptied: bool,
     /// Notes opened lately, newest first.
     pub(super) recent: Vec<String>,
+    /// The note read as a book.
+    pub(super) book: Option<OpenBook>,
+    /// The note last shown, for opening a book when the user turns to it.
+    pub(super) turned_to: Option<Identity>,
     /// The tab the sidebar last showed the place of.
     followed: Option<(TabId, Option<Identity>)>,
 }

@@ -55,6 +55,15 @@ const NOTES: &[(&str, &str)] = &[
     ),
 ];
 
+/// A book, with a section, chapters and a divider.
+const HANDBOOK: (&str, &str) = (
+    "Handbook.md",
+    "---\ntitle: Handbook\n---\n\nWelcome to the team.\n\n## Getting started\n\n- [The \
+     plan](./Projects/Project%20plan.md)\n  - [Checklist](./Projects/Release%20checklist.md)\n- Writing\n  \
+     - [Guide](./Reference/Writing%20guide.md)\n\n---\n\n- [HackMD docs, with a title that is too \
+     long](https://hackmd.io/c/tutorials) [target=_blank]\n- [Reading notes](./Ideas/Reading%20notes.md)\n",
+);
+
 /// A note with links to others, and slides.
 const LINKS: (&str, &str) = (
     "Reference/Links.md",
@@ -344,6 +353,23 @@ fn draws_templates_and_what_a_search_matches() {
         shots.save("35-palette-query", away);
         shots.press("escape cmd-p p r o j");
         shots.save("35-open-query", away);
+    }
+}
+
+#[test]
+fn draws_books() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[CARDS, TABLE, HANDBOOK]);
+        let away = (1000., 890.);
+        common::workbench::open_note(&mut shots.cx, shots.window, "Handbook");
+        update(&mut shots.cx, shots.window, |w, window, cx| w.run("open-as-book", window, cx));
+        shots.save("36-book", away);
+        shots.click((450., 193.), 1);
+        shots.save("36-chapter", away);
+        shots.save("36-chapter-hover", (450., 221.));
+        shots.click((592., 67.), 1);
+        shots.save("36-hidden", away);
     }
 }
 
