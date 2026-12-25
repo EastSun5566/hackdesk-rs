@@ -19,6 +19,8 @@ pub struct Menu {
     suggestions: Suggestions,
     /// Asked for with a shortcut. Asking again keeps it, as CodeMirror does.
     explicit: bool,
+    /// Offered by the editor, not asked for: typing on closes it.
+    offered: bool,
     /// The options that match the typing, best first.
     pub items: Vec<Suggestion>,
     pub selected: usize,
@@ -28,12 +30,18 @@ impl Menu {
     /// Asks every source at `pos`. `None` when no option matches.
     pub fn open(text: &str, pos: usize, explicit: bool, host: &dyn Host) -> Option<Menu> {
         let suggestions = complete(&Context { text, pos, explicit }, host)?;
-        Menu { suggestions, explicit, items: Vec::new(), selected: 0 }.filter(text, pos)
+        Menu { suggestions, explicit, offered: false, items: Vec::new(), selected: 0 }.filter(text, pos)
+    }
+
+    /// Offers `suggestions` at `pos` until something is typed.
+    pub fn offer(suggestions: Suggestions, text: &str, pos: usize) -> Option<Menu> {
+        let menu = Menu { suggestions, explicit: false, offered: true, items: Vec::new(), selected: 0 };
+        menu.filter(text, pos)
     }
 
     /// After typing or deleting at `pos`: filter again while the lists still fit, else ask again.
     pub fn refresh(self, text: &str, pos: usize, host: &dyn Host) -> Option<Menu> {
-        if self.suggestions.still_valid(text, pos) {
+        if !self.offered && self.suggestions.still_valid(text, pos) {
             self.filter(text, pos)
         } else {
             Menu::open(text, pos, self.explicit, host)

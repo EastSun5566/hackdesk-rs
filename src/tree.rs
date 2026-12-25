@@ -9,6 +9,7 @@ use crate::vault::{Snapshot, compare_names};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folder {
@@ -64,7 +65,7 @@ pub fn parse_color(color: &str) -> Option<u32> {
     Some(if full.len() == 6 { value << 8 | 0xFF } else { value })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     pub id: String,
     pub title: String,
@@ -78,6 +79,8 @@ pub struct Note {
     pub permissions: Option<Permissions>,
     /// What a search finds it by besides its title and folder.
     pub words: String,
+    /// All that HackMD says of it, for a note there.
+    pub hackmd: Option<Arc<hackmd::Note>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +408,7 @@ fn hackmd_note(note: &hackmd::Note, folder: Option<&str>) -> Note {
         tags: note.tags.clone(),
         permissions: Some(Permissions { read: note.read_permission, write: note.write_permission }),
         words: [&note.description, &note.short_id].map(String::as_str).join(" "),
+        hackmd: Some(Arc::new(note.clone())),
     }
 }
 

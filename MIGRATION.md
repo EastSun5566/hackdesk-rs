@@ -223,8 +223,8 @@ Places where a ported crate does not do exactly what HackDesk does, and why.
     looser matches can differ.
   - The host gives the local time for `[time=]`; the colour for `[color=]` is picked with the
     standard library's random hash keys.
-  - A pasted URL's formats come from `paste_formats`. Watching for the paste, the one-second
-    window and reading the page title belong to the editor.
+  - A pasted URL's formats come from `paste_formats`. Watching for the paste and reading the page
+    title belong to the editor.
   - Bracket pairing follows CodeMirror's `closeBrackets` with HackDesk's brackets, except the two
     rules that read the syntax tree: pairing a mark typed where a syntax node starts, and not
     pairing a quote inside a string. A same-character mark pairs between non-word characters.
@@ -235,4 +235,13 @@ Places where a ported crate does not do exactly what HackDesk does, and why.
   - Enter and Backspace in lists and quotes (`markup.rs`) follow CodeMirror's Markdown mode, on
     blocks from pulldown-cmark. The keys for whole lines (`lines.rs`) follow its default keys,
     without the ones that select by syntax or add cursors.
-  - Paste formats are not wired into the editor yet.
+  - The editor asks the app through `Host` at the moment it needs something: the notes to link,
+    the workspace's tags, the user's name, the title of a pasted address (`TabHost` in
+    `workbench/links.rs`).
+  - A web address pasted over text makes it a link (`paste.rs`), as CodeMirror does; pasted alone,
+    it offers its formats. HackDesk drops the offer after a second; here it stays until a key is
+    pressed.
+  - The cards under `{%hackmd %}` and `{%preview %}` lines are `editor/cards.rs`. A link to a note
+    this computer does not have is looked up on HackMD when it is opened. A HackMD note opened from a
+    Local Vault note switches to its workspace; HackDesk keeps both in one window. A link into
+    another Local Vault folder is not followed.

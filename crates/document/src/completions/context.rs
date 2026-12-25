@@ -80,7 +80,7 @@ pub(crate) fn in_front_matter(text: &str, pos: usize) -> bool {
 }
 
 /// Links are not completed, nor embeds shown, inside code or front matter.
-pub(crate) fn in_code_or_front_matter(text: &str, pos: usize) -> bool {
+pub fn in_code_or_front_matter(text: &str, pos: usize) -> bool {
     code_at(text, pos).is_some() || in_front_matter(text, pos)
 }
 

@@ -43,6 +43,7 @@ pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
 
 use self::switcher::Switcher;
 use crate::dialog::{Dialog, DialogEvent};
+use crate::editor::Embed;
 use crate::finder::{self, FinderResult};
 use crate::hackmd::{Account, Team, User, Workspace};
 use crate::keymap::{self, GoToWorkspace, Platform, Run};
@@ -128,7 +129,7 @@ pub struct Workbench {
     /// The tab that gets the keyboard once its note has been read.
     awaited: Option<TabId>,
     /// A link clicked in the active note, to open in the next frame.
-    clicked_link: Option<String>,
+    clicked_link: Option<Embed>,
     /// A place in a note that a view asked to show, for the next frame.
     wanted_text: Option<(TabId, usize)>,
     /// The window that presents slides, if one was opened.
@@ -1030,7 +1031,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_window_title(&self.title());
         if let Some(target) = self.clicked_link.take() {
-            self.open_link(&target, window, cx);
+            self.open_link(target, window, cx);
         }
         self.show_wanted_text(window, cx);
         self.focus_awaited(window, cx);

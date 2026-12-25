@@ -6,6 +6,9 @@ use common::{open, press};
 use gpui::{HeadlessAppContext, WindowHandle};
 use hackdesk_rs::document::completions::{Host, NoteCandidate};
 use hackdesk_rs::editor::Editor;
+use std::rc::Rc;
+
+const PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
 
 /// The menu's labels and the picked index, or `None` when it is closed.
 fn menu(cx: &mut HeadlessAppContext, window: WindowHandle<Editor>) -> Option<(Vec<String>, usize)> {
@@ -86,9 +89,7 @@ fn ctrl_space_asks_where_typing_would_not() {
 #[test]
 fn an_option_that_leads_on_opens_the_menu_again() {
     let (mut cx, window) = open("", 0);
-    cx.update(|app| {
-        window.update(app, |editor, _, _| editor.set_completion_host(Box::new(OneNote))).unwrap()
-    });
+    cx.update(|app| window.update(app, |editor, _, _| editor.ask(Rc::new(|_| Box::new(OneNote)))).unwrap());
     press(&mut cx, window, "{ % h a c k");
     let (labels, selected) = menu(&mut cx, window).unwrap();
     assert_eq!(labels[selected], "hackmd");
@@ -107,6 +108,9 @@ impl Host for OneNote {
             link: "https://hackmd.io/@me/plan".into(),
             embed_ref: Some("@me/plan".into()),
         }]
+    }
+    fn title_for_url(&self, url: &str) -> Option<String> {
+        (url == "https://hackmd.io/@me/plan").then(|| "Plan".into())
     }
 }
 
@@ -144,10 +148,51 @@ fn typing_on_keeps_the_picked_option() {
 #[test]
 fn typing_past_a_list_asks_the_sources_again() {
     let (mut cx, window) = open("", 0);
-    cx.update(|app| {
-        window.update(app, |editor, _, _| editor.set_completion_host(Box::new(OneNote))).unwrap()
-    });
+    cx.update(|app| window.update(app, |editor, _, _| editor.ask(Rc::new(|_| Box::new(OneNote)))).unwrap());
     // The embed names stop at the space; the notes to embed take over.
     press(&mut cx, window, "{ % h a c k m d space");
     assert_eq!(menu(&mut cx, window).unwrap().0, ["Plan"]);
+}
+
+fn paste(cx: &mut HeadlessAppContext, window: WindowHandle<Editor>, copied: &str) {
+    cx.update(|app| app.write_to_clipboard(gpui::ClipboardItem::new_string(copied.into())));
+    press(cx, window, PASTE);
+}
+
+#[test]
+fn a_pasted_address_offers_its_formats() {
+    let (mut cx, window) = open("Read ", 5);
+    cx.update(|app| window.update(app, |editor, _, _| editor.ask(Rc::new(|_| Box::new(OneNote)))).unwrap());
+    paste(&mut cx, window, "https://hackmd.io/@me/plan");
+    assert_eq!(menu(&mut cx, window).unwrap(), (vec!["URL".into(), "Reference".into(), "Preview".into()], 0));
+    press(&mut cx, window, "down enter");
+    assert_eq!(text(&mut cx, window), "Read [Plan](https://hackmd.io/@me/plan)");
+    assert!(menu(&mut cx, window).is_none());
+
+    // Typing on keeps the address.
+    let (mut cx, window) = open("", 0);
+    paste(&mut cx, window, "https://a.b");
+    assert!(menu(&mut cx, window).is_some());
+    press(&mut cx, window, "space");
+    assert!(menu(&mut cx, window).is_none());
+    assert_eq!(text(&mut cx, window), "https://a.b ");
+}
+
+#[test]
+fn other_pastes_offer_nothing() {
+    for (note, copied) in [("", "see https://a.b"), ("", "a.b"), ("```\n", "https://a.b")] {
+        let (mut cx, window) = open(note, note.len());
+        paste(&mut cx, window, copied);
+        assert!(menu(&mut cx, window).is_none(), "{copied} in {note:?}");
+        assert_eq!(text(&mut cx, window), format!("{note}{copied}"));
+    }
+}
+
+#[test]
+fn an_address_pasted_over_text_makes_it_a_link() {
+    let (mut cx, window) = open("see this", 8);
+    press(&mut cx, window, "shift-left shift-left shift-left shift-left");
+    paste(&mut cx, window, "https://a.b");
+    assert_eq!(text(&mut cx, window), "see [this](https://a.b)");
+    assert!(menu(&mut cx, window).is_none());
 }

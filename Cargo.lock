@@ -2984,6 +2984,7 @@ dependencies = [
  "tempfile",
  "trash",
  "unicode-linebreak",
+ "url",
  "wry",
 ]
 

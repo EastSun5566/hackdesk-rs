@@ -26,6 +26,8 @@ use crate::{Document, EditKind};
 use fuzzy::Matcher;
 use std::ops::Range;
 
+pub use context::in_code_or_front_matter;
+pub(crate) use context::in_front_matter;
 pub use note_links::{Paste, paste_formats};
 pub use syntax::{LocalTime, format_metadata_time};
 
@@ -62,6 +64,10 @@ pub trait Host {
     }
     /// The signed-in user's name, for `[name=]`.
     fn user_name(&self) -> Option<String> {
+        None
+    }
+    /// The title of the note a pasted address leads to, when the app knows it.
+    fn title_for_url(&self, _url: &str) -> Option<String> {
         None
     }
     /// The local time, for `[time=]`.

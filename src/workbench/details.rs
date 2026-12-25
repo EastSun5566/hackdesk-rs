@@ -6,7 +6,7 @@ use crate::assets::Icon;
 use crate::hackmd::Workspace;
 use crate::markdown::sections::count_words;
 use crate::scrollbar::{self, scrollbar};
-use crate::search::{BacklinkTarget, LinkTarget};
+use crate::search::LinkTarget;
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
 use gpui::{
@@ -42,8 +42,7 @@ pub(super) struct Details {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Links {
     Finding,
-    /// The id, title and workspace of each note.
-    Found(Vec<(String, String, String)>),
+    Found(Vec<LinkTarget>),
     Failed,
 }
 
@@ -83,35 +82,11 @@ impl Workbench {
         self.details.values_mut().for_each(|d| d.links = None);
     }
 
-    /// The notes that link to a note, by id, title and workspace: those that can be opened from here.
+    /// The notes that link to a note: those that can be opened from here.
     pub fn links_to(&self, note_id: &str) -> Links {
         let Some(index) = &self.index else { return Links::Failed };
-        let target = match (&self.workspace, &self.snapshot) {
-            (Workspace::Local, Some(snapshot)) => {
-                BacklinkTarget::Local { vault_id: snapshot.vault_id.clone(), note_id: note_id.into() }
-            }
-            (Workspace::Hackmd { team, .. }, _) => BacklinkTarget::Hackmd {
-                id: note_id.into(),
-                short_id: note_id.into(),
-                permalink: None,
-                user_path: None,
-                team_path: team.clone(),
-            },
-            _ => return Links::Failed,
-        };
-        let title = |target: &LinkTarget| match target {
-            LinkTarget::Local { title, .. } | LinkTarget::Hackmd { title, .. } => title.clone(),
-        };
-        let place = match &self.workspace {
-            Workspace::Local => "Local Vault".into(),
-            workspace => workspace.name().to_owned(),
-        };
-        let notes = index.backlinks(&target).notes.into_iter().filter_map(|link| {
-            let title = title(&link);
-            let title = if title.is_empty() { "Untitled".into() } else { title };
-            let id = self.note_here(link).filter(|id| self.tree().note(id).is_some())?;
-            Some((id, title, place.clone()))
-        });
+        let Some(target) = self.linked_as(note_id) else { return Links::Failed };
+        let notes = index.backlinks(&target).notes.into_iter().filter(|link| self.can_open(link));
         match notes.collect::<Vec<_>>() {
             notes if notes.is_empty() && self.is_indexing() => Links::Finding,
             notes => Links::Found(notes),
@@ -180,38 +155,44 @@ impl Workbench {
             }
             Links::Found(notes) => {
                 let last = notes.len() - 1;
-                let rows = notes.into_iter().enumerate().map(|(i, (id, title, workspace))| {
-                    let group: SharedString = format!("backlink-{i}").into();
-                    let emphasized = colors.text_default;
-                    let arrow = ui::icon(Icon::ArrowUpRight, 14, colors.text_subtler)
-                        .group_hover(group.clone(), move |icon| icon.text_color(emphasized));
-                    div()
-                        .id(("backlink", i))
-                        .group(group)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(12.))
-                        .py(px(10.))
-                        .when(i < last, |d| d.border_b_1().border_color(colors.border_subtle))
-                        .hover(|d| d.bg(colors.background_hover))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(menu)
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(SharedString::from(title)),
-                                )
-                                .child(ui::subtle(workspace, cx).truncate()),
-                        )
-                        .child(arrow)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_note(&id, window, cx)))
-                });
+                let rows =
+                    notes.into_iter().enumerate().map(|(i, link)| {
+                        let (LinkTarget::Local { title, .. } | LinkTarget::Hackmd { title, .. }) = &link;
+                        let title = if title.is_empty() { "Untitled".into() } else { title.clone() };
+                        let workspace = self.place_of(&link);
+                        let group: SharedString = format!("backlink-{i}").into();
+                        let emphasized = colors.text_default;
+                        let arrow = ui::icon(Icon::ArrowUpRight, 14, colors.text_subtler)
+                            .group_hover(group.clone(), move |icon| icon.text_color(emphasized));
+                        div()
+                            .id(("backlink", i))
+                            .group(group)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(12.))
+                            .py(px(10.))
+                            .when(i < last, |d| d.border_b_1().border_color(colors.border_subtle))
+                            .hover(|d| d.bg(colors.background_hover))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(menu)
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(SharedString::from(title)),
+                                    )
+                                    .child(ui::subtle(workspace, cx).truncate()),
+                            )
+                            .child(arrow)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_target(link.clone(), window, cx)
+                            }))
+                    });
                 div()
                     .overflow_hidden()
                     .rounded(px(Theme::RADIUS_LARGE))

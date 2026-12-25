@@ -5,6 +5,8 @@
 //! a screenful does.
 
 use super::Editor;
+use super::cards;
+use super::cards::Card;
 use super::images::Figure;
 use super::inline::{Lines, PlacedAtom, Tools};
 use super::style::{LineStyle, PANEL_GAP, token_ink};
@@ -66,6 +68,8 @@ pub(super) enum WidgetKind {
     Table(Option<Grid>),
     Csv(Option<Grid>),
     Image(Figure),
+    /// The card of an embedded or previewed note.
+    Card(Card),
 }
 
 impl LaidLine {
@@ -250,7 +254,18 @@ impl Layout {
             // An image stays under its source while that is edited.
             let widget = block_of[n]
                 .filter(|b| matches!(b.content, Rich::Image(_)))
-                .map(|block| image(block, point(origin.x, y), source.end, window));
+                .map(|block| image(block, point(origin.x, y), source.end, window))
+                .or_else(|| {
+                    let at = point(origin.x, y);
+                    let card = Card::new(n, &editor.cards, at, width, &visible, tools, window)?;
+                    let bounds = card.bounds;
+                    Some(Widget {
+                        kind: WidgetKind::Card(card),
+                        bounds,
+                        cursor: source.end,
+                        below: cards::GAP,
+                    })
+                });
             y = widget.as_ref().map_or(y, Widget::end);
             if info.gap_below {
                 y += PANEL_GAP;
@@ -361,7 +376,24 @@ impl Layout {
     }
 }
 
+impl Layout {
+    /// The card under a window position, and where its line starts.
+    pub(super) fn card_at(&self, p: Point<Pixels>) -> Option<(usize, &Card)> {
+        let n = self.lines.partition_point(|l| l.bottom() <= p.y);
+        let line = self.lines.get(n)?;
+        let card = line.widget.as_ref().and_then(Widget::card)?;
+        card.bounds.contains(&p).then_some((line.source.start, card))
+    }
+}
+
 impl Widget {
+    pub(super) fn card(&self) -> Option<&Card> {
+        match &self.kind {
+            WidgetKind::Card(card) => Some(card),
+            _ => None,
+        }
+    }
+
     /// Where the next line starts.
     fn end(&self) -> Pixels {
         self.bounds.bottom() + self.below

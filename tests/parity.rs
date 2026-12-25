@@ -61,6 +61,10 @@ const LINKS: (&str, &str) = (
     "# Links\n\n[Plan](../Projects/Project%20plan.md) and [[Project plan]] and \
      [Notes](../Ideas/Reading%20notes.md).\n",
 );
+const CARDS: (&str, &str) = (
+    "Cards.md",
+    "# Cards\n\nBefore\n\n{%hackmd @ada/plan %}\n\n{%preview https://example.com/a/page %}\nAfter\n",
+);
 const TALK: (&str, &str) = (
     "Talk.md",
     "---\ntype: slide\ntitle: A talk\n---\n\n# A talk\n\nWith **bold**, `code` and [a \
@@ -268,6 +272,21 @@ fn draws_brackets() {
         shots.save("26-brackets", AWAY);
         shots.press("right t w o ]");
         shots.save("26-bracket-alone", AWAY);
+    }
+}
+
+/// The cards of an embedded note and a previewed address, with nothing known of either.
+#[test]
+fn draws_note_cards() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[CARDS]);
+        common::workbench::open_note(&mut shots.cx, shots.window, "Cards");
+        shots.save("27-cards", (700., 890.));
+        shots.save("27-cards-hover", (1216., 283.));
+        shots.click((1216., 283.), 1);
+        let notices = common::workbench::notices(&mut shots.cx, shots.window);
+        assert_eq!(notices, ["Could not find the embedded note “@ada/plan”."]);
     }
 }
 

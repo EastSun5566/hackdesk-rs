@@ -100,9 +100,12 @@ impl Element for EditorElement {
         self.editor.update(cx, |editor, cx| editor.after_layout(window, cx));
         let atoms =
             layout.lines.iter().filter_map(|l| l.shaped.as_ref()).flat_map(|s| s.text.atoms(s.origin));
+        let cards = layout.lines.iter().filter_map(|l| l.widget.as_ref()?.card()?.button());
         let hitboxes = atoms
             .filter(|a| atoms::clickable(a.atom))
-            .map(|a| window.insert_hitbox(a.bounds, HitboxBehavior::Normal))
+            .map(|a| a.bounds)
+            .chain(cards)
+            .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
             .collect();
         (Rc::new(layout), hitboxes)
     }
@@ -284,5 +287,6 @@ fn paint_widget(widget: &Widget, theme: &Theme, window: &mut Window, cx: &mut Ap
         }
         WidgetKind::Error(text) => text.paint(bounds.origin, window, cx),
         WidgetKind::Image(figure) => figure.paint(theme, window, cx),
+        WidgetKind::Card(card) => card.paint(theme, window, cx),
     }
 }

@@ -21,6 +21,8 @@ use crate::markdown::{self, Active, Analysis, Atom};
 use crate::rich::Pictures;
 use crate::scrollbar::{self, scrollbar};
 use crate::theme::ActiveTheme;
+use cards::Cards;
+pub use cards::{CardSource, Embed, NoteCard};
 use element::EditorElement;
 use find::{CloseFind, Find, FindNext, FindPrevious, FindState};
 use gpui::{
@@ -40,6 +42,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod atoms;
+mod cards;
 mod completions;
 mod element;
 mod find;
@@ -272,6 +275,7 @@ pub struct Editor {
     /// The note's diagrams and formulas, kept between frames.
     pictures: RefCell<Pictures>,
     images: Images,
+    cards: Cards,
     /// Heights of lines shaped earlier, for laying out lines that are not in view.
     heights: RefCell<Heights>,
     /// The colours of the note's code.
@@ -283,25 +287,33 @@ pub struct Editor {
     /// The text that [`Self::show`] marks for a moment.
     shown: Option<Shown>,
     /// What completions read from the app: notes, tags, the user's name, the time.
-    host: Box<dyn Host>,
+    host: HostSource,
     /// HackMD's decorations of each line, kept between edits.
     lines: markdown::LineCache,
 }
+
+/// Gives what the editor asks the app for, at the moment it asks.
+pub type HostSource = Rc<dyn for<'a> Fn(&'a App) -> Box<dyn Host + 'a>>;
 
 /// The host of a lone editor: it knows only the local time.
 struct LocalHost;
 
 impl Host for LocalHost {
     fn now(&self) -> LocalTime {
-        let now = jiff::Zoned::now();
-        let part = |n: i8| n as u32;
-        LocalTime {
-            year: now.year().into(),
-            month: part(now.month()),
-            day: part(now.day()),
-            hour: part(now.hour()),
-            minute: part(now.minute()),
-        }
+        local_time()
+    }
+}
+
+/// The time now, where the user is.
+pub fn local_time() -> LocalTime {
+    let now = jiff::Zoned::now();
+    let part = |n: i8| n as u32;
+    LocalTime {
+        year: now.year().into(),
+        month: part(now.month()),
+        day: part(now.day()),
+        hour: part(now.hour()),
+        minute: part(now.minute()),
     }
 }
 
@@ -334,7 +346,8 @@ impl Editor {
             menu_scroll: UniformListScrollHandle::new(),
             find: FindState::default(),
             shown: None,
-            host: Box::new(LocalHost),
+            host: Rc::new(|_| Box::new(LocalHost)),
+            cards: Cards::default(),
             lines: markdown::LineCache::default(),
         };
         editor.analyze();
@@ -353,6 +366,7 @@ impl Editor {
     fn analyze(&mut self) {
         self.analysis = markdown::analyze_cached(&self.doc.text, &mut self.lines);
         self.line_ranges = markdown::line_ranges(&self.doc.text);
+        self.cards.find(&self.doc.text, &self.line_ranges, &self.analysis.lines);
         // Forget the code of blocks that are gone.
         self.highlighter.get_mut().keep(self.analysis.fences.len());
         self.find.refresh(&self.doc.text);
@@ -398,7 +412,7 @@ impl Editor {
     }
 
     /// Lets completions read notes, tags and the user from the app.
-    pub fn set_completion_host(&mut self, host: Box<dyn Host>) {
+    pub fn ask(&mut self, host: HostSource) {
         self.host = host;
     }
 
@@ -453,7 +467,9 @@ impl Editor {
         }
         self.changed(w, cx);
         // Deleting filters an open menu again, but does not open one.
-        self.menu = menu.and_then(|m| m.refresh(&self.doc.text, self.doc.cursor(), &*self.host));
+        if let Some(menu) = menu {
+            self.refresh_completions(menu, cx);
+        }
     }
     fn delete(&mut self, _: &Delete, w: &mut Window, cx: &mut Context<Self>) {
         self.doc.delete();
@@ -605,10 +621,14 @@ impl Editor {
             let cursor = self.doc.cursor() + text.len() + 1;
             self.doc.replace(start..start, &(text + "\n"), crate::document::EditKind::Other);
             self.doc.move_to(cursor, false);
+            self.changed(w, cx);
+        } else if self.doc.paste_link(&text) {
+            self.changed(w, cx);
         } else {
             self.doc.replace(self.doc.selection.clone(), &text, crate::document::EditKind::Other);
+            self.changed(w, cx);
+            self.offer_paste_formats(&text, cx);
         }
-        self.changed(w, cx);
     }
     fn undo(&mut self, _: &Undo, w: &mut Window, cx: &mut Context<Self>) {
         self.step_history(true, w, cx);
@@ -661,6 +681,12 @@ impl Editor {
         {
             return self.click_atom(atom.atom, source, w, cx);
         }
+        if let Some((_, card)) = layout.card_at(e.position) {
+            if card.on_button(e.position) {
+                cx.emit(EditorEvent::OpenCard(card.embed.clone()));
+            }
+            return;
+        }
         let offset = layout.offset_at(e.position);
         self.goal_x = None;
         self.selecting = true;
@@ -704,8 +730,11 @@ impl Editor {
             self.doc.move_to(layout.offset_at(e.position), true);
             return self.moved(w, cx);
         }
-        let atom = self.layout.as_ref().and_then(|l| l.atom_at(e.position));
-        let hovered = atom.filter(|(a, _)| atoms::clickable(a.atom)).map(|(_, source)| source.start);
+        let layout = self.layout.as_ref();
+        let atom = layout.and_then(|l| l.atom_at(e.position));
+        let atom = atom.filter(|(a, _)| atoms::clickable(a.atom)).map(|(_, source)| source.start);
+        let button = || layout?.card_at(e.position).filter(|(_, card)| card.on_button(e.position));
+        let hovered = atom.or_else(|| button().map(|(line, _)| line));
         if self.hovered != hovered {
             self.hovered = hovered;
             cx.notify();
@@ -782,6 +811,14 @@ impl Editor {
             })
             .detach();
         }
+        if self.cards.read_wanted(cx) {
+            cx.notify();
+        }
+    }
+
+    /// Lets the cards of embedded and previewed notes read what they show from the app.
+    pub fn read_cards_with(&mut self, source: CardSource) {
+        self.cards.source = Some(source);
     }
 
     fn title(&self) -> String {
@@ -800,6 +837,8 @@ pub enum EditorEvent {
     Save,
     /// The arrow after a link was clicked: the link's address.
     OpenLink(String),
+    /// Open was clicked on the card of an embedded or previewed note.
+    OpenCard(Embed),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -1030,11 +1069,10 @@ impl EntityInputHandler for Editor {
         }
         let menu = self.menu.take();
         self.changed(w, cx);
-        let (text, pos, host) = (&self.doc.text, self.doc.cursor(), &*self.host);
-        self.menu = match menu {
-            Some(menu) => menu.refresh(text, pos, host),
-            None => Menu::open(text, pos, false, host),
-        };
+        match menu {
+            Some(menu) => self.refresh_completions(menu, cx),
+            None => self.ask_completions(false, cx),
+        }
     }
 
     /// IME composition in progress: replace and keep the new text marked (underlined).

@@ -241,24 +241,20 @@ impl Workbench {
         .detach();
     }
 
-    /// The active HackMD note's address.
-    fn note_url(&self) -> Option<String> {
-        let id = self.active_note_id()?;
-        self.workspace.is_hackmd().then(|| format!("https://hackmd.io/{id}"))
-    }
-
     pub(super) fn open_on_hackmd(&mut self, cx: &mut Context<Self>) {
-        if let Some(url) = self.note_url() {
-            cx.open_url(&url);
+        if let Some(note) = self.active_hackmd_note() {
+            cx.open_url(&note.edit_url());
         }
     }
 
     /// Copies the note's address, or a Markdown link to it.
     pub(super) fn copy_link(&mut self, markdown: bool, cx: &mut Context<Self>) {
-        let Some(url) = self.note_url() else { return };
-        let title = self.desk.tabs.active_tab().map(|t| t.title.clone()).unwrap_or_default();
-        let text = if markdown { format!("[{title}]({url})") } else { url };
+        let Some(note) = self.active_hackmd_note() else { return };
+        let (text, copied) = match markdown {
+            true => (note.markdown_link(), "Markdown link copied."),
+            false => (note.url(), "Link copied."),
+        };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.notice(ToastKind::Success, "Link copied.", cx);
+        self.notice(ToastKind::Success, copied, cx);
     }
 }

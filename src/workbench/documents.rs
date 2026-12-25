@@ -11,11 +11,14 @@
 //! As in HackDesk, nothing is saved by itself: closing a tab with unsaved changes asks first. A
 //! save names the revision it started from, so text changed elsewhere is never overwritten.
 
+use super::links::TabHost;
 use super::views::OpenView;
 use super::{ToastKind, Workbench};
 use crate::dialog::Dialog;
-use crate::editor::{Editor, EditorEvent};
+use crate::document::completions::NoHost;
+use crate::editor::{Editor, EditorEvent, Embed};
 use crate::hackmd::Workspace;
+use crate::search::LinkKind;
 use crate::vault::{NewNote, Revision};
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -376,6 +379,15 @@ impl Workbench {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, None, cx);
             editor.quiet = quiet;
+            let asked = workbench.clone();
+            editor.ask(Rc::new(move |cx| match asked.upgrade() {
+                Some(workbench) => Box::new(TabHost { workbench: workbench.read(cx), tab: id }),
+                None => Box::new(NoHost),
+            }));
+            let asked = workbench.clone();
+            editor.read_cards_with(Rc::new(move |embed, cx| {
+                asked.upgrade()?.read(cx).embedded_card(id, embed)
+            }));
             editor.load_images_with(Rc::new(move |src, cx| workbench.upgrade()?.read(cx).image(id, src)));
             editor
         });
@@ -383,7 +395,11 @@ impl Workbench {
             EditorEvent::Save => this.save(id, cx),
             EditorEvent::Changed => this.edited(&scope, id, &editor, cx),
             EditorEvent::OpenLink(target) => {
-                this.clicked_link = Some(target.clone());
+                this.clicked_link = Some(Embed { kind: LinkKind::Url, target: target.clone() });
+                cx.notify();
+            }
+            EditorEvent::OpenCard(embed) => {
+                this.clicked_link = Some(embed.clone());
                 cx.notify();
             }
         });

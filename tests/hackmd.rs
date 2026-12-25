@@ -6,7 +6,9 @@ use common::workbench::{is_dirty, notices, read, rows, tabs, text, update};
 use common::{click, drag, open_workbench, open_workbench_with, press, redraw, release};
 use futures::channel::oneshot;
 use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
+use hackdesk_rs::editor::{EditorEvent, Embed};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
+use hackdesk_rs::search::LinkKind;
 use hackdesk_rs::settings_dialog::Page;
 use hackdesk_rs::workbench::Workbench;
 use serde_json::{Value, json};
@@ -198,14 +200,22 @@ impl FakeHackmd {
 
     fn answer_note(&self, request: &Request, team: Option<&str>, id: &str, body: Value) -> Response {
         let mut notes = self.notes.lock().unwrap();
-        let note = notes.get_mut(id).filter(|n| n.team == team).expect("a known note");
+        // A link is looked up without its team.
+        let found = notes.get_mut(id).filter(|n| n.team == team || request.method == Method::Get);
+        let Some(note) = found else {
+            assert_eq!(request.method, Method::Get, "a known note");
+            return Response { status: 404, status_text: "Not Found".into(), ..Default::default() };
+        };
         let etag = format!("\"v{}\"", note.version);
         match request.method {
             Method::Get if request.header("If-None-Match") == Some(etag.as_str()) => {
                 Response { status: 304, status_text: "Not Modified".into(), ..Default::default() }
             }
             Method::Get => {
-                let note = json!({"id": id, "title": note.title, "content": note.content, "tags": ["work"]});
+                let team = note.team;
+                let mut note =
+                    json!({"id": id, "title": note.title, "content": note.content, "tags": ["work"]});
+                note["teamPath"] = json!(team);
                 json_response(note, Some(etag))
             }
             Method::Patch => {
@@ -637,4 +647,35 @@ fn deleted_notes_are_restored_from_the_trash() {
     update(&mut cx, window, |w, window, cx| w.press_notice(window, cx));
     assert_eq!(text(&mut cx, window), "# Plan\n");
     assert_eq!(rows(&mut cx, window).last().unwrap(), "  Plan");
+}
+
+#[test]
+fn an_embedded_note_opens_in_a_tab() {
+    let (_dir, _fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    let open = |cx: &mut HeadlessAppContext, target: &str| {
+        let editor = read(cx, window, |w, _| w.active_editor().unwrap().clone());
+        let embed = Embed { kind: LinkKind::Embed, target: target.into() };
+        cx.update(|app| editor.update(app, |_, cx| cx.emit(EditorEvent::OpenCard(embed))));
+        redraw(cx, window);
+        redraw(cx, window);
+    };
+    // HackMD knows it: a note of a team, while My Workspace is shown.
+    open(&mut cx, "t1");
+    assert_eq!(tabs(&mut cx, window), ["Diary", "Plan", "Lab notes"]);
+    assert_eq!(text(&mut cx, window), "# Lab notes\n");
+    open(&mut cx, "gone");
+    assert_eq!(notices(&mut cx, window), ["Could not find the embedded note “gone”."]);
+}
+
+#[test]
+fn the_links_copied_are_those_of_hackmd() {
+    let (_dir, _fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    let copied = |cx: &mut HeadlessAppContext, command: &str| {
+        update(cx, window, |w, window, cx| w.run(command, window, cx));
+        cx.update(|app| app.read_from_clipboard().and_then(|c| c.text()).unwrap())
+    };
+    assert_eq!(copied(&mut cx, "copy-note-link"), "https://hackmd.io/n1");
+    assert_eq!(copied(&mut cx, "copy-markdown-link"), "[Plan](https://hackmd.io/n1)");
 }

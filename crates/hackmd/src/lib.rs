@@ -11,6 +11,7 @@ mod cache;
 mod error;
 pub mod folders;
 mod http;
+mod links;
 mod map;
 mod model;
 pub mod path;
@@ -22,6 +23,7 @@ pub use error::{
     VERSION_NOT_NAMED, VERSIONS_UNAVAILABLE, error_detail, error_message,
 };
 pub use http::{Method, Options, Request, Response, TokenSource, Transport, UreqTransport};
+pub use links::escape_link_text;
 pub use map::{parse_timestamp, to_millis};
 pub use model::*;
 pub use service::HackmdService;

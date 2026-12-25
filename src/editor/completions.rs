@@ -8,7 +8,7 @@ use crate::scrollbar::{self, scrollbar};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
 use gpui::{
-    Anchor, Bounds, Context, CursorStyle, FontWeight, HighlightStyle, IntoElement, ListSizingBehavior,
+    Anchor, App, Bounds, Context, CursorStyle, FontWeight, HighlightStyle, IntoElement, ListSizingBehavior,
     MouseButton, ScrollStrategy, SharedString, StyledText, Window, anchored, deferred, div, prelude::*, px,
     size, uniform_list,
 };
@@ -21,7 +21,7 @@ const PADDING: f32 = 6.;
 
 impl Editor {
     pub(super) fn show_completions(&mut self, _: &ShowCompletions, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = Menu::open(&self.doc.text, self.doc.cursor(), true, &*self.host);
+        self.ask_completions(true, cx);
         cx.notify();
     }
     pub(super) fn close_completions(&mut self, _: &CloseCompletions, _: &mut Window, cx: &mut Context<Self>) {
@@ -35,11 +35,41 @@ impl Editor {
     /// Applies the picked option. Some options lead on to more, like `{%hackmd ` to notes.
     pub(super) fn accept(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
-        let applied = completions::apply(&mut self.doc, menu.chosen(), &*self.host);
+        let source = self.host.clone();
+        let applied = completions::apply(&mut self.doc, menu.chosen(), &*source(cx));
         self.changed(w, cx);
         if applied.reopen {
-            self.menu = Menu::open(&self.doc.text, self.doc.cursor(), true, &*self.host);
+            self.ask_completions(true, cx);
         }
+    }
+
+    /// Opens the menu if any source has something for the text before the cursor.
+    pub(super) fn ask_completions(&mut self, explicit: bool, cx: &App) {
+        let source = self.host.clone();
+        self.menu = Menu::open(&self.doc.text, self.doc.cursor(), explicit, &*source(cx));
+    }
+
+    /// Filters `menu` again after the text changed.
+    pub(super) fn refresh_completions(&mut self, menu: Menu, cx: &App) {
+        let source = self.host.clone();
+        self.menu = menu.refresh(&self.doc.text, self.doc.cursor(), &*source(cx));
+    }
+
+    /// Offers other forms for a web address that was just pasted: a link with a title, or a card.
+    pub(super) fn offer_paste_formats(&mut self, pasted: &str, cx: &App) {
+        let (text, end) = (&self.doc.text, self.doc.cursor());
+        let Some(url) = completions::Paste::url_in(pasted).filter(|url| text[..end].ends_with(url)) else {
+            return;
+        };
+        let start = end - url.len();
+        if completions::in_code_or_front_matter(text, start) {
+            return;
+        }
+        let paste = completions::Paste { url: url.to_owned(), range: start..end };
+        let source = self.host.clone();
+        let title = source(cx).title_for_url(url);
+        self.menu = completions::paste_formats(text, &paste, title.as_deref())
+            .and_then(|formats| Menu::offer(formats, text, end));
     }
 
     fn click_option(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {

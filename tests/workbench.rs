@@ -5,6 +5,7 @@ mod common;
 use common::workbench::{close_tabs, is_dirty, notices, open_note, read, rows, tabs, text, update};
 use common::{click, open_workbench, press, redraw};
 use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
+use hackdesk_rs::search::LinkTarget;
 use hackdesk_rs::tree::{NoteKind, RowKind};
 use hackdesk_rs::workbench::{Links, Workbench};
 use std::fs;
@@ -313,6 +314,15 @@ fn closing_the_palette_gives_the_keyboard_back_to_the_note() {
 }
 
 #[test]
+fn a_link_finds_the_other_notes_of_the_folder() {
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "space [ x right ( I d e");
+    press(&mut cx, window, "enter");
+    assert_eq!(text(&mut cx, window), "alpha [x](./Projects/Ideas.md)");
+}
+
+#[test]
 fn note_details_list_the_notes_that_link_here() {
     let dir = vault();
     fs::write(dir.path().join("Links.md"), "[Plan](Plan.md)").unwrap();
@@ -330,9 +340,15 @@ fn note_details_list_the_notes_that_link_here() {
     let id = |cx: &mut HeadlessAppContext, title| common::workbench::note_id(cx, window, title);
     let (plan, links) = (id(&mut cx, "Plan"), id(&mut cx, "Links"));
     let found = |cx: &mut HeadlessAppContext, id: &str| read(cx, window, |w, _| w.links_to(id));
-    let from = Links::Found(vec![(links.clone(), "Links".into(), "Local Vault".into())]);
-    assert_eq!(found(&mut cx, &plan), from);
-    assert_eq!(found(&mut cx, &links), Links::Found(vec![]));
+    let linked = |cx: &mut HeadlessAppContext, id: &str| match found(cx, id) {
+        Links::Found(notes) => notes,
+        other => panic!("{other:?}"),
+    };
+    let from = linked(&mut cx, &plan);
+    assert!(
+        matches!(&from[..], [LinkTarget::Local { note_id, title, .. }] if *note_id == links && title == "Links")
+    );
+    assert_eq!(linked(&mut cx, &links), []);
 
     // Escape closes the details when the keyboard is in them, and gives it back to the note.
     open_note(&mut cx, window, "Plan");

@@ -179,7 +179,7 @@ pub enum LinkSource {
 }
 
 /// How a link is written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LinkKind {
     /// A URL or a relative vault path.
     Url,
