@@ -476,6 +476,23 @@ impl Transport for FakeHackmd {
             "/notes/plan/comments" => {
                 json!({"comments": plan_comments(day), "pagination": {"page": 1, "hasNext": false}})
             }
+            "/notes/plan/versions" => {
+                let version = |id: &str, name: &str, source: &str, ago| {
+                    json!({"id": id, "name": name, "name_source": source, "created_at": day(ago),
+                        "content_available": true})
+                };
+                let mut named = version("v2", "After review", "user", 0);
+                named["description"] = json!("Added the review step.");
+                named["created_by"] = json!({"user_id": "u", "display_name": "Grace Hopper"});
+                json!({"data": [named, version("v1", "Nov 18", "system", 2)],
+                    "meta": {"page": 1, "total_pages": 1, "total": 2}})
+            }
+            "/notes/plan/versions/v2" => {
+                json!({"id": "v2", "name": "After review", "name_source": "user", "content_available": true,
+                    "content": "# Weekly plan\n\nWhat to do.\n"})
+            }
+            "/notes/plan/versions/compare" => json!({"unified_diff":
+                "@@ -3,1 +3,4 @@\n-What to do.\n+What to do this week.\n+\n+- [x] Sketch\n+- [ ] Review\n"}),
             rest => {
                 let id = rest.strip_prefix("/notes/").expect("a note");
                 notes.into_iter().find(|n| n["id"] == id).unwrap_or_default()
@@ -638,6 +655,19 @@ fn hackmd_note_details() {
         shots.click((800., 345.), 1);
         shots.save("31-settings-folder", AWAY);
         shots.press("escape");
+        shots.press("escape");
+        shots.click((1236., 150.), 1);
+        shots.save("31-versions", AWAY);
+        shots.click((429., 336.), 1);
+        shots.save("31-versions-split", AWAY);
+        shots.click((1268., 296.), 1);
+        shots.save("31-versions-plain", AWAY);
+        shots.click((511., 258.), 1);
+        shots.save("31-versions-full", AWAY);
+        shots.click((255., 235.), 1);
+        shots.save("31-versions-current", AWAY);
+        shots.click((1193., 103.), 1);
+        shots.save("31-versions-save", AWAY);
     }
 }
 

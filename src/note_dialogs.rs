@@ -1,14 +1,17 @@
-//! The dialogs of a HackMD note: who can read it and its links ([`ShareDialog`]), and its tags, folder and
-//! description ([`NoteSettings`]).
+//! The dialogs of a HackMD note: who can read it and its links ([`ShareDialog`]), its tags, folder and
+//! description ([`NoteSettings`]), and its saved versions ([`VersionsDialog`]).
 //!
-//! They only collect changes. [`NoteDialogEvent`] asks the workbench to save them, which then calls
-//! `saved`; the dialog stays open and says so.
+//! The first two only collect changes. [`NoteDialogEvent`] asks the workbench to save them, which then
+//! calls `saved`; the dialog stays open and says so. The versions are read and named by their dialog.
 
+mod save_version;
 mod settings;
 mod share;
+mod versions;
 
 pub use settings::NoteSettings;
 pub use share::ShareDialog;
+pub use versions::VersionsDialog;
 
 use crate::assets::Icon;
 use crate::dialog::{CloseDialog, NextControl, PreviousControl};
@@ -17,7 +20,7 @@ use crate::settings_dialog::{caption, label};
 use crate::theme::ActiveTheme;
 use crate::ui::{self, ButtonKind};
 use gpui::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, FontWeight, IntoElement, SharedString,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, FontWeight, Hsla, IntoElement, SharedString,
     Stateful, div, prelude::*, px,
 };
 
@@ -27,10 +30,20 @@ pub enum NoteDialogEvent {
     /// Change the note on HackMD.
     Save(UpdateNote),
     /// Say that something was done.
-    Done(&'static str),
+    Done(SharedString),
     Info(&'static str),
     /// Close, and open the version history.
     OpenVersions,
+    /// Put the text of the version `title` in the note's editor.
+    Restore {
+        title: String,
+        content: String,
+    },
+    /// Open a new note with the text of a version.
+    OpenDraft {
+        title: String,
+        content: String,
+    },
 }
 
 /// A note's title, as a dialog names it.
@@ -51,24 +64,31 @@ fn frame<T: EventEmitter<NoteDialogEvent> + 'static>(
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
     let colors = cx.colors().clone();
-    let heading = div()
+    let heading = heading(icon, title, colors.text_subtle, cx);
+    let about = ui::subtle(about, cx).truncate().text_size(cx.theme().xs()).line_height(px(16.));
+    let heading = div().pr(px(32.)).mb(px(16.)).flex().flex_col().gap(px(6.)).child(heading).child(about);
+    surface(focus, cx).w(px(width)).p(px(20.)).child(heading).child(close_button(cx))
+}
+
+/// A dialog's title, after an icon in `color`.
+fn heading(icon: Icon, title: &'static str, color: Hsla, cx: &App) -> Div {
+    div()
         .flex()
         .items_center()
         .gap(px(8.))
         .text_size(cx.theme().lg())
         .line_height(px(24.))
         .font_weight(FontWeight::BOLD)
-        .text_color(colors.text_emphasize)
-        .child(ui::icon(icon, 16, colors.text_subtle))
-        .child(title);
-    let about = ui::subtle(about, cx).truncate().text_size(cx.theme().xs()).line_height(px(16.));
-    let close = ui::icon_button("close-note-dialog", Icon::X, 24., 16, true, cx)
-        .absolute()
-        .top(px(16.))
-        .right(px(16.))
-        .tab_index(0)
-        .focus_visible(ui::ringed(cx))
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(NoteDialogEvent::Close)));
+        .text_color(cx.colors().text_emphasize)
+        .child(ui::icon(icon, 16, color))
+        .child(title)
+}
+
+/// The surface of a dialog, with its keys.
+fn surface<T: EventEmitter<NoteDialogEvent> + 'static>(
+    focus: &FocusHandle,
+    cx: &mut Context<T>,
+) -> Stateful<Div> {
     ui::panel("note-dialog", cx)
         .key_context("Dialog")
         .track_focus(focus)
@@ -76,13 +96,20 @@ fn frame<T: EventEmitter<NoteDialogEvent> + 'static>(
         .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
         .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
         .relative()
-        .w(px(width))
         .flex()
         .flex_col()
-        .p(px(20.))
         .line_height(px(20.))
-        .child(div().pr(px(32.)).mb(px(16.)).flex().flex_col().gap(px(6.)).child(heading).child(about))
-        .child(close)
+}
+
+/// The button in the dialog's corner.
+fn close_button<T: EventEmitter<NoteDialogEvent> + 'static>(cx: &mut Context<T>) -> Stateful<Div> {
+    ui::icon_button("close-note-dialog", Icon::X, 24., 16, true, cx)
+        .absolute()
+        .top(px(16.))
+        .right(px(16.))
+        .tab_index(0)
+        .focus_visible(ui::ringed(cx))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(NoteDialogEvent::Close)))
 }
 
 /// The buttons at the bottom, beside what the dialog has to say about its changes.

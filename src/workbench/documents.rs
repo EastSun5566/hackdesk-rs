@@ -423,7 +423,13 @@ impl Workbench {
     }
 
     /// Keeps what was typed in a tab, and shows it in the note's other tabs.
-    fn edited(&mut self, scope: &str, tab: TabId, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+    pub(super) fn edited(
+        &mut self,
+        scope: &str,
+        tab: TabId,
+        editor: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) {
         self.typed(cx);
         let content = editor.read(cx).doc.text.clone();
         if let Some(note) = self.desk.tabs.tab(tab).and_then(|t| t.note().cloned()) {

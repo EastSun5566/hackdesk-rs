@@ -58,6 +58,7 @@ const AVAILABLE: &[&str] = &[
     "focus-pane-right",
     "go-history",
     "show-trash",
+    "show-note-versions",
     "share-note",
     "note-settings",
     "open-settings",
@@ -212,6 +213,7 @@ impl Workbench {
                 window.focus(&self.tabs_focus, cx);
             }
             "new-note" => self.new_draft(window, cx),
+            "show-note-versions" => self.open_versions(window, cx),
             "share-note" => self.open_share(window, cx),
             "note-settings" => self.open_note_settings(window, cx),
             "new-folder" => self.ask_new_folder(None, window, cx),

@@ -2,10 +2,12 @@
 
 use super::details::length_of;
 use super::{ToastKind, Workbench};
+use crate::dialog::Dialog;
 use crate::hackmd::{Error, Note, UpdateNote};
-use crate::note_dialogs::{NoteDialogEvent, NoteSettings, ShareDialog};
+use crate::note_dialogs::{NoteDialogEvent, NoteSettings, ShareDialog, VersionsDialog};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, Focusable, IntoElement, Subscription, Window, prelude::*,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Subscription,
+    Window, prelude::*,
 };
 
 /// The dialog that is open.
@@ -13,6 +15,7 @@ use gpui::{
 pub enum NoteDialog {
     Share(Entity<ShareDialog>),
     Settings(Entity<NoteSettings>),
+    Versions(Entity<VersionsDialog>),
 }
 
 impl NoteDialog {
@@ -20,6 +23,15 @@ impl NoteDialog {
         match self {
             Self::Share(dialog) => dialog.clone().into_any_element(),
             Self::Settings(dialog) => dialog.clone().into_any_element(),
+            Self::Versions(dialog) => dialog.clone().into_any_element(),
+        }
+    }
+
+    pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Share(dialog) => dialog.focus_handle(cx),
+            Self::Settings(dialog) => dialog.focus_handle(cx),
+            Self::Versions(dialog) => dialog.focus_handle(cx),
         }
     }
 
@@ -28,6 +40,7 @@ impl NoteDialog {
         match self {
             Self::Share(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
             Self::Settings(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
+            Self::Versions(_) => {}
         }
     }
 }
@@ -59,6 +72,48 @@ impl Workbench {
         self.open_note_dialog(id, NoteDialog::Settings(dialog.clone()), &dialog, window, cx);
     }
 
+    pub(super) fn open_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.active_hackmd_note().cloned() else { return };
+        let id = note.id.clone();
+        let Some((service, _)) = self.hackmd_place_of(&id) else { return };
+        let dirty = self.desk.tabs.active_tab().is_some_and(|tab| self.desk.is_dirty(tab));
+        let dialog = cx.new(|cx| VersionsDialog::new(service, note, dirty, cx));
+        self.open_note_dialog(id, NoteDialog::Versions(dialog.clone()), &dialog, window, cx);
+    }
+
+    /// Puts the text of a version in the active tab, not saved yet. Asks first if that loses edits.
+    fn restore_version(
+        &mut self,
+        title: String,
+        content: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.desk.tabs.active_tab().is_some_and(|tab| self.desk.is_dirty(tab)) {
+            return self.load_version(&title, &content, window, cx);
+        }
+        let message = "Replace your unsaved changes with this version?";
+        let detail = "Your current edits in this note will be lost.";
+        let dialog = cx.new(|cx| Dialog::confirm(message, detail, "Replace", cx));
+        let replace = move |this: &mut Self, _: String, window: &mut Window, cx: &mut Context<Self>| {
+            this.load_version(&title, &content, window, cx)
+        };
+        self.open_dialog(dialog, replace, window, cx);
+    }
+
+    fn load_version(&mut self, title: &str, content: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.desk.tabs.active_tab().map(|tab| tab.id) else { return };
+        let Some(editor) = self.active_editor().cloned() else { return };
+        editor.update(cx, |editor, cx| editor.set_text(content, cx));
+        let scope = self.scope();
+        self.edited(&scope, tab, &editor, cx);
+        self.close_note_dialog(window, cx);
+        self.notice(ToastKind::Success, format!("Loaded “{title}” into the editor."), cx);
+        if let Some(toast) = self.toasts.last_mut() {
+            toast.detail = Some("Save the note to keep it.");
+        }
+    }
+
     fn open_note_dialog<T: EventEmitter<NoteDialogEvent> + Focusable>(
         &mut self,
         note_id: String,
@@ -71,11 +126,20 @@ impl Workbench {
             cx.subscribe_in(view, window, move |this, _, event: &NoteDialogEvent, window, cx| match event {
                 NoteDialogEvent::Close => this.close_note_dialog(window, cx),
                 NoteDialogEvent::Save(change) => this.save_from_dialog(&note_id, change.clone(), cx),
-                NoteDialogEvent::Done(says) => this.notice(ToastKind::Success, *says, cx),
+                NoteDialogEvent::Done(says) => this.notice(ToastKind::Success, says.to_string(), cx),
                 NoteDialogEvent::Info(says) => this.notice(ToastKind::Info, *says, cx),
                 NoteDialogEvent::OpenVersions => {
                     this.close_note_dialog(window, cx);
                     this.run("show-note-versions", window, cx);
+                }
+                NoteDialogEvent::Restore { title, content } => {
+                    this.restore_version(title.clone(), content.clone(), window, cx)
+                }
+                NoteDialogEvent::OpenDraft { title, content } => {
+                    this.note_dialog = None;
+                    this.desk.tabs.open_draft(Some(title), content, None);
+                    this.settle(cx);
+                    this.focus_content(window, cx);
                 }
             });
         self.close_popups();

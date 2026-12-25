@@ -96,6 +96,8 @@ struct Toast {
     id: u64,
     kind: ToastKind,
     text: String,
+    /// A second line, in small text.
+    detail: Option<&'static str>,
     /// A button in it, and what that does.
     action: Option<(&'static str, ToastAction)>,
 }
@@ -629,7 +631,7 @@ impl Workbench {
     ) {
         self.toast_count += 1;
         let id = self.toast_count;
-        self.toasts.push(Toast { id, kind, text, action });
+        self.toasts.push(Toast { id, kind, text, detail: None, action });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -745,9 +747,10 @@ impl Workbench {
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
-        match self.settings_dialog() {
-            Some(settings) => window.focus(&settings.focus_handle(cx), cx),
-            None => self.focus_content(window, cx),
+        match (self.settings_dialog(), self.note_dialog()) {
+            (Some(settings), _) => window.focus(&settings.focus_handle(cx), cx),
+            (_, Some(dialog)) => window.focus(&dialog.focus_handle(cx), cx),
+            _ => self.focus_content(window, cx),
         }
         cx.notify();
     }

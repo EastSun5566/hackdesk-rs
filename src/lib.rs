@@ -42,6 +42,7 @@ pub use hackdesk_vault as vault;
 
 pub mod assets;
 pub mod comments;
+pub mod comparison;
 pub mod completion;
 pub mod dialog;
 pub mod editor;

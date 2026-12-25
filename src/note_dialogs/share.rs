@@ -100,7 +100,7 @@ impl ShareDialog {
             .ok();
         });
         self.copied = Some((id, reset));
-        cx.emit(NoteDialogEvent::Done(says));
+        cx.emit(NoteDialogEvent::Done(says.into()));
         cx.notify();
     }
 

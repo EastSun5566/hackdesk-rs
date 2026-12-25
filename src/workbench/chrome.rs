@@ -563,8 +563,16 @@ impl Workbench {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(SharedString::from(toast.text.clone())),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(SharedString::from(toast.text.clone())),
+                        )
+                        .children(
+                            toast
+                                .detail
+                                .map(|detail| ui::subtle(detail, cx).mt(px(2.)).text_size(cx.theme().xs())),
+                        ),
                 )
                 .children(toast.action.as_ref().map(|(label, _)| {
                     ui::button(("toast-action", id as usize), *label, ui::ButtonKind::Primary, cx)

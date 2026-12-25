@@ -44,6 +44,8 @@ struct FakeHackmd {
     order: Arc<Mutex<Value>>,
     /// The comments on the note `n1`.
     comments: Arc<Mutex<Vec<Value>>>,
+    /// The saved versions of the note `n1`, newest first.
+    versions: Arc<Mutex<Vec<Value>>>,
     requests: Arc<Mutex<Vec<String>>>,
     /// While set, changes are kept but their answers wait for [`FakeHackmd::release`].
     held: Arc<Mutex<Option<Vec<oneshot::Sender<()>>>>>,
@@ -126,6 +128,7 @@ impl FakeHackmd {
                 let comments = self.comments.lock().unwrap();
                 ok(json!({"comments": *comments, "pagination": {"page": 1, "hasNext": false}}))
             }
+            (_, "notes", id) if id.starts_with("n1/versions") => self.answer_versions(request, id, body),
             (method, "notes", id) if id.ends_with("/resolution") => {
                 let id = id.split('/').nth(2).unwrap();
                 let state = if method == Method::Put { "hidden" } else { "open" };
@@ -166,6 +169,47 @@ impl FakeHackmd {
                 ok(Value::Object(body["noteIds"].as_array().unwrap().iter().map(&mut restore).collect()))
             }
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn answer_versions(&self, request: &Request, path: &str, body: Value) -> Response {
+        let mut versions = self.versions.lock().unwrap();
+        let text = self.content("n1");
+        let ok = |body| json_response(body, None);
+        let base = body["base"].as_str().and_then(|base| base.strip_prefix("version:"));
+        match (request.method, path.strip_prefix("n1/versions").unwrap()) {
+            (Method::Get, "") => {
+                let named = request.url.contains("named_only=true");
+                let page = if request.url.contains("page=2") { 2 } else { 1 };
+                let shown = versions.iter().filter(|v| !named || v["name_source"] == "user");
+                let shown: Vec<_> = shown.collect();
+                let (from, to) = ((page - 1) * 20, (page * 20).min(shown.len()));
+                ok(json!({"data": shown[from..to],
+                    "meta": {"page": page, "total_pages": shown.len().div_ceil(20), "total": shown.len()}}))
+            }
+            (Method::Get, "/compare") => {
+                let old = versions[0]["content"].as_str().unwrap().trim_end();
+                ok(json!({"unified_diff": format!("@@ -1 +1 @@\n-{old}\n+{}\n", text.trim_end())}))
+            }
+            (Method::Get, id) => ok(versions.iter().find(|v| v["id"] == id[1..]).unwrap().clone()),
+            (Method::Post, _) if base.is_none() && versions[0]["content"] == text => Response {
+                status: 409,
+                status_text: "Conflict".into(),
+                body: br#"{"error_code": "no_content_change"}"#.to_vec(),
+                ..Default::default()
+            },
+            _ => {
+                let at = base.and_then(|base| versions.iter().position(|v| v["id"] == base));
+                let at = at.unwrap_or_else(|| {
+                    let id = format!("v{}", versions.len() + 1);
+                    versions.insert(0, json!({"id": id, "content": text, "content_available": true}));
+                    0
+                });
+                versions[at]["name_source"] = json!("user");
+                versions[at]["name"] = body["name"].clone();
+                versions[at]["description"] = body["description"].clone();
+                ok(versions[at].clone())
+            }
         }
     }
 
@@ -433,6 +477,123 @@ fn tags_folder_and_description_change_in_the_note_settings() {
         json!({"tags": ["work", "2026", "new", "a"], "description": "one\ntwo"})
     );
     assert_eq!(note.folder.as_deref(), Some("f1"));
+}
+
+/// A note with an older text that HackMD saved by itself, and its open version history.
+fn open_versions(
+    count: usize,
+) -> (tempfile::TempDir, FakeHackmd, HeadlessAppContext, WindowHandle<Workbench>) {
+    let fake = FakeHackmd::new();
+    let saved = (1..=count).rev().map(|i| {
+        json!({"id": format!("v{i}"), "name": "Nov 18", "name_source": "system", "content": "# Old plan\n",
+            "content_available": true})
+    });
+    *fake.versions.lock().unwrap() = saved.collect();
+    let (dir, fake, mut cx, window) = signed_in_to(fake);
+    open_plan(&mut cx, window);
+    update(&mut cx, window, |w, window, cx| w.run("show-note-versions", window, cx));
+    (dir, fake, cx, window)
+}
+
+/// The version that the version history shows. `None` for the note as it is on HackMD.
+fn shown_version(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> Option<String> {
+    read(cx, window, |w, cx| match w.note_dialog() {
+        Some(NoteDialog::Versions(dialog)) => dialog.read(cx).shown().map(|v| v.id.clone()),
+        _ => panic!("no dialog"),
+    })
+}
+
+const RESTORE: (f32, f32) = (970., 736.);
+
+#[test]
+fn a_version_is_restored_into_the_editor() {
+    let (_dir, fake, mut cx, window) = open_versions(1);
+    assert_eq!(shown_version(&mut cx, window).as_deref(), Some("v1"), "the newest one");
+    click(&mut cx, window, RESTORE, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), "# Old plan\n");
+    assert!(is_dirty(&mut cx, window));
+    assert_eq!(fake.content("n1"), "# Plan\n", "it is not saved yet");
+    assert_eq!(notices(&mut cx, window), ["Loaded “Auto-saved” into the editor."]);
+    assert!(read(&mut cx, window, |w, _| w.note_dialog().is_none()));
+
+    // Edits are not lost without a question. The notification goes first: it is over the button.
+    cx.advance_clock(std::time::Duration::from_secs(5));
+    press(&mut cx, window, "end !");
+    let edited = text(&mut cx, window);
+    update(&mut cx, window, |w, window, cx| w.run("show-note-versions", window, cx));
+    click(&mut cx, window, RESTORE, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), edited);
+    assert!(read(&mut cx, window, |w, _| w.dialog().is_some()));
+    press(&mut cx, window, "enter");
+    assert!(read(&mut cx, window, |w, _| w.dialog().is_none() && w.note_dialog().is_some()), "Cancel");
+    click(&mut cx, window, RESTORE, MouseButton::Left, 1);
+    press(&mut cx, window, "tab enter");
+    assert_eq!(text(&mut cx, window), "# Old plan\n");
+}
+
+#[test]
+fn a_version_opens_as_a_new_draft() {
+    let (_dir, _fake, mut cx, window) = open_versions(1);
+    click(&mut cx, window, (795., 736.), MouseButton::Left, 1);
+    let title = read(&mut cx, window, |w, _| {
+        let tabs = &w.desk.tabs;
+        tabs.active_tab().and_then(|tab| tabs.draft(tab)).map(|draft| draft.title.clone())
+    });
+    assert_eq!(title.as_deref(), Some("Plan (Auto-saved)"));
+    assert_eq!(text(&mut cx, window), "# Old plan\n");
+}
+
+#[test]
+fn versions_are_saved_named_and_edited() {
+    let (_dir, fake, mut cx, window) = open_versions(1);
+    let name = |fake: &FakeHackmd, at: usize| fake.versions.lock().unwrap()[at]["name"].clone();
+    // The note as it is now. A second time there is nothing new.
+    let save = (950., 65.);
+    click(&mut cx, window, save, MouseButton::Left, 1);
+    press(&mut cx, window, "enter");
+    assert_eq!(fake.versions.lock().unwrap().len(), 1, "a version needs a name");
+    press(&mut cx, window, "o n e enter");
+    assert_eq!(fake.versions.lock().unwrap().len(), 2);
+    assert_eq!(name(&fake, 0), "one");
+    assert_eq!(shown_version(&mut cx, window).as_deref(), Some("v2"));
+    click(&mut cx, window, save, MouseButton::Left, 1);
+    press(&mut cx, window, "t w o enter");
+    assert_eq!(fake.versions.lock().unwrap().len(), 2);
+    click(&mut cx, window, (930., 399.), MouseButton::Left, 1);
+
+    // The one that HackMD saved gets a name, then another.
+    let auto_saved = (150., 301.);
+    let edit = (1010., 146.);
+    click(&mut cx, window, auto_saved, MouseButton::Left, 1);
+    assert_eq!(shown_version(&mut cx, window).as_deref(), Some("v1"));
+    click(&mut cx, window, edit, MouseButton::Left, 1);
+    press(&mut cx, window, "z enter");
+    assert_eq!(name(&fake, 1), "z");
+    click(&mut cx, window, edit, MouseButton::Left, 1);
+    press(&mut cx, window, "end y enter");
+    assert_eq!(name(&fake, 1), "zy");
+    let said = ["Saved version “one”.", "Named version “z”.", "Updated version “zy”."];
+    assert_eq!(notices(&mut cx, window), said);
+}
+
+#[test]
+fn older_versions_are_read_when_asked_and_named_ones_alone() {
+    let (_dir, fake, mut cx, window) = open_versions(25);
+    fake.versions.lock().unwrap()[24]["name_source"] = json!("user");
+    let count = |cx: &mut HeadlessAppContext| {
+        read(cx, window, |w, cx| match w.note_dialog() {
+            Some(NoteDialog::Versions(dialog)) => dialog.read(cx).versions().len(),
+            _ => panic!("no dialog"),
+        })
+    };
+    assert_eq!(count(&mut cx), 20);
+    // The button under the list.
+    click(&mut cx, window, (150., 676.), MouseButton::Left, 1);
+    assert_eq!(count(&mut cx), 25);
+    click(&mut cx, window, (80., 148.), MouseButton::Left, 1);
+    assert_eq!((count(&mut cx), shown_version(&mut cx, window).as_deref()), (1, Some("v1")));
+    click(&mut cx, window, (150., 197.), MouseButton::Left, 1);
+    assert_eq!(shown_version(&mut cx, window), None, "the note as it is now");
 }
 
 #[test]

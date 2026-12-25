@@ -80,14 +80,15 @@ impl ButtonKind {
     }
 }
 
-/// A button with text, 32 pixels high.
+/// A button with text, 32 pixels high. With no text, for what is added to it.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     kind: ButtonKind,
     cx: &App,
 ) -> Stateful<Div> {
-    button_box(id, kind, cx).child(label.into())
+    let label: SharedString = label.into();
+    button_box(id, kind, cx).children((!label.is_empty()).then_some(label))
 }
 
 /// A [`button`] with an icon before its text.
@@ -120,7 +121,8 @@ pub fn small_button(
         .child(label.into())
 }
 
-/// A button of a dialog: 38 pixels high, with an icon before its text if given one.
+/// A button of a dialog: 38 pixels high, with an icon before its text if given one. With no text, for
+/// what is added to it.
 pub fn dialog_button(
     id: impl Into<ElementId>,
     shows: Option<Icon>,
@@ -129,7 +131,9 @@ pub fn dialog_button(
     cx: &App,
 ) -> Stateful<Div> {
     let shows = shows.map(|shows| icon(shows, 16, ink(kind, cx)));
-    button_box(id, kind, cx).h(px(38.)).px(px(10.)).children(shows).child(label.into())
+    let label: SharedString = label.into();
+    let label = (!label.is_empty()).then_some(label);
+    button_box(id, kind, cx).h(px(38.)).px(px(10.)).children(shows).children(label)
 }
 
 /// The colour of a button's text and icon.

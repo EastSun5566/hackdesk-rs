@@ -23,6 +23,7 @@ pub mod index;
 pub mod lists;
 pub mod panels;
 pub mod sections;
+pub mod source;
 pub mod tables;
 
 use code::{CodeFence, LineRole, code_fence};
