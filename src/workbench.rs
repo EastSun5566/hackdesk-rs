@@ -25,6 +25,7 @@ mod notes;
 mod page;
 mod panes;
 mod sidebar;
+mod views;
 
 pub use commands::is_available;
 pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
@@ -104,6 +105,8 @@ pub struct Workbench {
     awaited: Option<TabId>,
     /// A link clicked in the active note, to open in the next frame.
     clicked_link: Option<String>,
+    /// A place in a note that a view asked to show, for the next frame.
+    wanted_text: Option<(TabId, usize)>,
     vault: Arc<VaultService<FolderSource>>,
     /// The folders `vault` may open: the settings' folders, and the one the app started with.
     folders: Arc<RwLock<Configured>>,
@@ -197,6 +200,7 @@ impl Workbench {
             tabs_focus: cx.focus_handle(),
             awaited: None,
             clicked_link: None,
+            wanted_text: None,
             vault: Arc::new(VaultService::new(source)),
             folders,
             started_with: folder,
@@ -758,8 +762,8 @@ impl Workbench {
     /// Gives the keyboard to the open note, or to the sidebar without one.
     fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.awaited = None;
-        match (self.active_editor(), self.desk.tabs.active_tab()) {
-            (Some(editor), _) => window.focus(&editor.focus_handle(cx), cx),
+        match (self.content_focus(cx), self.desk.tabs.active_tab()) {
+            (Some(content), _) => window.focus(&content, cx),
             // The tabs hold the keyboard until the note has been read.
             (None, Some(tab)) if tab.note().is_some() => {
                 self.awaited = Some(tab.id);
@@ -828,6 +832,7 @@ impl Render for Workbench {
         if let Some(target) = self.clicked_link.take() {
             self.open_link(&target, window, cx);
         }
+        self.show_wanted_text(window, cx);
         self.focus_awaited(window, cx);
         let colors = cx.colors().clone();
         let sidebar = (!self.sidebar.collapsed).then(|| self.render_sidebar(window, cx));

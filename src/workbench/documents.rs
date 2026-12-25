@@ -11,6 +11,7 @@
 //! As in HackDesk, nothing is saved by itself: closing a tab with unsaved changes asks first. A
 //! save names the revision it started from, so text changed elsewhere is never overwritten.
 
+use super::views::OpenView;
 use super::{ToastKind, Workbench};
 use crate::dialog::Dialog;
 use crate::editor::{Editor, EditorEvent};
@@ -37,6 +38,8 @@ const MAX_RECENT: usize = 8;
 pub struct Desk {
     pub tabs: Tabs,
     editors: HashMap<String, OpenEditor>,
+    /// What tabs show in place of their editor.
+    pub(super) views: HashMap<TabId, OpenView>,
     documents: HashMap<String, Document>,
     /// New notes being created on HackMD, by draft id.
     pub(super) creating: HashSet<String>,
@@ -249,6 +252,7 @@ impl Workbench {
         for tab in &shown {
             self.make_editor(tab, cx);
         }
+        self.settle_views(&shown, cx);
         let desk = &mut self.desk;
         let editors: HashSet<String> = desk.tabs.tabs().iter().map(Tab::editor_key).collect();
         desk.editors.retain(|key, _| editors.contains(key));

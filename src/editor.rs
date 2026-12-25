@@ -32,6 +32,7 @@ use gpui::{
 pub use images::ImageLoader;
 use images::Images;
 use layout::{Heights, Layout, WidgetKind};
+use reveal::Shown;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -45,6 +46,7 @@ mod find;
 mod images;
 mod inline;
 mod layout;
+mod reveal;
 mod style;
 mod table;
 
@@ -212,6 +214,8 @@ pub struct Editor {
     menu: Option<Menu>,
     menu_scroll: UniformListScrollHandle,
     find: FindState,
+    /// The text that [`Self::show`] marks for a moment.
+    shown: Option<Shown>,
     /// What completions read from the app: notes, tags, the user's name, the time.
     host: Box<dyn Host>,
     /// HackMD's decorations of each line, kept between edits.
@@ -262,6 +266,7 @@ impl Editor {
             menu: None,
             menu_scroll: UniformListScrollHandle::new(),
             find: FindState::default(),
+            shown: None,
             host: Box::new(LocalHost),
             lines: markdown::LineCache::default(),
         };
@@ -338,6 +343,7 @@ impl Editor {
     /// Call after the text changed. Closes the completion menu; typing reopens it after.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.shown = None;
         self.analyze();
         self.follow_cursor = true;
         self.dirty = true;
@@ -345,6 +351,22 @@ impl Editor {
         cx.emit(EditorEvent::Changed);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    /// Undoes or redoes the last change.
+    pub fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if undo {
+            self.doc.undo()
+        } else {
+            self.doc.redo()
+        }
+        self.changed(window, cx);
+    }
+
+    /// Makes changes from outside the text, as one undo step.
+    pub fn edit(&mut self, changes: &[(Range<usize>, String)], window: &mut Window, cx: &mut Context<Self>) {
+        self.doc.edit(changes);
+        self.changed(window, cx);
     }
 
     /// Call after only the selection changed.
@@ -462,12 +484,10 @@ impl Editor {
         }
     }
     fn undo(&mut self, _: &Undo, w: &mut Window, cx: &mut Context<Self>) {
-        self.doc.undo();
-        self.changed(w, cx);
+        self.step_history(true, w, cx);
     }
     fn redo(&mut self, _: &Redo, w: &mut Window, cx: &mut Context<Self>) {
-        self.doc.redo();
-        self.changed(w, cx);
+        self.step_history(false, w, cx);
     }
     /// A note opened from a file saves to it; any other note asks its owner (`EditorEvent::Save`).
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {

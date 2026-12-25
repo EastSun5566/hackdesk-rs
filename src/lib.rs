@@ -18,6 +18,7 @@
 //! - `hackmd`: the HackMD account and its token, through `hackdesk-hackmd`.
 //! - `keymap`: the keys that run commands, from the command table and the settings.
 //! - `menu`: a menu beside a button or at the pointer.
+//! - `outline`: a note's headings as a tree, to go to them and move their sections.
 //! - `palette`: Quick Open and the command palette.
 //! - `rich`: Mermaid diagrams and math drawn as pictures.
 //! - `settings`: HackDesk's settings file, through `hackdesk-settings`.
@@ -44,6 +45,7 @@ pub mod finder;
 pub mod hackmd;
 pub mod keymap;
 pub mod menu;
+pub mod outline;
 pub mod palette;
 pub mod rich;
 pub mod scrollbar;
@@ -74,6 +76,7 @@ fn bind_view_keys(cx: &mut gpui::App) {
     workbench::bind_keys(cx);
     menu::bind_keys(cx);
     palette::bind_keys(cx);
+    outline::bind_keys(cx);
     settings_dialog::bind_keys(cx);
     dialog::bind_keys(cx);
 }

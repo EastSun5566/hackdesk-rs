@@ -89,7 +89,7 @@ impl Workspace {
             None => TabKind::Draft { draft: key.trim_start_matches("draft:").into() },
         };
         let title = draft.base_title.clone().unwrap_or(draft.title.clone());
-        let tab = Tab { id: self.new_tab_id(), title, kind, view: None };
+        let tab = Tab { id: self.new_tab_id(), title, kind, view: None, view_states: Default::default() };
         let pane = self.active_pane().id;
         self.pane_mut(pane).tabs.push(tab.id);
         self.tabs.push(tab);

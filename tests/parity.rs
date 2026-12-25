@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{click, hover, press, redraw, text_system};
+use common::{click, drag, hover, press, redraw, release, text_system};
 use gpui::{
     AppContext, Focusable, HeadlessAppContext, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
     WindowHandle, point, px, size,
@@ -118,6 +118,10 @@ impl Shots {
     /// Draws the window with the pointer at `pointer`, and saves it.
     fn save(&mut self, name: &str, pointer: (f32, f32)) {
         hover(&mut self.cx, self.window, pointer);
+        self.capture(name);
+    }
+
+    fn capture(&mut self, name: &str) {
         let image = self.cx.capture_screenshot(self.window.into()).expect("headless renderer available");
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local/shots/parity").join(self.mode);
         std::fs::create_dir_all(&dir).unwrap();
@@ -163,6 +167,13 @@ fn walk(mode: &'static str) {
     shots.press("r e v i e w");
     shots.save("11-search", AWAY);
     shots.press("escape escape");
+    shots.click((150., 250.), 1);
+    shots.click((1365., 66.), 1);
+    shots.save("12-outline", AWAY);
+    drag(&mut shots.cx, shots.window, (900., 179.), &[(910., 170.), (930., 133.)]);
+    shots.capture("12-outline-drag");
+    release(&mut shots.cx, shots.window, (900., 179.));
+    shots.click((1365., 66.), 1);
     shots.press("cmd-t");
     shots.save("14-new-tab", AWAY);
     shots.press("cmd-w");

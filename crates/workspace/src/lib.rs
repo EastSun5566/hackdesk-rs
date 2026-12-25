@@ -20,6 +20,7 @@ mod saved;
 
 pub use layout::{Direction, Node, Orientation, Rect, normalize_sizes};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub const MAX_PANES: usize = 6;
@@ -92,6 +93,9 @@ pub struct Tab {
     /// The view the tab shows its note in; without one, the editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// What each view keeps, such as the folded sections of the outline, by the view's id.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub view_states: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +176,7 @@ impl Tab {
                 created_from: None,
             },
             view: None,
+            view_states: Map::new(),
         }
     }
 }
@@ -594,8 +599,13 @@ impl Workspace {
         let before = self.target();
         let draft = format!("draft-note-{}", uuid::Uuid::new_v4());
         let key = format!("draft:{draft}");
-        let tab =
-            Tab { id: self.new_tab_id(), title: UNTITLED.into(), kind: TabKind::Draft { draft }, view: None };
+        let tab = Tab {
+            id: self.new_tab_id(),
+            title: UNTITLED.into(),
+            kind: TabKind::Draft { draft },
+            view: None,
+            view_states: Map::new(),
+        };
         self.insert(pane, tab, true);
         let title = title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(UNTITLED);
         let draft = Draft { title: title.into(), content: content.into(), ..Default::default() };
@@ -608,7 +618,13 @@ impl Workspace {
     pub fn open_blank(&mut self, pane: Option<PaneId>) {
         let pane = self.pane_or_active(pane);
         let before = self.target();
-        let tab = Tab { id: self.new_tab_id(), title: "New Tab".into(), kind: TabKind::Blank, view: None };
+        let tab = Tab {
+            id: self.new_tab_id(),
+            title: "New Tab".into(),
+            kind: TabKind::Blank,
+            view: None,
+            view_states: Map::new(),
+        };
         self.insert(pane, tab, false);
         self.remember(before);
     }
@@ -617,6 +633,13 @@ impl Workspace {
     pub fn show_view(&mut self, tab: TabId, view: Option<&str>) {
         if let Some(tab) = self.tab_mut(tab).filter(|t| !t.is_blank()) {
             tab.view = view.map(Into::into);
+        }
+    }
+
+    /// Keeps what a view of a tab wants to find again.
+    pub fn set_view_state(&mut self, tab: TabId, view: &str, state: Value) {
+        if let Some(tab) = self.tab_mut(tab).filter(|t| !t.is_blank()) {
+            tab.view_states.insert(view.into(), state);
         }
     }
 
@@ -1013,6 +1036,7 @@ impl Workspace {
             found = true;
             let mut saved = Tab::of_note(note, tab.id);
             saved.view = tab.view.take();
+            saved.view_states = std::mem::take(&mut tab.view_states);
             if let TabKind::Note { created_from, .. } = &mut saved.kind {
                 *created_from = Some(draft_id.into());
             }

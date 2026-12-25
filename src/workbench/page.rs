@@ -24,8 +24,12 @@ impl Workbench {
         if tab.is_blank() {
             return self.render_new_tab(cx);
         }
+        let outline = self.desk.outline(&tab).cloned();
         let content = match (self.desk.editor(&tab), self.desk.document(&tab)) {
-            (Some(editor), _) => editor.clone().into_any_element(),
+            (Some(editor), _) => match outline {
+                Some(outline) => outline.into_any_element(),
+                None => editor.clone().into_any_element(),
+            },
             (None, Some(Document::Unreadable(error))) => {
                 let id = tab.id;
                 let retry = ui::button("read-again", "Try Again", ButtonKind::Default, cx)
@@ -85,7 +89,7 @@ impl Workbench {
         let menu_open = menu.is_some();
         let problem =
             self.desk.saved(tab).is_some_and(|s| matches!(s.sync, Sync::Failed(_) | Sync::Conflict));
-        let shown = dirty || saving || menu_open || problem;
+        let shown = dirty || saving || menu_open || problem || tab.view.is_some();
         let id = tab.id;
         let tip = match (dirty, tab.is_draft()) {
             (false, _) => "No unsaved note changes.",
@@ -126,6 +130,7 @@ impl Workbench {
             .pl(px(8.))
             .when(!shown, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
             .child(save)
+            .child(self.render_outline_button(tab, cx))
             .when(!tab.is_draft(), |d| d.child(more));
         div()
             .group(group)

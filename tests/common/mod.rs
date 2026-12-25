@@ -79,6 +79,41 @@ pub fn click<V: 'static>(
     redraw(cx, window);
 }
 
+/// Hold the left button at a point and move to others, without letting go. [`release`] ends it.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
+pub fn drag<V: 'static>(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<V>,
+    from: (f32, f32),
+    through: &[(f32, f32)],
+) {
+    let at = |(x, y): (f32, f32)| point(px(x), px(y));
+    let modifiers = Modifiers::default();
+    let button = MouseButton::Left;
+    let mut send = |event: PlatformInput| {
+        cx.update_window(window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        redraw(cx, window);
+    };
+    let moved = |to, pressed_button| {
+        PlatformInput::MouseMove(MouseMoveEvent { position: at(to), pressed_button, modifiers })
+    };
+    let down = MouseDownEvent { button, position: at(from), modifiers, click_count: 1, first_mouse: false };
+    send(moved(from, None));
+    send(PlatformInput::MouseDown(down));
+    for to in through {
+        send(moved(*to, Some(button)));
+    }
+}
+
+/// Let go of the left button.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
+pub fn release<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, (x, y): (f32, f32)) {
+    let event = MouseUpEvent { position: point(px(x), px(y)), click_count: 1, ..Default::default() };
+    cx.update_window(window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(event), cx))
+        .unwrap();
+    redraw(cx, window);
+}
+
 /// Move the pointer without pressing a button.
 #[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
 pub fn hover<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, (x, y): (f32, f32)) {

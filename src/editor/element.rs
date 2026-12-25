@@ -81,8 +81,21 @@ impl Element for EditorElement {
                 let offset = editor.scroll.offset();
                 editor.scroll.set_offset(point(offset.x, (offset.y - by).min(px(0.))));
                 let origin = bounds.origin - point(px(0.), by);
-                layout = Layout::new(editor, origin, width, visible, &theme, window);
+                layout = Layout::new(editor, origin, width, visible.clone(), &theme, window);
             }
+        }
+        // Text shown from elsewhere goes near the top.
+        if let Some(offset) = self.editor.update(cx, |editor, _| editor.take_shown())
+            && let Some((caret, _)) = layout.caret(offset)
+            && visible.start < visible.end
+        {
+            let editor = self.editor.read(cx);
+            let offset = editor.scroll.offset();
+            let y = offset.y - (caret.y - super::reveal::BELOW_TOP - visible.start);
+            let y = y.clamp(-editor.scroll.max_offset().y, px(0.));
+            editor.scroll.set_offset(point(offset.x, y));
+            let origin = bounds.origin + point(px(0.), y - offset.y);
+            layout = Layout::new(editor, origin, width, visible, &theme, window);
         }
         self.editor.update(cx, |editor, cx| editor.after_layout(window, cx));
         let atoms =
@@ -147,6 +160,7 @@ impl Element for EditorElement {
             }
         }
 
+        editor.paint_shown(layout, colors, window);
         editor.paint_matches(layout, colors, window);
 
         let pointer = window.mouse_position();

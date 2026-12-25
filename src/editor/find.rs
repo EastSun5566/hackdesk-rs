@@ -277,7 +277,13 @@ impl Editor {
 }
 
 /// Marks a range of the source where its text shows.
-fn paint(layout: &Layout, range: &Range<usize>, color: Hsla, line: Option<Hsla>, window: &mut Window) {
+pub(super) fn paint(
+    layout: &Layout,
+    range: &Range<usize>,
+    color: Hsla,
+    line: Option<Hsla>,
+    window: &mut Window,
+) {
     for bounds in layout.spans(range) {
         window.paint_quad(fill(bounds, color).corner_radii(px(3.)));
         if let Some(line) = line {

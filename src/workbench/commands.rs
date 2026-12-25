@@ -8,7 +8,7 @@ use crate::hackmd::Workspace;
 use crate::keymap;
 use crate::palette::Mode;
 use crate::settings::{EditorMode, KeyboardNavigation, ThemeMode, ThemePreset, Update};
-use gpui::{App, Context, Focusable, Window};
+use gpui::{App, Context, Window};
 use hackdesk_commands::keys::{Overrides, shown};
 use hackdesk_commands::{Feature, VAULT_FEATURES};
 use hackdesk_workspace::Direction;
@@ -71,6 +71,7 @@ const AVAILABLE: &[&str] = &[
     "find-in-note",
     "hackdesk.export.markdown",
     "hackdesk.palette.show",
+    super::views::OUTLINE,
     "use-theme-mode.light",
     "use-theme-mode.dark",
     "use-theme-mode.system",
@@ -275,7 +276,9 @@ impl Workbench {
                 window.focus(&self.focus_handle, cx);
             }
             "focus-editor" => self.focus_content(window, cx),
+            super::views::OUTLINE => self.toggle_view(id, window, cx),
             "find-in-note" => {
+                self.leave_view(window, cx);
                 if let Some(editor) = self.active_editor().cloned() {
                     editor.update(cx, |editor, cx| editor.find(window, cx));
                 }
@@ -373,7 +376,7 @@ impl Workbench {
             regions.push(self.focus_handle.clone());
         }
         regions.push(self.tabs_focus.clone());
-        regions.extend(self.active_editor().map(|e| e.focus_handle(cx)));
+        regions.extend(self.content_focus(cx));
         let at = regions.iter().position(|r| r.is_focused(window)).unwrap_or(0);
         let next = (at as isize + step).rem_euclid(regions.len() as isize) as usize;
         self.sidebar.cursor_shown = regions[next] == self.focus_handle;

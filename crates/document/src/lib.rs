@@ -103,6 +103,14 @@ impl Document {
         self.keep_closers_on_cursor_line();
     }
 
+    /// Makes changes from outside the text, such as moving a section, as one undo step. The cursor
+    /// goes to the first of them.
+    pub fn edit(&mut self, changes: &[(Range<usize>, String)]) {
+        let Some(at) = changes.iter().map(|(range, _)| range.start).min() else { return };
+        let changes: Vec<_> = changes.iter().map(|(range, new)| (range.clone(), new.as_str())).collect();
+        self.change(&changes, at..at, EditKind::Other);
+    }
+
     /// Type at the selection. A new line starts a new undo step.
     pub fn insert(&mut self, new: &str) {
         let kind = if new.contains('\n') { EditKind::Other } else { EditKind::Typing };
