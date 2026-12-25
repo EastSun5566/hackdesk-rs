@@ -22,7 +22,7 @@ use crate::document::completions::{self, Host, LocalTime};
 use crate::markdown::hfm::BlockKind;
 use crate::markdown::{self, Analysis, Block, RichKind};
 use crate::rich::{self, Picture};
-use crate::theme::{ActiveTheme, Colors, Theme};
+use crate::theme::{ActiveTheme, Theme};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
@@ -56,6 +56,19 @@ actions!(
         SelectDown,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToLineStart,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         SelectAll,
         Copy,
         Cut,
@@ -75,32 +88,75 @@ macro_rules! secondary {
     };
 }
 
-/// The editor's key bindings.
-pub fn bind_keys(cx: &mut App) {
-    let editor = Some("Editor");
+/// Keys that edit text the same way in a note and in a one-line text box, for the key context
+/// `context`.
+pub(crate) fn bind_text_keys(context: &'static str, cx: &mut App) {
+    let editor = Some(context);
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, editor),
+        KeyBinding::new("shift-backspace", Backspace, editor),
         KeyBinding::new("delete", Delete, editor),
-        KeyBinding::new("enter", Enter, editor),
-        KeyBinding::new("tab", Tab, editor),
         KeyBinding::new("left", Left, editor),
         KeyBinding::new("right", Right, editor),
-        KeyBinding::new("up", Up, editor),
-        KeyBinding::new("down", Down, editor),
         KeyBinding::new("shift-left", SelectLeft, editor),
         KeyBinding::new("shift-right", SelectRight, editor),
-        KeyBinding::new("shift-up", SelectUp, editor),
-        KeyBinding::new("shift-down", SelectDown, editor),
         KeyBinding::new("home", Home, editor),
         KeyBinding::new("end", End, editor),
-        KeyBinding::new(secondary!("left"), Home, editor),
-        KeyBinding::new(secondary!("right"), End, editor),
+        KeyBinding::new("shift-home", SelectHome, editor),
+        KeyBinding::new("shift-end", SelectEnd, editor),
         KeyBinding::new(secondary!("a"), SelectAll, editor),
         KeyBinding::new(secondary!("c"), Copy, editor),
         KeyBinding::new(secondary!("x"), Cut, editor),
         KeyBinding::new(secondary!("v"), Paste, editor),
         KeyBinding::new(secondary!("z"), Undo, editor),
         KeyBinding::new(secondary!("shift-z"), Redo, editor),
+    ]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-left", Home, editor),
+            KeyBinding::new("cmd-right", End, editor),
+            KeyBinding::new("cmd-shift-left", SelectHome, editor),
+            KeyBinding::new("cmd-shift-right", SelectEnd, editor),
+            KeyBinding::new("ctrl-a", Home, editor),
+            KeyBinding::new("ctrl-e", End, editor),
+            KeyBinding::new("alt-left", WordLeft, editor),
+            KeyBinding::new("alt-right", WordRight, editor),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, editor),
+            KeyBinding::new("alt-shift-right", SelectWordRight, editor),
+            KeyBinding::new("alt-backspace", DeleteWordLeft, editor),
+            KeyBinding::new("alt-delete", DeleteWordRight, editor),
+            KeyBinding::new("cmd-backspace", DeleteToLineStart, editor),
+        ]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-left", WordLeft, editor),
+            KeyBinding::new("ctrl-right", WordRight, editor),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, editor),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, editor),
+            KeyBinding::new("ctrl-backspace", DeleteWordLeft, editor),
+            KeyBinding::new("ctrl-delete", DeleteWordRight, editor),
+            KeyBinding::new("ctrl-y", Redo, editor),
+        ]);
+    }
+}
+
+/// The editor's key bindings.
+pub fn bind_keys(cx: &mut App) {
+    bind_text_keys("Editor", cx);
+    let editor = Some("Editor");
+    let mac = cfg!(target_os = "macos");
+    let pick = |mac_keys: &'static str, keys: &'static str| if mac { mac_keys } else { keys };
+    cx.bind_keys([
+        KeyBinding::new("enter", Enter, editor),
+        KeyBinding::new("tab", Tab, editor),
+        KeyBinding::new("up", Up, editor),
+        KeyBinding::new("down", Down, editor),
+        KeyBinding::new("shift-up", SelectUp, editor),
+        KeyBinding::new("shift-down", SelectDown, editor),
+        KeyBinding::new(pick("cmd-up", "ctrl-home"), DocumentStart, editor),
+        KeyBinding::new(pick("cmd-down", "ctrl-end"), DocumentEnd, editor),
+        KeyBinding::new(pick("cmd-shift-up", "ctrl-shift-home"), SelectDocumentStart, editor),
+        KeyBinding::new(pick("cmd-shift-down", "ctrl-shift-end"), SelectDocumentEnd, editor),
         KeyBinding::new(secondary!("s"), Save, editor),
         // CodeMirror's completion keys: Ctrl-Space on every platform, and Alt-` on macOS.
         KeyBinding::new("ctrl-space", ShowCompletions, editor),
@@ -291,14 +347,24 @@ impl Editor {
         self.vertical(1, true, w, cx);
     }
     fn home(&mut self, _: &Home, w: &mut Window, cx: &mut Context<Self>) {
-        let start = self.doc.line_bounds(self.doc.cursor()).start;
-        self.doc.move_to(start, false);
-        self.moved(w, cx);
+        self.to_line_edge(true, false, w, cx);
     }
     fn end(&mut self, _: &End, w: &mut Window, cx: &mut Context<Self>) {
-        let end = self.doc.line_bounds(self.doc.cursor()).end;
-        self.doc.move_to(end, false);
+        self.to_line_edge(false, false, w, cx);
+    }
+    fn to_line_edge(&mut self, start: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let line = self.doc.line_bounds(self.doc.cursor());
+        self.go(if start { line.start } else { line.end }, extend, w, cx);
+    }
+    /// Moves the cursor to `offset`; with `extend`, selects up to it.
+    fn go(&mut self, offset: usize, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.goal_x = None;
+        self.doc.move_to(offset, extend);
         self.moved(w, cx);
+    }
+    fn delete_to(&mut self, offset: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.doc.delete_to(offset);
+        self.changed(w, cx);
     }
     fn select_all(&mut self, _: &SelectAll, w: &mut Window, cx: &mut Context<Self>) {
         self.doc.select_all();
@@ -404,7 +470,7 @@ impl Editor {
                 .px(px(8.))
                 .py(px(2.))
                 .rounded(px(4.))
-                .when(i == menu.selected, |row| row.bg(colors.selection_background))
+                .when(i == menu.selected, |row| row.bg(colors.element_bg_hover))
                 .child(SharedString::from(c.display_label.clone().unwrap_or_else(|| c.label.clone())))
                 .child(div().text_color(colors.text_subtle).child(SharedString::from(c.detail.clone())))
                 .on_mouse_down(
@@ -428,7 +494,7 @@ impl Editor {
                     .border_color(colors.border_default)
                     .rounded(px(6.))
                     .shadow_md()
-                    .font_family(Theme::sans())
+                    .font_family(cx.theme().ui_font.clone())
                     .text_size(px(14.))
                     .text_color(colors.text_default)
                     .cursor(CursorStyle::Arrow)
@@ -459,9 +525,20 @@ impl Editor {
     fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus_handle, cx);
         let Some(layout) = self.layout.clone() else { return };
-        self.selecting = true;
+        let offset = layout.offset_at(e.position);
         self.goal_x = None;
-        self.doc.move_to(layout.offset_at(e.position), e.modifiers.shift);
+        match e.click_count {
+            2 | 3 => {
+                let range =
+                    if e.click_count == 2 { self.doc.word_at(offset) } else { self.doc.line_bounds(offset) };
+                self.doc.move_to(range.start, false);
+                self.doc.move_to(range.end, true);
+            }
+            _ => {
+                self.selecting = true;
+                self.doc.move_to(offset, e.modifiers.shift);
+            }
+        }
         self.moved(w, cx);
     }
     fn mouse_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -564,6 +641,35 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_down))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(|this, _: &SelectHome, w, cx| this.to_line_edge(true, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectEnd, w, cx| this.to_line_edge(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &WordLeft, w, cx| {
+                this.go(this.doc.word_left(this.doc.cursor()), false, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &WordRight, w, cx| {
+                this.go(this.doc.word_right(this.doc.cursor()), false, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordLeft, w, cx| {
+                this.go(this.doc.word_left(this.doc.cursor()), true, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordRight, w, cx| {
+                this.go(this.doc.word_right(this.doc.cursor()), true, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DocumentStart, w, cx| this.go(0, false, w, cx)))
+            .on_action(cx.listener(|this, _: &DocumentEnd, w, cx| this.go(this.doc.text.len(), false, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectDocumentStart, w, cx| this.go(0, true, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectDocumentEnd, w, cx| this.go(this.doc.text.len(), true, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, w, cx| {
+                this.delete_to(this.doc.word_left(this.doc.cursor()), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, w, cx| {
+                this.delete_to(this.doc.word_right(this.doc.cursor()), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteToLineStart, w, cx| {
+                this.delete_to(this.doc.line_bounds(this.doc.cursor()).start, w, cx)
+            }))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
@@ -817,7 +923,7 @@ fn lay_out(
     origin: Point<Pixels>,
     width: Pixels,
     visible: Range<Pixels>,
-    colors: &Colors,
+    theme: &Theme,
     window: &mut Window,
 ) -> Vec<LaidLine> {
     let mut heights = editor.heights.borrow_mut();
@@ -860,9 +966,10 @@ fn lay_out(
                 let top = y + px(8.);
                 let source = &text[line_ranges[t.lines.start].start..line_ranges[t.lines.end - 1].end];
                 let key = Heights::key(source, info, false);
-                let estimate = heights.by_key.get(&key).copied().unwrap_or_else(|| table::estimate_height(t));
+                let estimate =
+                    heights.by_key.get(&key).copied().unwrap_or_else(|| table::estimate_height(t, theme));
                 let grid = (top + estimate > visible.start && top < visible.end)
-                    .then(|| table::lay_out(t, text, point(origin.x, top), width, colors, window));
+                    .then(|| table::lay_out(t, text, point(origin.x, top), width, theme, window));
                 let height = grid.as_ref().map_or(estimate, |g| g.bounds.size.height);
                 heights.by_key.insert(key, height);
                 Widget {
@@ -889,10 +996,10 @@ fn lay_out(
         // A rich block shows its picture instead of its source unless the cursor is inside it.
         let hidden = block.is_some_and(|b| !b.lines.contains(&cursor_line));
         let widget = block.filter(|b| n + 1 == b.lines.end).map(|b| {
-            let picture = editor.picture(b.kind, &b.source, width, colors.dark);
+            let picture = editor.picture(b.kind, &b.source, width, theme.colors.dark);
             let size = match &picture {
                 Ok(p) => size(px(p.width), px(p.height)),
-                Err(_) => size(width, px(Theme::BASE * 1.6)),
+                Err(_) => size(width, px(theme.editor_size * 1.6)),
             };
             // Math is centred, as display math is; diagrams start at the left.
             let x = if b.kind == RichKind::Math { origin.x + (width - size.width) / 2. } else { origin.x };
@@ -920,7 +1027,7 @@ fn lay_out(
             continue;
         }
 
-        let font_size = px(Theme::font_size(info.block));
+        let font_size = px(theme.font_size(info.block));
         let line_height = font_size * 1.6;
         if matches!(info.block, Block::Heading(_)) && n > 0 {
             y += font_size * 0.5; // space above headings
@@ -954,7 +1061,7 @@ fn lay_out(
         } else {
             None
         };
-        let runs = text_runs(&display, info.block, marked, colors);
+        let runs = text_runs(&display, info.block, marked, theme);
         let shaped = window
             .text_system()
             .shape_text(
@@ -996,7 +1103,7 @@ fn text_runs(
     display: &DisplayLine,
     block: Block,
     marked: Option<Range<usize>>,
-    colors: &Colors,
+    theme: &Theme,
 ) -> Vec<TextRun> {
     let mut runs = Vec::new();
     let mut at = 0;
@@ -1008,10 +1115,13 @@ fn text_runs(
         }
         cuts.sort_unstable();
         for pair in cuts.windows(2) {
-            let mut run = text_run(style, block, pair[1] - pair[0], colors);
+            let mut run = text_run(style, block, pair[1] - pair[0], theme);
             if marked.as_ref().is_some_and(|m| m.start <= pair[0] && pair[1] <= m.end) {
-                run.underline =
-                    Some(UnderlineStyle { thickness: px(1.), color: Some(colors.text_default), wavy: false });
+                run.underline = Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(theme.colors.text_default),
+                    wavy: false,
+                });
             }
             runs.push(run);
         }
@@ -1020,9 +1130,10 @@ fn text_runs(
     runs
 }
 
-fn text_run(style: RunStyle, block: Block, len: usize, colors: &Colors) -> TextRun {
+fn text_run(style: RunStyle, block: Block, len: usize, theme: &Theme) -> TextRun {
+    let colors = &theme.colors;
     let code = style.code || matches!(block, Block::Code | Block::Fence);
-    let mut f: Font = font(if code { Theme::mono() } else { Theme::sans() });
+    let mut f: Font = font(if code { theme.code_font.clone() } else { theme.editor_font.clone() });
     if code {
         // Code shows what was typed: `-->` stays three characters, not an arrow ligature.
         f.features = gpui::FontFeatures::disable_ligatures();
@@ -1052,9 +1163,9 @@ fn text_run(style: RunStyle, block: Block, len: usize, colors: &Colors) -> TextR
         background_color: if style.spoiler {
             Some(spoiler)
         } else if style.highlight {
-            Some(colors.highlight)
+            Some(colors.mark())
         } else {
-            (style.code && block != Block::Code).then_some(colors.code_background)
+            (style.code && block != Block::Code).then_some(colors.editor_code_panel)
         },
         underline: (style.link || style.underline).then(|| UnderlineStyle {
             thickness: px(1.),
@@ -1106,8 +1217,8 @@ impl Element for EditorElement {
                 _ => px(800.),
             });
             // Nothing is in view yet: this only needs the total height.
-            let colors = cx.colors().clone();
-            let lines = lay_out(editor.read(cx), Point::default(), width, px(0.)..px(0.), &colors, window);
+            let theme = cx.theme().clone();
+            let lines = lay_out(editor.read(cx), Point::default(), width, px(0.)..px(0.), &theme, window);
             let height = lines.last().map_or(px(0.), LaidLine::bottom);
             size(width, height)
         });
@@ -1125,8 +1236,8 @@ impl Element for EditorElement {
     ) -> Rc<Layout> {
         let view = window.content_mask().bounds;
         let visible = view.top()..view.bottom();
-        let colors = cx.colors().clone();
-        let lines = lay_out(self.editor.read(cx), bounds.origin, bounds.size.width, visible, &colors, window);
+        let theme = cx.theme().clone();
+        let lines = lay_out(self.editor.read(cx), bounds.origin, bounds.size.width, visible, &theme, window);
         Rc::new(Layout { bounds, lines })
     }
 
@@ -1157,7 +1268,7 @@ impl Element for EditorElement {
             let info = line.display.info;
             let row = Bounds::new(point(bounds.left(), line.origin.y), size(bounds.size.width, line.height));
             if matches!(info.block, Block::Code | Block::Fence) {
-                window.paint_quad(fill(row.extend_x(px(8.)), colors.code_background));
+                window.paint_quad(fill(row.extend_x(px(8.)), colors.editor_code_panel));
             }
             let panel = info.panel;
             if let Some(p) = panel.filter(|p| p.kind == BlockKind::Container) {
@@ -1205,7 +1316,7 @@ impl Element for EditorElement {
                     let x1 = if y == pb.y { right } else { bounds.right() };
                     window.paint_quad(fill(
                         Bounds::from_corners(point(x0, y), point(x1.max(x0 + px(4.)), y + lh)),
-                        colors.selection_background,
+                        colors.selection(),
                     ));
                     y += lh;
                 }
@@ -1237,7 +1348,7 @@ impl Element for EditorElement {
 
 /// Draw a rich block's picture, or its error message in red.
 fn paint_widget(widget: &Widget, window: &mut Window, cx: &mut App) {
-    let colors = cx.colors().clone();
+    let theme = cx.theme().clone();
     let picture = match &widget.kind {
         WidgetKind::Picture(picture) => picture,
         WidgetKind::Table(grid) => {
@@ -1255,12 +1366,12 @@ fn paint_widget(widget: &Widget, window: &mut Window, cx: &mut App) {
         }
         Err(message) => {
             let run = TextRun {
-                color: colors.destructive_default,
-                ..text_run(RunStyle::default(), Block::Paragraph, 0, &colors)
+                color: theme.colors.destructive_default,
+                ..text_run(RunStyle::default(), Block::Paragraph, 0, &theme)
             };
             let text = SharedString::from(format!("Cannot draw this block: {message}"));
             let run = TextRun { len: text.len(), ..run };
-            let line = window.text_system().shape_line(text, px(Theme::BASE * 0.875), &[run], None);
+            let line = window.text_system().shape_line(text, px(theme.editor_size * 0.875), &[run], None);
             let _ = line.paint(
                 widget.bounds.origin,
                 widget.bounds.size.height,

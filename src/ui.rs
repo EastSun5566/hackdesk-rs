@@ -79,7 +79,7 @@ pub fn list_item(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful
         .py(px(4.))
         .rounded(px(4.))
         .hover(move |d| d.bg(hover))
-        .when(selected, |d| d.bg(colors.background_selected))
+        .when(selected, |d| d.bg(colors.background_selected_solid))
 }
 
 /// A choice among several, drawn as a radio button and its label.
@@ -125,7 +125,7 @@ pub fn panel(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .border_color(colors.border_default)
         .rounded(px(Theme::RADIUS_LARGE))
         .shadow_lg()
-        .text_size(px(Theme::UI_TEXT))
+        .text_size(cx.theme().sm())
         .text_color(colors.text_default)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }

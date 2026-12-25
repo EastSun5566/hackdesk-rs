@@ -10,6 +10,7 @@
 //! - `vault` (`hackdesk-vault`): Local Vault folders on disk.
 //!
 //! This crate adds the GPUI parts:
+//! - `assets`: the icons and fonts built into the app.
 //! - `completion`: the completion menu's state.
 //! - `dialog`: a small modal dialog that asks for text or a confirmation.
 //! - `editor`: the GPUI view and element that draw it all and take input.
@@ -20,7 +21,7 @@
 //! - `settings`: HackDesk's settings file, through `hackdesk-settings`.
 //! - `settings_dialog`: the settings dialog.
 //! - `text_field`: a one-line text box.
-//! - `theme`: the colours (light for now), fonts and sizes every view draws with.
+//! - `theme`: the colours, fonts and sizes every view draws with, from the settings.
 //! - `ui`: buttons, inputs, list rows, panels and overlays, styled from the theme.
 //! - `workbench`: a window's sidebar, tabs and editors over a Local Vault folder or a HackMD
 //!   workspace.
@@ -31,6 +32,7 @@ pub use hackdesk_markdown::display;
 pub use hackdesk_search as search;
 pub use hackdesk_vault as vault;
 
+pub mod assets;
 pub mod completion;
 pub mod dialog;
 pub mod editor;
@@ -44,3 +46,15 @@ pub mod text_field;
 pub mod theme;
 pub mod ui;
 pub mod workbench;
+
+/// Loads the built-in fonts and binds every key. Call it once, before opening a window; icons
+/// also need [`assets::Assets`] as the app's asset source.
+pub fn init(cx: &mut gpui::App) {
+    assets::load_fonts(cx);
+    editor::bind_keys(cx);
+    text_field::bind_keys(cx);
+    workbench::bind_keys(cx);
+    palette::bind_keys(cx);
+    settings_dialog::bind_keys(cx);
+    dialog::bind_keys(cx);
+}

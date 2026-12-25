@@ -254,7 +254,7 @@ impl SettingsDialog {
                 .py(px(6.))
                 .rounded(px(Theme::RADIUS))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(vault.path.clone())))
-                .when(open, |d| d.child(ui::subtle("Open", cx).text_size(px(Theme::UI_TEXT_SMALL))))
+                .when(open, |d| d.child(ui::subtle("Open", cx).text_size(cx.theme().xs())))
                 .child(ui::button(("forget", i), "Forget", ButtonKind::Default, cx).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {

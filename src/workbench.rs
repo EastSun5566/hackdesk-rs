@@ -30,7 +30,7 @@ use crate::finder::{self, FinderResult};
 use crate::hackmd::{Account, Note as HackmdNote, Team, User, Workspace};
 use crate::palette::{Command, Mode, Palette, PaletteEvent, Target};
 use crate::search::{NoteIndex, NoteIndexOptions, ReadNotes, Scope};
-use crate::settings::{AppSettings, ThemeMode, Update};
+use crate::settings::{AppSettings, Update};
 use crate::settings_dialog::{HackmdAccount, SettingsDialog, SettingsDialogEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme, Theme};
@@ -217,7 +217,7 @@ impl Workbench {
             loading: None,
             _appearance: None,
         };
-        theme::apply(workbench.theme_mode(), cx);
+        workbench.apply_theme(cx);
         workbench.root = workbench.update_folders();
         workbench.rescan(cx);
         workbench
@@ -643,15 +643,15 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The settings' theme mode: System, Light or Dark.
-    fn theme_mode(&self) -> ThemeMode {
-        self.settings.as_ref().map(|s| s.saved().appearance.theme).unwrap_or_default()
+    /// Draws with the settings' theme, fonts and sizes.
+    fn apply_theme(&self, cx: &mut App) {
+        let appearance = self.settings.as_ref().map(|s| s.saved().appearance.clone());
+        theme::apply(&appearance.unwrap_or_default(), cx);
     }
 
     /// Follows the OS's appearance in `window` while the theme mode is System.
     pub fn follow_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self._appearance =
-            Some(cx.observe_window_appearance(window, |this, _, cx| theme::apply(this.theme_mode(), cx)));
+        self._appearance = Some(cx.observe_window_appearance(window, |this, _, cx| this.apply_theme(cx)));
     }
 
     /// Saves a change from the settings dialog, and opens another folder if it chose one.
@@ -667,7 +667,7 @@ impl Workbench {
         match settings.update(update) {
             Ok(saved) => {
                 let saved = saved.clone();
-                theme::apply(saved.appearance.theme, cx);
+                theme::apply(&saved.appearance, cx);
                 dialog.update(cx, |dialog, cx| dialog.set_settings(saved, cx));
                 self.status = None;
             }
@@ -785,7 +785,7 @@ impl Workbench {
             .p(px(8.))
             .gap(px(1.))
             .overflow_y_scroll()
-            .text_size(px(Theme::UI_TEXT))
+            .text_size(cx.theme().sm())
             .text_color(colors.text_default)
             .child(div().px(px(8.)).py(px(6.)).text_color(colors.text_subtle).child(SharedString::from(name)))
             .when(!hackmd, |d| {
@@ -841,14 +841,9 @@ impl Workbench {
                 let id = result.note_id.clone();
                 let snippet = result.snippet.as_deref().map(|snippet| {
                     let (text, matches) = finder::split_snippet(snippet);
-                    div()
-                        .text_size(px(Theme::UI_TEXT_SMALL))
-                        .text_color(colors.text_subtle)
-                        .line_clamp(2)
-                        .child(
-                            StyledText::new(text)
-                                .with_highlights(matches.into_iter().map(|r| (r, match_style))),
-                        )
+                    div().text_size(cx.theme().xs()).text_color(colors.text_subtle).line_clamp(2).child(
+                        StyledText::new(text).with_highlights(matches.into_iter().map(|r| (r, match_style))),
+                    )
                 });
                 ui::list_item(("result", i), current, cx)
                     .flex()
@@ -865,7 +860,7 @@ impl Workbench {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(Theme::UI_TEXT_SMALL))
+                                    .text_size(cx.theme().xs())
                                     .text_color(colors.text_subtle)
                                     .child(SharedString::from(result.folder.clone())),
                             ),
@@ -902,7 +897,7 @@ impl Workbench {
                         .id(("close", i))
                         .px(px(4.))
                         .rounded(px(3.))
-                        .hover(|d| d.bg(colors.element_hover))
+                        .hover(|d| d.bg(colors.element_bg_hover))
                         .child("×")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -950,7 +945,7 @@ impl Workbench {
             .border_t_1()
             .border_color(colors.border_default)
             .bg(colors.background_muted)
-            .text_size(px(Theme::UI_TEXT_SMALL))
+            .text_size(cx.theme().xs())
             .text_color(if self.status.is_some() { colors.destructive_default } else { colors.text_subtle })
             .child(SharedString::from(text))
     }
@@ -995,7 +990,7 @@ impl Render for Workbench {
             .size_full()
             .flex()
             .bg(cx.colors().background_default)
-            .font_family(Theme::sans())
+            .font_family(cx.theme().ui_font.clone())
             .cursor(CursorStyle::Arrow)
             .child(self.render_sidebar(cx))
             .child(

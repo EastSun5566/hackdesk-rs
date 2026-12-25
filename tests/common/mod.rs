@@ -1,8 +1,9 @@
 //! A headless GPUI app with real text shaping and, where available, a GPU renderer.
 
 use gpui::{AppContext, Focusable, HeadlessAppContext, WindowHandle, px, size};
-use hackdesk_rs::editor::{Editor, bind_keys};
-use hackdesk_rs::workbench::{self, Workbench};
+use hackdesk_rs::assets::Assets;
+use hackdesk_rs::editor::Editor;
+use hackdesk_rs::workbench::Workbench;
 use std::sync::Arc;
 
 pub fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
@@ -17,10 +18,10 @@ pub fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
 pub fn open(text: &str, cursor: usize) -> (HeadlessAppContext, WindowHandle<Editor>) {
     let mut cx = HeadlessAppContext::with_platform(
         text_system(),
-        Arc::new(()),
+        Arc::new(Assets),
         gpui_platform::current_headless_renderer,
     );
-    cx.update(bind_keys);
+    cx.update(hackdesk_rs::init);
     let text = text.to_string();
     let window = cx
         .open_window(size(px(900.), px(1500.)), |window, cx| {
@@ -67,16 +68,10 @@ pub fn open_workbench_with(
 ) -> (HeadlessAppContext, WindowHandle<Workbench>) {
     let mut cx = HeadlessAppContext::with_platform(
         text_system(),
-        Arc::new(()),
+        Arc::new(Assets),
         gpui_platform::current_headless_renderer,
     );
-    cx.update(|app| {
-        bind_keys(app);
-        workbench::bind_keys(app);
-        hackdesk_rs::palette::bind_keys(app);
-        hackdesk_rs::settings_dialog::bind_keys(app);
-        hackdesk_rs::dialog::bind_keys(app);
-    });
+    cx.update(hackdesk_rs::init);
     let (home, folder) = (home.to_path_buf(), folder.map(|f| f.to_path_buf()));
     let window = cx
         .open_window(size(px(1100.), px(800.)), |window, cx| {

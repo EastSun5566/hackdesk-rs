@@ -8,7 +8,7 @@
 use super::text_run;
 use crate::display::DisplayLine;
 use crate::markdown::{Block, TableBlock, tables};
-use crate::theme::{ActiveTheme, Colors, Theme};
+use crate::theme::{ActiveTheme, Theme};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Pixels, Point, SharedString, TextAlign, TextRun, Window, WrappedLine,
     fill, point, px, quad, size,
@@ -18,14 +18,6 @@ use std::ops::Range;
 const CELL_PADDING: Point<Pixels> = Point { x: px(10.), y: px(7.) };
 const MIN_COLUMN: Pixels = px(128.);
 const RADIUS: Pixels = px(6.);
-
-fn font_size() -> Pixels {
-    px(Theme::BASE)
-}
-
-fn line_height() -> Pixels {
-    font_size() * 1.5
-}
 
 pub(super) struct Cell {
     pub bounds: Bounds<Pixels>,
@@ -45,20 +37,21 @@ pub(super) struct Grid {
     pub bounds: Bounds<Pixels>,
     /// Row by row, header first.
     pub cells: Vec<Vec<Cell>>,
+    line_height: Pixels,
 }
 
 /// The height a table will take before it is shaped: one line per row.
-pub(super) fn estimate_height(table: &TableBlock) -> Pixels {
-    (line_height() + CELL_PADDING.y * 2.) * table.rows.len() as f32 + px(2.)
+pub(super) fn estimate_height(table: &TableBlock, theme: &Theme) -> Pixels {
+    (px(theme.editor_size * 1.5) + CELL_PADDING.y * 2.) * table.rows.len() as f32 + px(2.)
 }
 
-fn runs(display: &DisplayLine, header: bool, colors: &Colors) -> Vec<TextRun> {
+fn runs(display: &DisplayLine, header: bool, theme: &Theme) -> Vec<TextRun> {
     display
         .runs
         .iter()
         .map(|&(len, mut style)| {
             style.strong |= header;
-            text_run(style, Block::Paragraph, len, colors)
+            text_run(style, Block::Paragraph, len, theme)
         })
         .collect()
 }
@@ -69,9 +62,11 @@ pub(super) fn lay_out(
     text: &str,
     origin: Point<Pixels>,
     width: Pixels,
-    colors: &Colors,
+    theme: &Theme,
     window: &mut Window,
 ) -> Grid {
+    let font_size = px(theme.editor_size);
+    let line_height = font_size * 1.5;
     let displays: Vec<Vec<DisplayLine>> = table
         .rows
         .iter()
@@ -85,8 +80,8 @@ pub(super) fn lay_out(
         for (c, display) in row.iter().enumerate() {
             let line = window.text_system().shape_line(
                 SharedString::from(display.text.clone()),
-                font_size(),
-                &runs(display, r == 0, colors),
+                font_size,
+                &runs(display, r == 0, theme),
                 None,
             );
             natural[c] = natural[c].max(line.width() + CELL_PADDING.x * 2.);
@@ -103,15 +98,15 @@ pub(super) fn lay_out(
     for (r, row) in displays.into_iter().enumerate() {
         let mut x = origin.x + px(1.);
         let mut shaped = Vec::new();
-        let mut height = line_height();
+        let mut height = line_height;
         for (c, display) in row.into_iter().enumerate() {
             let wrap = (widths[c] - CELL_PADDING.x * 2.).max(px(1.));
             let text = window
                 .text_system()
                 .shape_text(
                     SharedString::from(display.text.clone()),
-                    font_size(),
-                    &runs(&display, r == 0, colors),
+                    font_size,
+                    &runs(&display, r == 0, theme),
                     Some(wrap),
                     None,
                 )
@@ -119,7 +114,7 @@ pub(super) fn lay_out(
                 .and_then(|mut lines| if lines.is_empty() { None } else { Some(lines.remove(0)) })
                 .unwrap_or_default();
             if !display.text.is_empty() {
-                height = height.max(text.size(line_height()).height);
+                height = height.max(text.size(line_height).height);
             }
             shaped.push((x, widths[c], text, display, table.rows[r][c].clone()));
             x += widths[c];
@@ -139,7 +134,7 @@ pub(super) fn lay_out(
         y += row_height;
     }
     let bounds = Bounds::new(origin, size(width, y + px(1.) - origin.y));
-    Grid { bounds, cells }
+    Grid { bounds, cells, line_height }
 }
 
 impl Grid {
@@ -149,7 +144,9 @@ impl Grid {
         let d = if cell.display.text.is_empty() {
             0
         } else {
-            cell.text.closest_index_for_position(p - cell.text_origin(), line_height()).unwrap_or_else(|i| i)
+            cell.text
+                .closest_index_for_position(p - cell.text_origin(), self.line_height)
+                .unwrap_or_else(|i| i)
         };
         Some(cell.source.start + cell.display.to_source(d))
     }
@@ -173,7 +170,7 @@ impl Grid {
             );
             let corners =
                 Corners { top_left: RADIUS - px(1.), top_right: RADIUS - px(1.), ..Corners::default() };
-            window.paint_quad(fill(top, colors.code_background).corner_radii(corners));
+            window.paint_quad(fill(top, colors.editor_block_surface).corner_radii(corners));
         }
         // Rules between rows and between columns.
         for row in self.cells.iter().take(self.cells.len().saturating_sub(1)) {
@@ -194,8 +191,8 @@ impl Grid {
         }
         for cell in self.cells.iter().flatten() {
             let origin = cell.text_origin();
-            let _ = cell.text.paint_background(origin, line_height(), TextAlign::Left, None, window, cx);
-            let _ = cell.text.paint(origin, line_height(), TextAlign::Left, None, window, cx);
+            let _ = cell.text.paint_background(origin, self.line_height, TextAlign::Left, None, window, cx);
+            let _ = cell.text.paint(origin, self.line_height, TextAlign::Left, None, window, cx);
         }
     }
 }
@@ -207,9 +204,9 @@ mod tests {
 
     #[test]
     fn header_cells_are_bold_and_body_cells_keep_their_styles() {
-        let header = runs(&tables::cell_line("Name"), true, &Colors::light());
+        let header = runs(&tables::cell_line("Name"), true, &Theme::new(&Default::default(), false));
         assert_eq!(header[0].font.weight, FontWeight::BOLD);
-        let body = runs(&tables::cell_line("a **b**"), false, &Colors::light());
+        let body = runs(&tables::cell_line("a **b**"), false, &Theme::new(&Default::default(), false));
         let weights: Vec<_> = body.iter().map(|r| r.font.weight).collect();
         assert_eq!(weights, [FontWeight::NORMAL, FontWeight::BOLD]);
     }

@@ -6,7 +6,7 @@
 
 mod common;
 
-use hackdesk_rs::settings::ThemeMode;
+use hackdesk_rs::settings::{Appearance, ThemeMode};
 use hackdesk_rs::theme;
 use std::path::PathBuf;
 
@@ -35,7 +35,7 @@ fn shoot_in(mode: ThemeMode, name: &str, start_at: &str, cursor_at: &str, keys: 
     if !keys.is_empty() {
         common::press(&mut cx, window, keys);
     }
-    cx.update(|app| theme::apply(mode, app));
+    cx.update(|app| theme::apply(&Appearance { theme: mode, ..Appearance::default() }, app));
     common::redraw(&mut cx, window);
 
     let image = cx.capture_screenshot(window.into()).expect("headless renderer available");
@@ -100,7 +100,7 @@ fn workbench_shot(mode: ThemeMode, name: &str) {
             })
             .unwrap()
     });
-    cx.update(|app| theme::apply(mode, app));
+    cx.update(|app| theme::apply(&Appearance { theme: mode, ..Appearance::default() }, app));
     common::redraw(&mut cx, window);
     let image = cx.capture_screenshot(window.into()).expect("headless renderer available");
     save(&image, name);

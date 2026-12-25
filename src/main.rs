@@ -7,10 +7,10 @@
 //! The modules are described in `lib.rs`.
 
 use gpui::{App, AppContext, Bounds, Focusable, KeyBinding, WindowBounds, WindowOptions, actions, px, size};
-use hackdesk_rs::editor::*;
+use hackdesk_rs::assets::Assets;
+use hackdesk_rs::editor::Editor;
 use hackdesk_rs::hackmd::Account;
-use hackdesk_rs::workbench::{self, Workbench};
-use hackdesk_rs::{palette, settings_dialog};
+use hackdesk_rs::workbench::Workbench;
 use std::path::PathBuf;
 
 actions!(app, [Quit]);
@@ -28,12 +28,8 @@ fn main() {
         .or_else(std::env::home_dir)
         .expect("a home folder");
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        bind_keys(cx);
-        workbench::bind_keys(cx);
-        palette::bind_keys(cx);
-        settings_dialog::bind_keys(cx);
-        hackdesk_rs::dialog::bind_keys(cx);
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+        hackdesk_rs::init(cx);
         cx.bind_keys([KeyBinding::new(secondary!("q"), Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 

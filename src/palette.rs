@@ -428,7 +428,7 @@ impl Palette {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(Theme::UI_TEXT_SMALL))
+                    .text_size(cx.theme().xs())
                     .text_color(cx.colors().text_subtle)
                     .child(SharedString::from(item.meta.clone())),
             )
@@ -455,7 +455,7 @@ impl Render for Palette {
                         .px(px(10.))
                         .pt(px(6.))
                         .pb(px(2.))
-                        .text_size(px(Theme::UI_TEXT_SMALL))
+                        .text_size(cx.theme().xs())
                         .text_color(cx.colors().text_subtle)
                         .child(group),
                 );
