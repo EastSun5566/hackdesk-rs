@@ -1,6 +1,6 @@
-//! Creating, renaming, moving and deleting notes and folders in a Local Vault.
+//! Creating, renaming, moving and deleting notes and folders.
 //!
-//! Each goes through `VaultService`, then the workbench takes the folder's new state and shows the
+//! In a HackMD workspace, [`super::hackmd_notes`] does it. In a Local Vault, each goes through `VaultService`, then the workbench takes the folder's new state and shows the
 //! change in the note's tabs. As in HackDesk, renaming and moving a note name the revision it was
 //! last read or saved at, so a file changed outside the app is not renamed under its new text.
 //! Moving to the trash asks first.
@@ -8,6 +8,8 @@
 use super::{ToastKind, Workbench};
 use crate::assets::Icon;
 use crate::dialog::Dialog;
+use crate::folder_details::FolderDetails;
+use crate::hackmd::{CreateFolder, CreateNote, UpdateFolder, Workspace};
 use crate::menu::Menu;
 use crate::text_field::TextField;
 use crate::tree::{vault_folder_id, vault_folder_path};
@@ -64,13 +66,16 @@ impl Workbench {
     }
 
     pub(super) fn duplicate_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.hackmd_place() {
+            return self.duplicate_hackmd_note(place, id, cx);
+        }
         let note = match self.vault.read_note(id) {
             Ok(note) => note,
             Err(e) => return self.fail("Failed to duplicate note.", &e, cx),
         };
         let folder = note.note.parent_path.as_deref().map(vault_folder_id);
         self.desk.selected_folder = folder;
-        self.create_note(&format!("{} copy", note.note.title), &note.content, window, cx);
+        self.create_note(&format!("Copy of {}", note.note.title), &note.content, window, cx);
     }
 
     /// Copies a Markdown file the user chooses into the selected folder.
@@ -91,6 +96,17 @@ impl Workbench {
                     Ok(content) => content,
                     Err(e) => return this.error(format!("Failed to import note. {e}"), cx),
                 };
+                if this.hackmd_place().is_some() {
+                    let note = CreateNote {
+                        title: Some(title),
+                        content: Some(content),
+                        parent_folder_id: this.desk.selected_folder.clone(),
+                        ..Default::default()
+                    };
+                    let done = Some("Markdown note imported.");
+                    let note = async move { Ok(note) };
+                    return this.create_hackmd_note("Failed to import note.", note, done, cx);
+                }
                 let folder = this.selected_vault_path();
                 let input = NewNote {
                     title: Some(&title),
@@ -116,19 +132,23 @@ impl Workbench {
     pub fn ask_rename(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.tree.note(note_id) else { return };
         let (id, title) = (note_id.to_owned(), note.title.clone());
+        let file = !self.workspace.is_hackmd();
         let dialog = cx.new(|cx| {
-            Dialog::prompt("Rename Note", "Title", &title, "Rename", cx)
-                .description("Renames the Markdown file.")
-                .width(448.)
+            let dialog =
+                Dialog::prompt("Rename Note", "Title", &title, "Rename", cx).selected(cx).width(448.);
+            if file { dialog.description("Renames the Markdown file.") } else { dialog }
         });
         self.open_dialog(dialog, move |this, text, _, cx| this.rename_note(&id, &text, cx), window, cx);
     }
 
-    /// Renames a note's file. A blank or unchanged title changes nothing.
+    /// Renames a note. A blank or unchanged title changes nothing.
     pub fn rename_note(&mut self, note_id: &str, title: &str, cx: &mut Context<Self>) {
         let title = title.trim();
         if title.is_empty() || self.tree.note(note_id).is_none_or(|n| n.title == title) {
             return;
+        }
+        if let Some(place) = self.hackmd_place() {
+            return self.rename_hackmd_note(place, note_id, title, cx);
         }
         match self.vault.rename_note(note_id, title, self.open_revision(note_id).as_ref()) {
             Ok(changed) => self.relocated(changed, cx),
@@ -140,6 +160,9 @@ impl Workbench {
     pub fn move_note(&mut self, note_id: &str, folder: Option<&str>, cx: &mut Context<Self>) {
         if self.tree.note(note_id).is_some_and(|n| n.folder.as_deref() == folder) {
             return;
+        }
+        if let Some(place) = self.hackmd_place() {
+            return self.move_hackmd_note(place, note_id, folder, cx);
         }
         let parent = folder.and_then(vault_folder_path);
         match self.vault.move_note(note_id, parent, self.open_revision(note_id).as_ref()) {
@@ -156,24 +179,40 @@ impl Workbench {
     pub fn ask_delete(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.tree.note(note_id) else { return };
         let (id, title) = (note_id.to_owned(), note.title.clone());
-        let detail = "Moves the Markdown file to the system trash.";
-        let dialog = cx.new(|cx| {
-            Dialog::confirm("Move Note to Trash", detail, "Move to Trash", cx)
-                .about(title, "Local Vault")
-                .icon(Icon::Trash2)
-        });
+        let (heading, detail, action) = match &self.workspace {
+            Workspace::Local => {
+                ("Move Note to Trash", "Moves the Markdown file to the system trash.", "Move to Trash")
+            }
+            Workspace::Hackmd { team: Some(_), .. } => (
+                "Delete Note",
+                "Deletes the HackMD note. You cannot undo this in HackDesk. Local files stay unchanged.",
+                "Delete",
+            ),
+            Workspace::Hackmd { team: None, .. } => (
+                "Delete Note",
+                "Moves the note to HackMD trash. You can undo this right after deleting. Local files stay unchanged.",
+                "Delete",
+            ),
+        };
+        let place = self.workspace.name().to_owned();
+        let dialog =
+            cx.new(|cx| Dialog::confirm(heading, detail, action, cx).about(title, place).icon(Icon::Trash2));
         self.open_dialog(dialog, move |this, _, window, cx| this.delete_note(&id, window, cx), window, cx);
     }
 
-    /// Moves a note's file to the trash and closes its tabs, with any unsaved text.
+    /// Moves a note to the trash and closes its tabs, with any unsaved text.
     pub fn delete_note(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.hackmd_place() {
+            return self.delete_hackmd_note(place, note_id, window, cx);
+        }
+        let next = self.row_after(note_id);
         match self.vault.trash_note(note_id, |path| (self.trash)(path)) {
             Ok(snapshot) => {
                 let note = self.identity(note_id);
                 self.desk.tabs.close_note(&note);
                 self.take_snapshot(snapshot, cx);
-                self.focus_content(window, cx);
-                self.notice(ToastKind::Success, "Note moved to Trash.", cx);
+                self.focus_row(next, window, cx);
+                self.notice(ToastKind::Success, "Note deleted.", cx);
             }
             Err(e) => self.fail("Failed to delete note.", &e, cx),
         }
@@ -221,17 +260,30 @@ impl Workbench {
             Some(name) => format!("{} / {name}", self.workspace_name()),
             None => self.workspace_name(),
         };
+        let details = self.workspace.is_hackmd().then(|| cx.new(|cx| FolderDetails::new(None, cx)));
         let dialog = cx.new(|cx| {
-            Dialog::prompt("New Folder", "Name", "", "Create", cx)
+            let dialog = Dialog::prompt("New Folder", "Name", "", "Create", cx)
                 .placeholder("Projects…", cx)
                 .location(location)
-                .icon(Icon::FolderPlus)
+                .icon(Icon::FolderPlus);
+            details.iter().cloned().fold(dialog, Dialog::details)
         });
         self.open_dialog(
             dialog,
             move |this, name, _, cx| {
                 if name.trim().is_empty() {
                     return;
+                }
+                if let (Some(place), Some(details)) = (this.hackmd_place(), &details) {
+                    let details = details.read(cx);
+                    let folder = CreateFolder {
+                        name: name.trim().to_owned(),
+                        description: details.description(cx),
+                        icon: details.icon(cx),
+                        color: details.color(cx),
+                        parent_folder_id: parent.clone(),
+                    };
+                    return this.create_hackmd_folder(place, folder, cx);
                 }
                 let path = parent.as_deref().and_then(vault_folder_path);
                 match this.vault.create_folder(this.vault_id().as_deref(), path, name.trim()) {
@@ -252,20 +304,49 @@ impl Workbench {
         self.snapshot.as_ref().map(|s| s.vault_id.clone())
     }
 
+    /// Asks for a folder's new name, and on HackMD for its details.
     pub(super) fn ask_rename_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.tree.folder(id) else { return };
-        let (id, name) = (id.to_owned(), folder.name.clone());
-        let dialog = cx
-            .new(|cx| Dialog::prompt("Edit Folder", "Name", &name, "Save Changes", cx).icon(Icon::FolderPen));
-        self.open_dialog(dialog, move |this, text, _, cx| this.rename_folder(&id, &text, cx), window, cx);
+        let (id, folder) = (id.to_owned(), folder.clone());
+        let hackmd = self.workspace.is_hackmd();
+        let details = hackmd.then(|| cx.new(|cx| FolderDetails::new(Some(&folder), cx)));
+        let dialog = cx.new(|cx| {
+            let dialog = Dialog::prompt("Edit Folder", "Name", &folder.name, "Save Changes", cx)
+                .icon(Icon::FolderPen)
+                .compact();
+            details.iter().cloned().fold(dialog, Dialog::details)
+        });
+        self.open_dialog(
+            dialog,
+            move |this, name, _, cx| {
+                let (Some(place), Some(details)) = (this.hackmd_place(), &details) else {
+                    return this.rename_folder(&id, &name, cx);
+                };
+                let details = details.read(cx);
+                let change = UpdateFolder {
+                    name: Some(name.trim().to_owned()),
+                    description: Some(details.description(cx)),
+                    icon: Some(details.icon(cx)),
+                    color: Some(details.color(cx)),
+                    ..Default::default()
+                };
+                this.update_hackmd_folder(place, &id, change, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     fn rename_folder(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
-        let Some(path) = vault_folder_path(id) else { return };
         if name.is_empty() || self.tree.folder(id).is_none_or(|f| f.name == name) {
             return;
         }
+        if let Some(place) = self.hackmd_place() {
+            let change = UpdateFolder { name: Some(name.to_owned()), ..Default::default() };
+            return self.update_hackmd_folder(place, id, change, cx);
+        }
+        let Some(path) = vault_folder_path(id) else { return };
         match self.vault.rename_folder(self.vault_id().as_deref(), path, name) {
             Ok(changed) => {
                 self.folder_moved(path, &changed.value.relative_path);
@@ -279,7 +360,13 @@ impl Workbench {
     pub(super) fn move_folder(&mut self, id: &str, parent: Option<&str>, cx: &mut Context<Self>) {
         let inside_itself = self.tree.path(parent).iter().any(|f| f.id == id);
         let same = self.tree.folder(id).is_none_or(|f| f.parent.as_deref() == parent);
-        let Some(path) = vault_folder_path(id).filter(|_| !inside_itself && !same) else { return };
+        if inside_itself || same {
+            return;
+        }
+        if let Some(place) = self.hackmd_place() {
+            return self.move_hackmd_folder(place, id, parent, None, cx);
+        }
+        let Some(path) = vault_folder_path(id) else { return };
         let parent = parent.and_then(vault_folder_path);
         match self.vault.move_folder(self.vault_id().as_deref(), path, parent) {
             Ok(snapshot) => {
@@ -310,26 +397,37 @@ impl Workbench {
     pub(super) fn ask_delete_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.tree.folder(id) else { return };
         let id = id.to_owned();
-        let detail = format!("Move “{}” and everything inside to the system trash?", folder.name);
-        let dialog = cx.new(|cx| {
-            Dialog::confirm("Move Folder to Trash", detail, "Move to Trash", cx).icon(Icon::Trash2)
-        });
+        let name = &folder.name;
+        let (heading, detail, action) = if self.workspace.is_hackmd() {
+            let detail = format!(
+                "Delete “{name}” from HackMD? You cannot undo this in HackDesk. Local files stay unchanged."
+            );
+            ("Delete Folder", detail, "Delete")
+        } else {
+            let detail = format!("Move “{name}” and everything inside to the system trash?");
+            ("Move Folder to Trash", detail, "Move to Trash")
+        };
+        let dialog = cx.new(|cx| Dialog::confirm(heading, detail, action, cx).icon(Icon::Trash2));
         self.open_dialog(dialog, move |this, _, _, cx| this.delete_folder(&id, cx), window, cx);
     }
 
     fn delete_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(place) = self.hackmd_place() {
+            return self.delete_hackmd_folder(place, id, cx);
+        }
         let Some(path) = vault_folder_path(id) else { return };
         let inside =
             |note: &&crate::tree::Note| self.tree.path(note.folder.as_deref()).iter().any(|f| f.id == id);
+        let parent = self.tree.folder(id).and_then(|f| f.parent.clone());
         let gone: Vec<String> = self.tree.notes.iter().filter(inside).map(|n| n.id.clone()).collect();
         match self.vault.trash_folder(self.vault_id().as_deref(), path, |path| (self.trash)(path)) {
             Ok(snapshot) => {
                 for note in gone {
                     self.desk.tabs.close_note(&self.identity(&note));
                 }
-                self.desk.selected_folder = None;
+                self.desk.selected_folder = parent;
                 self.take_snapshot(snapshot, cx);
-                self.notice(ToastKind::Success, "Folder moved to Trash.", cx);
+                self.notice(ToastKind::Success, "Folder deleted.", cx);
             }
             Err(e) => self.fail("Failed to delete folder.", &e, cx),
         }
@@ -391,7 +489,9 @@ impl Workbench {
     pub(super) fn render_floating_menu(&self) -> Option<gpui::AnyElement> {
         let open = self.menu.as_ref()?;
         match open.place {
-            super::MenuPlace::At(position) => Some(Menu::at(&open.menu, position)),
+            super::MenuPlace::At(position) | super::MenuPlace::Root(position) => {
+                Some(Menu::at(&open.menu, position))
+            }
             _ => None,
         }
     }

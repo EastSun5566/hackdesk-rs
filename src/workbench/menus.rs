@@ -1,6 +1,7 @@
 //! The menus of notes, folders, panes and the account, in HackDesk's order.
 //! What this port cannot do yet is left out.
 
+use super::sidebar::Item as Row;
 use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
 use crate::dialog::Dialog;
@@ -40,71 +41,62 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let on_note = |f: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+        type Act = fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>);
+        let item = |icon, label: &'static str, act: Act, cx: &mut Context<Self>| {
             let id = id.to_owned();
-            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| f(this, &id, window, cx)
+            Self::item(cx, icon, label, move |this, window, cx| act(this, &id, window, cx))
         };
-        let copy = Self::item(
-            cx,
-            Icon::ClipboardCopy,
-            "Copy Content",
-            on_note(|this, id, _, cx| {
+        // These commands are about the open note.
+        fn on_open(
+            command: &'static str,
+        ) -> impl Fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>) {
+            move |this, id, window, cx| {
                 this.preview_note(id, cx);
-                if let Some(tab) = this.active_tab_id() {
-                    this.copy_content(tab, cx);
-                }
-            }),
-        );
-        let export = Self::item(
-            cx,
-            Icon::Download,
-            "Export Markdown",
-            on_note(|this, id, _, cx| {
-                this.preview_note(id, cx);
-                if let Some(tab) = this.active_tab_id() {
-                    this.export_markdown(tab, cx);
-                }
-            }),
-        );
-        let mut entries: Vec<Entry> = vec![copy.into(), Entry::Separator];
-        if self.workspace.is_hackmd() {
-            entries.push(export.into());
-        } else {
-            let reveal = Self::item(
-                cx,
-                Icon::FolderOpen,
-                reveal_label(cx),
-                on_note(|this, id, _, cx| this.reveal_note_file(id, cx)),
-            );
-            let duplicate = Self::item(
-                cx,
-                Icon::CopyPlus,
-                "Duplicate Note",
-                on_note(|this, id, window, cx| this.duplicate_note(id, window, cx)),
-            );
-            let rename = Self::item(
-                cx,
-                Icon::FolderPen,
-                "Rename",
-                on_note(|this, id, window, cx| {
-                    this.start_rename(super::sidebar::Item::Note(id.to_owned()), window, cx)
-                }),
-            );
-            let move_to = Self::item(
-                cx,
-                Icon::FolderOpen,
-                "Move to…",
-                on_note(|this, id, window, cx| this.open_palette(Mode::MoveNote(id.to_owned()), window, cx)),
-            );
-            let delete = Self::item(
-                cx,
-                Icon::Trash2,
-                "Move to Trash",
-                on_note(|this, id, window, cx| this.ask_delete(id, window, cx)),
-            );
-            entries.extend([reveal, duplicate, export, rename, move_to].map(Entry::Item));
-            entries.extend([Entry::Separator, delete.destructive().into()]);
+                this.run(command, window, cx);
+            }
         }
+        let mut entries: Vec<Entry> = Vec::new();
+        let hackmd = self.workspace.is_hackmd();
+        if hackmd {
+            let open: Act = |this, id, window, cx| on_open("open-note-web-editor")(this, id, window, cx);
+            let link: Act = |this, id, window, cx| on_open("copy-note-link")(this, id, window, cx);
+            let markdown: Act = |this, id, window, cx| on_open("copy-markdown-link")(this, id, window, cx);
+            entries.push(item(Icon::FileText, "Open in HackMD", open, cx).into());
+            entries.push(item(Icon::Copy, "Copy HackMD Link", link, cx).into());
+            entries.push(item(Icon::Copy, "Copy Markdown Link", markdown, cx).into());
+        }
+        let copy: Act = |this, id, window, cx| on_open("copy-note-content")(this, id, window, cx);
+        entries.push(item(Icon::ClipboardCopy, "Copy Content", copy, cx).into());
+        entries.push(Entry::Separator);
+        if !hackmd {
+            let reveal: Act = |this, id, _, cx| this.reveal_note_file(id, cx);
+            entries.push(item(Icon::FolderOpen, reveal_label(cx), reveal, cx).into());
+        }
+        let duplicate: Act = |this, id, window, cx| this.duplicate_note(id, window, cx);
+        entries.push(item(Icon::CopyPlus, "Duplicate Note", duplicate, cx).into());
+        let export: Act = |this, id, window, cx| on_open("hackdesk.export.markdown")(this, id, window, cx);
+        entries.push(item(Icon::Download, "Export Markdown", export, cx).into());
+        let results = self.lists_results(cx);
+        if results && self.tree.note(id).is_some_and(|n| n.folder.is_some()) {
+            let show: Act = |this, id, window, cx| {
+                let folder = this.tree.note(id).and_then(|n| n.folder.clone());
+                this.clear_search(cx);
+                this.preview_note(id, cx);
+                this.show_folder(folder.as_deref(), window, cx);
+            };
+            entries.push(item(Icon::FolderOpen, "Show in Folder", show, cx).into());
+        }
+        let rename: Act = match results {
+            true => |this, id, window, cx| this.ask_rename(id, window, cx),
+            false => |this, id, window, cx| this.start_rename(Row::Note(id.to_owned()), window, cx),
+        };
+        entries.push(item(Icon::FolderPen, "Rename", rename, cx).into());
+        let move_to: Act =
+            |this, id, window, cx| this.open_palette(Mode::MoveNote(id.to_owned()), window, cx);
+        entries.push(item(Icon::FolderOpen, "Move to…", move_to, cx).into());
+        entries.push(Entry::Separator);
+        let delete: Act = |this, id, window, cx| this.ask_delete(id, window, cx);
+        entries.push(item(Icon::Trash2, self.delete_label(), delete, cx).destructive().into());
         self.open_menu(MenuPlace::At(at), entries, window, cx);
     }
 
@@ -116,76 +108,68 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace.is_hackmd() {
-            return;
-        }
-        let on_folder = |f: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+        type Act = fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>);
+        let item = |icon, label: &'static str, act: Act, cx: &mut Context<Self>| {
             let id = id.to_owned();
-            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| f(this, &id, window, cx)
+            Self::item(cx, icon, label, move |this, window, cx| act(this, &id, window, cx))
         };
-        let entries = vec![
-            Self::item(
-                cx,
-                Icon::FileText,
-                "New Note Inside",
-                on_folder(|this, id, window, cx| this.new_note_in(id, window, cx)),
-            )
-            .into(),
-            Self::item(
-                cx,
-                Icon::FolderPlus,
-                "New Folder Inside",
-                on_folder(|this, id, window, cx| this.ask_new_folder(Some(id), window, cx)),
-            )
-            .into(),
+        let note: Act = |this, id, window, cx| this.new_note_in(id, window, cx);
+        let folder: Act = |this, id, window, cx| this.ask_new_folder(Some(id), window, cx);
+        let rename: Act = |this, id, window, cx| this.start_rename(Row::Folder(id.to_owned()), window, cx);
+        let edit: Act = |this, id, window, cx| this.ask_rename_folder(id, window, cx);
+        let move_to: Act =
+            |this, id, window, cx| this.open_palette(Mode::MoveFolder(id.to_owned()), window, cx);
+        let reveal: Act = |this, id, _, cx| this.reveal_folder_file(id, cx);
+        let delete: Act = |this, id, window, cx| this.ask_delete_folder(id, window, cx);
+        let hackmd = self.workspace.is_hackmd();
+        let mut entries: Vec<Entry> = vec![
+            item(Icon::FileText, "New Note Inside", note, cx).into(),
+            item(Icon::FolderPlus, "New Folder Inside", folder, cx).into(),
             Entry::Separator,
-            Self::item(
-                cx,
-                Icon::FolderPen,
-                "Rename",
-                on_folder(|this, id, window, cx| {
-                    this.start_rename(super::sidebar::Item::Folder(id.to_owned()), window, cx)
-                }),
-            )
-            .into(),
-            Self::item(
-                cx,
-                Icon::FolderOpen,
-                "Move to…",
-                on_folder(|this, id, window, cx| {
-                    this.open_palette(Mode::MoveFolder(id.to_owned()), window, cx)
-                }),
-            )
-            .into(),
-            Self::item(
-                cx,
-                Icon::FolderOpen,
-                reveal_label(cx),
-                on_folder(|this, id, _, cx| this.reveal_folder_file(id, cx)),
-            )
-            .into(),
-            Self::item(
-                cx,
-                Icon::Trash2,
-                "Move to Trash",
-                on_folder(|this, id, window, cx| this.ask_delete_folder(id, window, cx)),
-            )
-            .destructive()
-            .into(),
+            item(Icon::FolderPen, "Rename", rename, cx).into(),
         ];
+        if hackmd {
+            entries.push(item(Icon::FolderPen, "Edit Folder", edit, cx).into());
+        }
+        entries.push(item(Icon::FolderOpen, "Move to…", move_to, cx).into());
+        if !hackmd {
+            entries.push(item(Icon::FolderOpen, reveal_label(cx), reveal, cx).into());
+        }
+        entries.push(item(Icon::Trash2, self.delete_label(), delete, cx).destructive().into());
         self.open_menu(MenuPlace::At(at), entries, window, cx);
+    }
+
+    fn delete_label(&self) -> &'static str {
+        if self.workspace.is_hackmd() { "Delete" } else { "Move to Trash" }
     }
 
     /// The menu of the row over the tree.
     pub(super) fn open_root_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.desk.selected_folder = None;
-        let mut entries = vec![self.command_item("new-note", None, cx)];
-        if !self.workspace.is_hackmd() {
-            entries.push(self.command_item("import-markdown-note", None, cx));
-            entries.push(Entry::Separator);
-            entries.push(self.command_item("new-folder", None, cx));
-        }
-        self.open_menu(MenuPlace::At(at), entries, window, cx);
+        let import = Self::item(cx, Icon::Upload, "Import Markdown Note…", |this, window, cx| {
+            this.run("import-markdown-note", window, cx)
+        });
+        let folder = Self::item(cx, Icon::FolderPlus, "New Folder", |this, window, cx| {
+            this.ask_new_folder(None, window, cx)
+        });
+        let note = self.command_item("new-note", None, cx);
+        self.open_menu(
+            MenuPlace::Root(at),
+            vec![note, import.into(), Entry::Separator, folder.into()],
+            window,
+            cx,
+        );
+    }
+
+    /// The menu of the empty space under the tree.
+    pub(super) fn open_blank_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.desk.selected_folder = None;
+        let note =
+            Self::item(cx, Icon::FileText, "New Note", |this, window, cx| this.run("new-note", window, cx));
+        let folder = Self::item(cx, Icon::FolderPlus, "New Folder", |this, window, cx| {
+            this.ask_new_folder(None, window, cx)
+        });
+        self.open_menu(MenuPlace::At(at), vec![note.into(), folder.into()], window, cx);
     }
 
     /// What to do with a pane and its tabs. Commands act on the pane once it is the active one.
@@ -244,10 +228,10 @@ impl Workbench {
         self.settle(cx);
         let hackmd = self.workspace.is_hackmd();
         let mut entries = Vec::new();
+        entries.push(self.command_item("rename-note", Some("Rename…"), cx));
         if hackmd {
             entries.push(self.command_item("open-note-web-editor", None, cx));
         } else {
-            entries.push(self.command_item("rename-note", Some("Rename…"), cx));
             entries.push(self.command_item("move-note-to-folder", Some("Move to…"), cx));
             entries.push(self.command_item("reveal-note-in-finder", Some(reveal_label(cx)), cx));
         }
@@ -257,13 +241,13 @@ impl Workbench {
         if hackmd {
             entries.push(self.command_item("copy-note-link", Some("Copy HackMD Link"), cx));
             entries.push(self.command_item("copy-markdown-link", Some("Copy Markdown Link"), cx));
-        } else {
-            let delete = self.command_item("delete-note", Some("Move to Trash"), cx);
-            entries.push(match delete {
-                Entry::Item(item) => item.destructive().into(),
-                other => other,
-            });
+            entries.push(Entry::Separator);
         }
+        let delete = self.command_item("delete-note", Some(self.delete_label()), cx);
+        entries.push(match delete {
+            Entry::Item(item) => item.destructive().into(),
+            other => other,
+        });
         self.open_menu(MenuPlace::Note(pane), entries, window, cx);
     }
 

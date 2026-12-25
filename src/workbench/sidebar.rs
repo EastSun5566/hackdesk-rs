@@ -5,8 +5,8 @@
 //! and close folders, Enter opens, F2 renames, and typing letters goes to the next row that starts
 //! with them. Clicking a note shows it in a preview tab; double-clicking keeps the tab.
 
+use super::dragging::{self, DraggedFolder, DraggedNote, DropPlace, Side};
 use super::notes::Renaming;
-use super::panes::{DragLabel, DraggedNote};
 use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
 use crate::finder;
@@ -15,9 +15,9 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Row, RowKind};
 use crate::ui;
 use gpui::{
-    AnyElement, App, Axis, Context, FontWeight, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, ScrollHandle, ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window,
-    actions, div, prelude::*, px, uniform_list,
+    AnyElement, App, Axis, Context, DragMoveEvent, FontWeight, IntoElement, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, ScrollHandle, ScrollStrategy, SharedString, StyledText,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,7 @@ pub(super) const DEFAULT_WIDTH: f32 = 400.;
 const MIN_WIDTH: f32 = 300.;
 const MAX_WIDTH: f32 = 560.;
 /// Rows are 32 px high with 2 px between them.
-const ROW: f32 = 34.;
+pub(super) const ROW: f32 = 34.;
 /// How far each level is indented.
 const INDENT: f32 = 20.;
 
@@ -103,13 +103,18 @@ pub(super) struct Sidebar {
     /// Whether the root row is closed, which hides the whole tree.
     root_closed: bool,
     pub cursor: Item,
-    /// The cursor shows once keys move it, not after a click.
-    pub cursor_shown: bool,
+    /// A ring shows the cursor once keys move it, not after a click.
+    cursor_shown: bool,
+    /// Whether the sidebar was used yet. Until then, no row looks as if it has the keyboard.
+    used: bool,
     scroll: UniformListScrollHandle,
     results_scroll: gpui::ScrollHandle,
     /// The search box is in place of the workspace switcher.
     searching: bool,
     pub renaming: Option<Renaming>,
+    /// What was dragged last, and where it would go.
+    pub dragged: Option<Item>,
+    pub drop: Option<DropPlace>,
     /// Letters typed to find a row, and when the last one was.
     typed: Option<(String, Instant)>,
 }
@@ -122,10 +127,13 @@ impl Default for Sidebar {
             root_closed: false,
             cursor: Item::Root,
             cursor_shown: false,
+            used: false,
             scroll: UniformListScrollHandle::new(),
             results_scroll: gpui::ScrollHandle::new(),
             searching: false,
             renaming: None,
+            dragged: None,
+            drop: None,
             typed: None,
         }
     }
@@ -135,6 +143,12 @@ impl Sidebar {
     /// How far the tree is scrolled.
     pub fn scroll_handle(&self) -> ScrollHandle {
         self.scroll.0.borrow().base_handle.clone()
+    }
+
+    /// The keyboard comes to the cursor, `by_key` or by a click.
+    pub fn take_keyboard(&mut self, by_key: bool) {
+        self.cursor_shown = by_key;
+        self.used = true;
     }
 
     pub fn leave_search(&mut self) {
@@ -189,14 +203,41 @@ impl Workbench {
             self.sidebar.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         self.sidebar.cursor = to;
-        self.sidebar.cursor_shown = true;
+        self.sidebar.take_keyboard(true);
         cx.notify();
     }
 
     /// The root and the rows, as places the cursor can be.
     fn items(&self) -> Vec<Item> {
-        let rows = if self.sidebar.root_closed { Vec::new() } else { self.rows() };
-        std::iter::once(Item::Root).chain(rows.iter().map(Item::of)).collect()
+        std::iter::once(Item::Root).chain(self.shown_rows().iter().map(Item::of)).collect()
+    }
+
+    /// The rows under the root row.
+    pub(super) fn shown_rows(&self) -> Vec<Row> {
+        if self.sidebar.root_closed { Vec::new() } else { self.rows() }
+    }
+
+    /// Where the keyboard goes when a note is deleted: the row after it, unless the note was the
+    /// one shown.
+    pub(super) fn row_after(&self, note_id: &str) -> Option<Item> {
+        if self.active_note_id().as_deref() == Some(note_id) {
+            return None;
+        }
+        let items = self.items();
+        let at = items.iter().position(|item| matches!(item, Item::Note(id) if id == note_id))?;
+        let is_note = |item: &&Item| matches!(item, Item::Note(_));
+        items[at + 1..].iter().find(is_note).or_else(|| items[..at].iter().rfind(is_note)).cloned()
+    }
+
+    /// Gives the keyboard to a row, or to the note shown.
+    pub(super) fn focus_row(&mut self, row: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        match row {
+            Some(row) => {
+                self.clicked(row, window, cx);
+                self.sidebar.take_keyboard(window.last_input_was_keyboard());
+            }
+            None => self.focus_content(window, cx),
+        }
     }
 
     fn step_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -363,7 +404,7 @@ impl Workbench {
 
     fn leave_for_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.leave_search();
-        self.sidebar.cursor_shown = true;
+        self.sidebar.take_keyboard(true);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -514,8 +555,7 @@ impl Workbench {
 
     fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mac = Self::is_mac(cx);
-        let rows = if self.sidebar.root_closed { Vec::new() } else { self.rows() };
-        let count = rows.len();
+        let count = self.shown_rows().len();
         let list = uniform_list(
             "tree-rows",
             count,
@@ -533,6 +573,24 @@ impl Workbench {
         let handle = self.sidebar.scroll_handle();
         let fades = list_fades(&handle, cx);
         let bar = scrollbar("tree-scrollbar", &handle);
+        let dragged_note = matches!(self.sidebar.dragged, Some(Item::Note(_)));
+        let to_root = dragged_note && self.drop_shown(cx).is_some_and(|drop| drop.folder.is_none());
+        // Below the last row: a click selects the top level.
+        let blank = div()
+            .id("tree-blank")
+            .absolute()
+            .inset_0()
+            .top(px(ROW * count as f32))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.desk.selected_folder = None;
+                this.clicked(Item::Root, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_blank_menu(event.position, window, cx)
+                }),
+            );
         div()
             .id("tree")
             .relative()
@@ -546,25 +604,43 @@ impl Workbench {
             .on_action(cx.listener(|this, _: &TreeExpand, _, cx| this.expand(cx)))
             .on_action(cx.listener(|this, _: &TreeCollapse, _, cx| this.collapse(cx)))
             .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
-                if !this.workspace.is_hackmd() {
-                    this.start_rename(this.sidebar.cursor.clone(), window, cx);
-                }
+                this.start_rename(this.sidebar.cursor.clone(), window, cx)
             }))
             .on_action(cx.listener(|this, _: &TreeDelete, window, cx| match this.sidebar.cursor.clone() {
-                _ if this.workspace.is_hackmd() => {}
                 Item::Note(id) => this.ask_delete(&id, window, cx),
                 Item::Folder(id) => this.ask_delete_folder(&id, window, cx),
                 Item::Root | Item::Tag(_) => {}
             }))
             .on_key_down(cx.listener(|this, event, _, cx| this.type_ahead(event, cx)))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedNote>, _, cx| {
+                let item = Item::Note(event.drag(cx).id.clone());
+                this.drag_over_tree(item, this.tree_y(event), cx);
+            }))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedFolder>, _, cx| {
+                let item = Item::Folder(event.drag(cx).0.id.clone());
+                this.drag_over_tree(item, this.tree_y(event), cx);
+            }))
+            .on_drop(cx.listener(|this, note: &DraggedNote, _, cx| this.drop_note(&note.id, cx)))
+            .on_drop(cx.listener(|this, folder: &DraggedFolder, _, cx| this.drop_folder(&folder.0.id, cx)))
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(self.render_root(window, cx))
-            .child(div().relative().flex_1().min_h_0().child(list).child(fades))
+            .child(div().relative().flex_1().min_h_0().child(blank).child(list).child(fades))
             .child(bar)
+            .children(to_root.then(|| {
+                let bg = cx.colors().background_primary_subtler.opacity(0.4);
+                div().absolute().inset_0().rounded(px(Theme::RADIUS)).bg(bg)
+            }))
             .into_any_element()
+    }
+
+    /// How far something dragged over the tree is from the top of the first row.
+    fn tree_y<T>(&self, event: &DragMoveEvent<T>) -> Option<f32> {
+        let at = event.event.position;
+        let list = self.sidebar.scroll_handle();
+        event.bounds.contains(&at).then(|| f32::from(at.y - list.bounds().top() - list.offset().y))
     }
 
     /// The Files row over the tree.
@@ -585,7 +661,8 @@ impl Workbench {
             action("expand-all", Icon::ChevronsUpDown, "Expand all folders", cx)
         }
         .on_click(cx.listener(|this, _, _, cx| this.toggle_all_folders(cx)));
-        let view_open = self.menu.as_ref().is_some_and(|m| m.place == MenuPlace::ViewOptions);
+        let menu_open = (self.menu.as_ref())
+            .is_some_and(|m| matches!(m.place, MenuPlace::ViewOptions | MenuPlace::Root(_)));
         let view = self.view_options_button(cx);
         let folder = action("new-folder", Icon::FolderPlus, "New Folder", cx).on_click(cx.listener(
             |this, _, window, cx| {
@@ -601,15 +678,19 @@ impl Workbench {
         let actions = div()
             .flex()
             .flex_none()
-            .when(!view_open, |d| d.invisible().group_hover("root", |d| d.visible()))
+            .when(!menu_open, |d| d.invisible().group_hover("root", |d| d.visible()))
+            // Not a click on the row.
+            .id("root-actions")
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(expand)
             .child(view)
-            .when(local, |d| d.child(folder))
+            .child(folder)
             .child(note);
         let open = !self.sidebar.root_closed;
+        let dropping = self.drop_shown(cx).is_some_and(|drop| drop.folder.is_none());
         // Its menu keeps the row as it is under the pointer.
         let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-        let icon = if view_open { arrow } else { icon };
+        let icon = if menu_open { arrow } else { icon };
         div()
             .id("root")
             .group("root")
@@ -624,9 +705,9 @@ impl Workbench {
             .pl(px(8.))
             .pr(px(8.))
             .rounded(px(Theme::RADIUS_SMALL))
-            .text_color(if selected || view_open { colors.text_default } else { colors.text_subtle })
-            .when(view_open, |d| d.bg(colors.element_bg_hover))
-            .hover(move |d| d.bg(colors.element_bg_hover).text_color(colors.text_emphasize))
+            .text_color(if selected || menu_open { colors.text_default } else { colors.text_subtle })
+            .when(menu_open, |d| d.bg(colors.background_hover))
+            .hover(move |d| d.bg(colors.background_hover).text_color(colors.text_default))
             .child(arrow_icon("root", "toggle-root", icon, open, 14, cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     cx.stop_propagation();
@@ -637,8 +718,9 @@ impl Workbench {
             .child(div().ml(px(6.)).flex_1().truncate().child(label))
             .child(actions)
             .children(ring.then(|| cursor_ring(cx)))
-            .drag_over::<DraggedNote>(move |d, _, _, _| d.bg(colors.primary_soft))
-            .on_drop(cx.listener(|this, dragged: &DraggedNote, _, cx| this.drop_on_folder(dragged, None, cx)))
+            .when(dropping || self.has_keyboard(&Item::Root, window), |d| {
+                d.bg(colors.background_primary_subtler).text_color(colors.text_emphasize)
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -655,19 +737,18 @@ impl Workbench {
     /// After a click in the tree: the keyboard goes there, without showing the cursor.
     fn clicked(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.cursor = item;
-        self.sidebar.cursor_shown = false;
+        self.sidebar.take_keyboard(false);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
-    fn cursor_ring(&self, item: &Item, window: &Window) -> bool {
-        self.sidebar.cursor_shown && self.sidebar.cursor == *item && self.focus_handle.is_focused(window)
+    /// Whether the keyboard is on a row.
+    fn has_keyboard(&self, item: &Item, window: &Window) -> bool {
+        self.sidebar.used && self.sidebar.cursor == *item && self.focus_handle.is_focused(window)
     }
 
-    fn drop_on_folder(&mut self, dragged: &DraggedNote, folder: Option<&str>, cx: &mut Context<Self>) {
-        if !self.workspace.is_hackmd() {
-            self.move_note(&dragged.id, folder, cx);
-        }
+    fn cursor_ring(&self, item: &Item, window: &Window) -> bool {
+        self.sidebar.cursor_shown && self.has_keyboard(item, window)
     }
 
     fn render_row(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -698,6 +779,7 @@ impl Workbench {
                 .bg(colors.border_subtle)
         });
         let renaming = self.sidebar.renaming.as_ref().filter(|r| r.item == item).map(|r| r.field.clone());
+        let named = renaming.is_some();
         let label = match renaming {
             Some(field) => div()
                 .key_context("RowName")
@@ -705,17 +787,10 @@ impl Workbench {
                 .on_action(
                     cx.listener(|this, _: &DropName, window, cx| this.finish_rename(false, window, cx)),
                 )
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)))
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .flex_1()
                 .min_w_0()
-                .h(px(24.))
-                .px(px(4.))
-                .ml(px(-5.))
-                .border_1()
-                .border_color(colors.primary_default)
-                .rounded(px(Theme::RADIUS_SMALL))
-                .bg(colors.background_default)
                 .text_color(colors.text_default)
                 .child(field)
                 .into_any_element(),
@@ -726,6 +801,23 @@ impl Workbench {
                 .child(SharedString::from(row.label.clone()))
                 .into_any_element(),
         };
+        let side = self.drop_shown(cx).filter(|drop| match &item {
+            Item::Folder(id) => drop.folder.as_ref() == Some(id),
+            _ => false,
+        });
+        let side = side.map(|drop| drop.side);
+        // In the gap over the row, or under it.
+        let line = side.filter(|side| *side != Side::Inside).map(|side| {
+            let top = if side == Side::After {
+                ROW - 2.
+            } else if index == 0 {
+                0.
+            } else {
+                -2.
+            };
+            let line = div().absolute().left(px(INDENT * (row.depth + 1) as f32)).right_0().top(px(top));
+            line.h(px(2.)).rounded_full().bg(colors.primary_default)
+        });
         let pill = div()
             .id(("row", index))
             .absolute()
@@ -740,11 +832,28 @@ impl Workbench {
             .rounded(px(Theme::RADIUS_SMALL))
             .text_color(if selected { colors.text_default } else { colors.text_subtle })
             .when(selected, |d| d.bg(colors.background_selected_solid))
-            .when(!selected, |d| {
-                d.hover(move |d| d.bg(colors.background_hover).text_color(colors.text_emphasize))
+            .when(named || side == Some(Side::Inside) || self.has_keyboard(&item, window), |d| {
+                d.bg(colors.background_primary_subtler).text_color(colors.text_emphasize)
+            })
+            .when(!selected && !named, |d| {
+                d.hover(move |d| d.bg(colors.background_hover).text_color(colors.text_default))
             });
         let pill = match &row.kind {
-            RowKind::Folder { id, open } => self.folder_row(pill, index, id, *open, group.clone(), label, cx),
+            _ if named => {
+                let icon = match &row.kind {
+                    RowKind::Note { id, .. } => {
+                        let kind = self.tree.kind(id);
+                        ui::icon(ui::note_icon(kind), 14, colors.icon_subtle).into_any_element()
+                    }
+                    RowKind::Folder { id, open, .. } => ui::folder_icon(self.tree.folder(id), *open, cx),
+                    RowKind::Tag { .. } => ui::icon(Icon::Tag, 14, colors.icon_subtle).into_any_element(),
+                };
+                let ring = window.last_input_was_keyboard();
+                pill.child(icon).child(label).children(ring.then(|| cursor_ring(cx)))
+            }
+            RowKind::Folder { id, open, empty } => {
+                self.folder_row(pill, index, id, (*open, *empty), group.clone(), label, cx)
+            }
             RowKind::Tag { tag, open, count } => {
                 self.tag_row(pill, index, tag, *open, *count, group.clone(), label, cx)
             }
@@ -756,7 +865,9 @@ impl Workbench {
             .h(px(ROW))
             .w_full()
             .when(self.preferences.tree_guides, |d| d.children(guides))
-            .child(pill.children(self.cursor_ring(&item, window).then(|| cursor_ring(cx))))
+            .when(self.is_dragged(&item, cx), |d| d.opacity(0.4))
+            .child(pill.children((!named && self.cursor_ring(&item, window)).then(|| cursor_ring(cx))))
+            .children(line)
             .into_any_element()
     }
 
@@ -766,71 +877,78 @@ impl Workbench {
         pill: gpui::Stateful<gpui::Div>,
         index: usize,
         id: &str,
-        open: bool,
+        (open, empty): (bool, bool),
         group: SharedString,
         label: AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let accent = cx.colors().primary_soft;
-        let local = !self.workspace.is_hackmd();
+        let (note, folder, more) = (id.to_owned(), id.to_owned(), id.to_owned());
         let actions = div()
             .flex()
             .flex_none()
-            .mr(px(-8.))
             .invisible()
             .group_hover(group.clone(), |d| d.visible())
-            .when(local, |d| {
-                let (note, folder, menu) = (id.to_owned(), id.to_owned(), id.to_owned());
-                d.child(
-                    tree_button(("new-note-in", index), Icon::Plus, 24., cx)
-                        .tooltip(ui::tooltip("New Note", None))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.new_note_in(&note, window, cx);
-                        })),
-                )
-                .child(
-                    tree_button(("new-folder-in", index), Icon::FolderPlus, 24., cx)
-                        .tooltip(ui::tooltip("New Folder", None))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.ask_new_folder(Some(&folder), window, cx);
-                        })),
-                )
-                .child(
-                    tree_button(("folder-menu", index), Icon::EllipsisVertical, 24., cx)
-                        .tooltip(ui::tooltip("More actions", None))
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.open_folder_menu(&menu, event.position(), window, cx);
-                        })),
-                )
-            });
-        let (toggle, click, menu, drop) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-        pill.child(folder_icon(group, ("toggle", index), open, 14, cx).on_click(cx.listener(
-            move |this, _, _, cx| {
+            .child(
+                tree_button(("new-note-in", index), Icon::Plus, 24., cx)
+                    .tooltip(ui::tooltip("New Note", None))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.new_note_in(&note, window, cx);
+                    })),
+            )
+            .child(
+                tree_button(("new-folder-in", index), Icon::FolderPlus, 24., cx)
+                    .tooltip(ui::tooltip("New Folder", None))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.ask_new_folder(Some(&folder), window, cx);
+                    })),
+            )
+            .child(
+                tree_button(("folder-menu", index), Icon::EllipsisVertical, 24., cx)
+                    .tooltip(ui::tooltip("Folder actions", None))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_folder_menu(&more, event.position(), window, cx);
+                    })),
+            );
+        let (toggle, click, menu) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let folder = self.tree.folder(id);
+        let glyph = ui::folder_icon(folder, open, cx);
+        // An empty folder has nothing to open, so it keeps its icon.
+        let icon = if empty {
+            glyph
+        } else {
+            let icon = arrow_over(group, ("toggle", index), glyph, open, 14, cx);
+            icon.on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_folder(&toggle, cx);
-            },
-        )))
-        .child(label)
-        .child(actions)
-        .drag_over::<DraggedNote>(move |d, _, _, _| d.bg(accent))
-        .on_drop(cx.listener(move |this, dragged: &DraggedNote, _, cx| {
-            this.drop_on_folder(dragged, Some(&drop), cx)
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                this.open_folder_menu(&menu, event.position, window, cx)
-            }),
-        )
-        // Selects the folder and opens it; clicking an open one closes it.
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.toggle_folder(&click, cx);
-            this.desk.selected_folder = Some(click.clone());
-            this.clicked(Item::Folder(click.clone()), window, cx);
-        }))
+            }))
+            .into_any_element()
+        };
+        let (workbench, item) = (cx.entity(), Item::Folder(id.to_owned()));
+        pill.child(icon)
+            .child(label)
+            .child(actions)
+            .when_some(folder.cloned(), |pill, folder| {
+                pill.on_drag(DraggedFolder(folder), move |folder, _, _, cx| {
+                    dragging::show(&workbench, item.clone(), folder, cx)
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_folder_menu(&menu, event.position, window, cx)
+                }),
+            )
+            // Selects the folder and opens it; clicking an open one closes it.
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !empty || !this.desk.open_folders.contains(&click) {
+                    this.toggle_folder(&click, cx);
+                }
+                this.desk.selected_folder = Some(click.clone());
+                this.clicked(Item::Folder(click.clone()), window, cx);
+            }))
     }
 
     /// A group of notes with the same first tag. It opens and closes like a folder, and nothing more.
@@ -872,11 +990,19 @@ impl Workbench {
     ) -> gpui::Stateful<gpui::Div> {
         let colors = cx.colors().clone();
         let (click, menu) = (id.to_owned(), id.to_owned());
-        let dragged = DraggedNote { id: id.to_owned(), title: title.to_owned().into() };
+        let folder = self.tree.note(id).and_then(|n| n.folder.as_deref());
+        let about = self.tree.path(folder).iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(" / ");
+        let dragged = DraggedNote {
+            id: id.to_owned(),
+            title: title.to_owned().into(),
+            kind: self.tree.kind(id),
+            about: about.into(),
+        };
+        let (workbench, item) = (cx.entity(), Item::Note(id.to_owned()));
         pill.child(ui::icon(ui::note_icon(self.tree.kind(id)), 14, colors.icon_subtle))
             .child(label)
             .child(date(updated_at, cx))
-            .on_drag(dragged, |note, _, _, cx| DragLabel::show(note.title.clone(), cx))
+            .on_drag(dragged, move |note, _, _, cx| dragging::show(&workbench, item.clone(), note, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -947,7 +1073,7 @@ impl Workbench {
             .px(px(10.))
             .rounded(px(Theme::RADIUS_SMALL))
             .text_color(colors.text_subtle)
-            .hover(move |d| d.bg(colors.background_hover).text_color(colors.text_emphasize))
+            .hover(move |d| d.bg(colors.background_hover).text_color(colors.text_default))
             .child(ui::icon(ui::note_icon(self.tree.kind(&result.note_id)), 16, colors.icon_subtle))
             .child(
                 div()
@@ -999,23 +1125,23 @@ impl Workbench {
     }
 }
 
-/// A folder's icon, which turns into an arrow under the pointer and opens or closes the folder.
-fn folder_icon(
-    group: impl Into<SharedString>,
-    id: impl Into<gpui::ElementId>,
-    open: bool,
-    size: u32,
-    cx: &App,
-) -> gpui::Stateful<gpui::Div> {
-    let folder = if open { Icon::FolderOpen } else { Icon::Folder };
-    arrow_icon(group, id, folder, open, size, cx)
-}
-
 /// An icon that turns into an arrow while the pointer is over its row.
 fn arrow_icon(
     group: impl Into<SharedString>,
     id: impl Into<gpui::ElementId>,
     icon: Icon,
+    open: bool,
+    size: u32,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    arrow_over(group, id, ui::icon(icon, size, cx.colors().icon_subtle).into_any_element(), open, size, cx)
+}
+
+/// `shown`, which turns into an arrow while the pointer is over its row.
+fn arrow_over(
+    group: impl Into<SharedString>,
+    id: impl Into<gpui::ElementId>,
+    shown: AnyElement,
     open: bool,
     size: u32,
     cx: &App,
@@ -1028,7 +1154,7 @@ fn arrow_icon(
         .relative()
         .flex_none()
         .size(px(size as f32))
-        .child(div().group_hover(group.clone(), |d| d.invisible()).child(ui::icon(icon, size, color)))
+        .child(div().group_hover(group.clone(), |d| d.invisible()).child(shown))
         .child(
             div()
                 .absolute()

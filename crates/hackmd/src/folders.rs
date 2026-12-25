@@ -197,9 +197,67 @@ pub fn build_folder_tree<'a>(
     FolderTree { roots, unfiled, all_notes }
 }
 
+/// `order` with `folder` among the folders in `parent` (`None`: the top level), next to the
+/// neighbours it has in `siblings`, the folders shown there with it in its new place.
+pub fn place_folder(
+    mut order: FolderOrder,
+    folder: &str,
+    parent: Option<&str>,
+    siblings: &[String],
+) -> FolderOrder {
+    for level in order.values_mut() {
+        level.retain(|id| id != folder);
+    }
+    let placed: Vec<String> = order.values().flatten().cloned().collect();
+    let level = order.entry(parent.unwrap_or(ROOT_FOLDER_ORDER_KEY).to_owned()).or_default();
+    level.extend(siblings.iter().filter(|id| *id != folder && !placed.contains(id)).cloned());
+    let at = siblings.iter().position(|id| id == folder).unwrap_or(siblings.len());
+    let place = |id: &String| level.iter().position(|other| other == id);
+    // A neighbour can have been moved away meanwhile.
+    let before = siblings[..at].iter().rev().find_map(place).map(|before| before + 1);
+    let after = siblings.iter().skip(at + 1).find_map(place);
+    let place = before.or(after).unwrap_or(level.len());
+    level.insert(place, folder.to_owned());
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder order written as `root: a b; p: c`.
+    fn order(text: &str) -> FolderOrder {
+        let level = |level: &str| {
+            let (parent, folders) = level.split_once(':').unwrap();
+            (parent.trim().to_owned(), folders.split_whitespace().map(str::to_owned).collect())
+        };
+        text.split(';').filter(|l| !l.trim().is_empty()).map(level).collect()
+    }
+
+    // folder-order.test.ts: "placeFolder"
+    #[test]
+    fn a_folder_goes_next_to_its_new_neighbours() {
+        let all = "root: a b c; a: x y; old: z";
+        for (before, folder, parent, siblings, after) in [
+            (all, "a", None, "b a c", "root: b a c; a: x y; old: z"),
+            (all, "c", None, "c a b", "root: c a b; a: x y; old: z"),
+            (all, "c", Some("a"), "x c y", "root: a b; a: x c y; old: z"),
+            (all, "x", Some("b"), "x", "root: a b c; a: y; b: x; old: z"),
+            (all, "b", None, "a b c", all),
+            // The others keep the order they have by now.
+            ("root: new c b a", "a", None, "b a c", "root: new c b a"),
+            ("root: new c b a", "b", None, "b a c", "root: new c b a"),
+            ("root: c b a", "a", None, "a b c", "root: c a b"),
+            // A neighbour that went elsewhere is passed over.
+            ("root: a c m; c: b", "m", None, "a b m c", "root: a m c; c: b"),
+            // Folders that never had an order get the one they are shown in.
+            ("", "c", None, "a c b", "root: a c b"),
+            ("root: b", "c", None, "b c a", "root: b c a"),
+        ] {
+            let siblings: Vec<_> = siblings.split_whitespace().map(str::to_owned).collect();
+            assert_eq!(place_folder(order(before), folder, parent, &siblings), order(after), "{siblings:?}");
+        }
+    }
 
     fn folder(id: &str, name: &str, parent: Option<&str>) -> FolderPath {
         FolderPath {

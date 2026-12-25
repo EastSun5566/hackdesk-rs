@@ -9,11 +9,11 @@
 
 use crate::assets::Icon;
 use crate::theme::{ActiveTheme, Theme};
-use crate::tree::NoteKind;
+use crate::tree::{Folder, NoteKind};
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontFeatures, FontWeight, Hsla,
     IntoElement, MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, SharedString, Stateful,
-    StyleRefinement, Svg, Window, deferred, div, img, prelude::*, px, svg,
+    StyleRefinement, Svg, Window, deferred, div, img, prelude::*, px, rgba, svg,
 };
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ pub fn icon(icon: Icon, size: u32, color: Hsla) -> Svg {
 pub enum ButtonKind {
     /// Outlined, for most actions.
     Default,
+    /// Outlined, with quiet text.
+    Quiet,
     /// Filled, for the action a dialog is for.
     Primary,
     /// A primary one that cannot be used now.
@@ -82,7 +84,7 @@ fn ink(kind: ButtonKind, cx: &App) -> Hsla {
     let colors = cx.colors();
     match kind {
         ButtonKind::Default => colors.text_default,
-        ButtonKind::Ghost => colors.text_subtle,
+        ButtonKind::Quiet | ButtonKind::Ghost => colors.text_subtle,
         ButtonKind::Primary => colors.primary_solid_foreground,
         ButtonKind::PrimaryDisabled => dimmed(colors.primary_solid_foreground, cx),
         ButtonKind::Danger => colors.destructive_foreground,
@@ -150,8 +152,8 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
             move |b| if filled { b.shadow(shadow) } else { ring(b) }
         });
     match kind {
-        ButtonKind::Default => {
-            base.border_color(colors.border_default).text_color(colors.text_default).hover(move |b| {
+        ButtonKind::Default | ButtonKind::Quiet => {
+            base.border_color(colors.border_default).text_color(ink(kind, cx)).hover(move |b| {
                 b.bg(colors.element_bg_hover)
                     .border_color(colors.element_border_hover)
                     .text_color(colors.text_emphasize)
@@ -180,6 +182,19 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
             .text_color(colors.text_subtle)
             .hover(move |b| b.bg(colors.element_bg_hover).text_color(colors.text_emphasize)),
     }
+}
+
+/// A folder's icon in a list, 14 pixels wide: its emoji with a dot in its colour, or a folder.
+pub fn folder_icon(folder: Option<&Folder>, open: bool, cx: &App) -> AnyElement {
+    let color = folder.and_then(Folder::rgba).map(rgba);
+    let Some(emoji) = folder.and_then(Folder::emoji) else {
+        let shows = if open { Icon::FolderOpen } else { Icon::Folder };
+        return icon(shows, 14, color.map_or(cx.colors().icon_subtle, Into::into)).into_any_element();
+    };
+    let dot = |color| div().absolute().right(px(-2.)).bottom(px(-2.)).size(px(6.)).rounded_full().bg(color);
+    let emoji = div().text_size(px(14.)).line_height(px(14.)).child(emoji);
+    let glyph = div().relative().flex().items_center().justify_center().size(px(16.)).child(emoji);
+    div().flex_none().size(px(14.)).child(glyph.m(px(-1.)).children(color.map(dot))).into_any_element()
 }
 
 /// A note's icon: a page, slides or a book.

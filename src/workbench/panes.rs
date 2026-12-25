@@ -7,6 +7,7 @@
 //!   to split it, near the outer edge to split all panes, or in a pane's middle to go into it.
 //!   Dropping a tab with Alt held leaves a copy behind.
 
+use super::dragging::DraggedNote;
 use super::{MenuPlace, Workbench, tab_key};
 use crate::assets::Icon;
 use crate::menu::Menu;
@@ -49,13 +50,6 @@ const OUTER_EDGE: f32 = 18.;
 pub(super) struct DraggedTab {
     id: TabId,
     title: SharedString,
-}
-
-/// A note being dragged from the sidebar.
-#[derive(Clone)]
-pub(super) struct DraggedNote {
-    pub id: String,
-    pub title: SharedString,
 }
 
 /// A line between two panes being dragged: the one after child `after` of a split.

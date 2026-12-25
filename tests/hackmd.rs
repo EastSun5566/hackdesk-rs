@@ -3,7 +3,7 @@
 mod common;
 
 use common::workbench::{is_dirty, notices, read, rows, tabs, text, update};
-use common::{click, open_workbench, open_workbench_with, press, redraw};
+use common::{click, drag, open_workbench, open_workbench_with, press, redraw, release};
 use futures::channel::oneshot;
 use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
@@ -19,12 +19,14 @@ const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
 const NEW_NOTE: &str = if cfg!(target_os = "macos") { "cmd-n" } else { "ctrl-n" };
 
 /// A note on the fake HackMD: its team (`None` for My Workspace), title, content and version.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Stored {
     team: Option<&'static str>,
-    title: &'static str,
+    title: String,
     content: String,
     version: u32,
+    folder: Option<String>,
+    deleted: bool,
 }
 
 /// A fake HackMD with one user, one team and a few notes. Notes answer with an ETag that changes
@@ -32,6 +34,10 @@ struct Stored {
 #[derive(Clone, Default)]
 struct FakeHackmd {
     notes: Arc<Mutex<BTreeMap<String, Stored>>>,
+    /// The folders of My Workspace, by id.
+    folders: Arc<Mutex<BTreeMap<String, Value>>>,
+    /// The ids of the folders in each folder, in order.
+    order: Arc<Mutex<Value>>,
     requests: Arc<Mutex<Vec<String>>>,
     /// While set, changes are kept but their answers wait for [`FakeHackmd::release`].
     held: Arc<Mutex<Option<Vec<oneshot::Sender<()>>>>>,
@@ -40,24 +46,41 @@ struct FakeHackmd {
 impl FakeHackmd {
     fn new() -> Self {
         let fake = Self::default();
-        let note = |team, title, content: &str| Stored { team, title, content: content.into(), version: 1 };
-        let mut notes = fake.notes.lock().unwrap();
-        notes.insert("n1".into(), note(None, "Plan", "# Plan\n"));
-        notes.insert("n2".into(), note(None, "Diary", "# Diary\n"));
-        notes.insert("t1".into(), note(Some("lab"), "Lab notes", "# Lab notes\n"));
-        drop(notes);
+        let note = |team, title: &str| Stored {
+            team,
+            title: title.into(),
+            content: format!("# {title}\n"),
+            version: 1,
+            ..Default::default()
+        };
+        *fake.notes.lock().unwrap() = BTreeMap::from([
+            ("n1".into(), note(None, "Plan")),
+            ("n2".into(), note(None, "Diary")),
+            ("t1".into(), note(Some("lab"), "Lab notes")),
+        ]);
         fake
     }
 
+    /// Adds a folder to My Workspace.
+    fn with_folder(self, id: &str, name: &str) -> Self {
+        let folder = json!({"id": id, "name": name, "parentId": null});
+        self.folders.lock().unwrap().insert(id.into(), folder);
+        self
+    }
+
+    fn note(&self, id: &str) -> Stored {
+        self.notes.lock().unwrap()[id].clone()
+    }
+
     fn content(&self, id: &str) -> String {
-        self.notes.lock().unwrap()[id].content.clone()
+        self.note(id).content
     }
 
     /// Someone else changes the note on HackMD.
-    fn edit_elsewhere(&self, id: &str, content: &str) {
+    fn change_elsewhere(&self, id: &str, change: impl FnOnce(&mut Stored)) {
         let mut notes = self.notes.lock().unwrap();
         let note = notes.get_mut(id).unwrap();
-        note.content = content.into();
+        change(note);
         note.version += 1;
     }
 
@@ -85,59 +108,133 @@ impl FakeHackmd {
             Some(rest) => (Some("lab"), rest),
             None => (None, path),
         };
-        let mut notes = self.notes.lock().unwrap();
-        match (request.method, rest) {
-            (Method::Get, "/me") => {
-                json_response(json!({"id": "u1", "name": "Ada", "userPath": "ada"}), None)
+        let body: Value =
+            request.body.as_deref().map(|b| serde_json::from_slice(b).unwrap()).unwrap_or_default();
+        let (kind, id) = rest[1..].split_once('/').unwrap_or((&rest[1..], ""));
+        let ok = |body| json_response(body, None);
+        match (request.method, kind, id) {
+            (Method::Get, "me", "") => ok(json!({"id": "u1", "name": "Ada", "userPath": "ada"})),
+            (Method::Get, "teams", "") => ok(json!([{"id": "lab-id", "path": "lab", "name": "Lab"}])),
+            (_, "folders", id) => ok(self.answer_folders(request.method, team, id, body)),
+            (_, "notes", "") => ok(self.answer_notes(request.method, team, body)),
+            (_, "notes", id) => self.answer_note(request, team, id, body),
+            (Method::Get, "history", "") => {
+                let notes = self.notes.lock().unwrap();
+                let list = notes.iter().filter(|(_, n)| !n.deleted).map(|(id, n)| listed(id, n));
+                ok(list.collect())
             }
-            (Method::Get, "/teams") => {
-                json_response(json!([{"id": "lab-id", "path": "lab", "name": "Lab"}]), None)
+            (Method::Get, "trash", "") => {
+                let notes = self.notes.lock().unwrap();
+                let list = notes.iter().filter(|(_, n)| n.team == team && n.deleted);
+                ok(list.map(|(id, n)| listed(id, n)).collect())
             }
-            (Method::Get, "/folders") => json_response(json!([]), None),
-            (Method::Get, "/folders/folder-order") => json_response(json!({}), None),
-            (Method::Post, "/notes") => {
-                let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
-                let content = body["content"].as_str().unwrap().to_owned();
-                notes.insert(
-                    "n9".into(),
-                    Stored { team, title: "Draft", content: content.clone(), version: 1 },
-                );
-                json_response(json!({"id": "n9", "title": "Draft", "content": content}), None)
+            (Method::Put, "trash", "batch-restore") => {
+                let mut notes = self.notes.lock().unwrap();
+                let mut restore = |id: &Value| {
+                    let id = id.as_str().unwrap();
+                    let known = notes.get_mut(id).filter(|n| n.deleted);
+                    let result = match known {
+                        Some(note) => {
+                            note.deleted = false;
+                            json!({"status": "success"})
+                        }
+                        None => json!({"status": "failure", "reason": "NOT_FOUND"}),
+                    };
+                    (id.to_owned(), result)
+                };
+                ok(Value::Object(body["noteIds"].as_array().unwrap().iter().map(&mut restore).collect()))
             }
-            (Method::Get, "/notes") => {
-                let list: Vec<Value> = notes
-                    .iter()
-                    .filter(|(_, n)| n.team == team)
-                    .map(|(id, n)| {
-                        let tags: &[&str] = if n.title == "Plan" { &["work", "2026"] } else { &[] };
-                        let read = if n.title == "Diary" { "owner" } else { "guest" };
-                        json!({"id": id, "title": n.title, "tags": tags, "readPermission": read})
-                    })
-                    .collect();
-                json_response(Value::Array(list), None)
-            }
-            (method, rest) => {
-                let id = rest.strip_prefix("/notes/").expect("a note path");
-                let note = notes.get_mut(id).filter(|n| n.team == team).expect("a known note");
-                let etag = format!("\"v{}\"", note.version);
-                match method {
-                    Method::Get if request.header("If-None-Match") == Some(etag.as_str()) => {
-                        Response { status: 304, status_text: "Not Modified".into(), ..Default::default() }
-                    }
-                    Method::Get => json_response(
-                        json!({"id": id, "title": note.title, "content": note.content}),
-                        Some(etag),
-                    ),
-                    Method::Patch => {
-                        let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
-                        note.content = body["content"].as_str().unwrap().to_owned();
-                        note.version += 1;
-                        Response { status: 202, status_text: "Accepted".into(), ..Default::default() }
-                    }
-                    other => panic!("unexpected {other:?} {path}"),
-                }
-            }
+            other => panic!("unexpected {other:?}"),
         }
+    }
+
+    fn answer_folders(&self, method: Method, team: Option<&str>, id: &str, body: Value) -> Value {
+        let mut folders = self.folders.lock().unwrap();
+        match (method, id) {
+            (Method::Get, "folder-order") => self.order.lock().unwrap().clone(),
+            (Method::Get, "") if team.is_none() => folders.values().cloned().collect(),
+            (Method::Get, "") => json!([]),
+            (Method::Put, "folder-order") => {
+                *self.order.lock().unwrap() = body["order"].clone();
+                Value::Null
+            }
+            (Method::Delete, id) => {
+                folders.remove(id).expect("a known folder");
+                Value::Null
+            }
+            (Method::Post | Method::Patch, id) => {
+                let id = if id.is_empty() { format!("f{}", folders.len() + 1) } else { id.to_owned() };
+                let folder = folders.entry(id.clone()).or_insert_with(|| json!({"id": id, "parentId": null}));
+                for (key, value) in body.as_object().unwrap() {
+                    let key = if key == "parentFolderId" { "parentId" } else { key };
+                    folder[key] = value.clone();
+                }
+                folder.clone()
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn answer_notes(&self, method: Method, team: Option<&'static str>, body: Value) -> Value {
+        let mut notes = self.notes.lock().unwrap();
+        if method == Method::Get {
+            let list = notes.iter().filter(|(_, n)| n.team == team && !n.deleted);
+            let list = list.map(|(id, n)| {
+                let mut note = listed(id, n);
+                if let Some(folder) = &n.folder {
+                    note["folderPaths"] = json!([self.folders.lock().unwrap()[folder]]);
+                }
+                note
+            });
+            return list.collect();
+        }
+        let id = format!("n{}", notes.len() + 6);
+        let mut note = Stored { team, title: "Draft".into(), version: 1, ..Default::default() };
+        change_note(&mut note, &body);
+        let answer = json!({"id": id, "title": note.title, "content": note.content});
+        notes.insert(id, note);
+        answer
+    }
+
+    fn answer_note(&self, request: &Request, team: Option<&str>, id: &str, body: Value) -> Response {
+        let mut notes = self.notes.lock().unwrap();
+        let note = notes.get_mut(id).filter(|n| n.team == team).expect("a known note");
+        let etag = format!("\"v{}\"", note.version);
+        match request.method {
+            Method::Get if request.header("If-None-Match") == Some(etag.as_str()) => {
+                Response { status: 304, status_text: "Not Modified".into(), ..Default::default() }
+            }
+            Method::Get => {
+                let note = json!({"id": id, "title": note.title, "content": note.content, "tags": ["work"]});
+                json_response(note, Some(etag))
+            }
+            Method::Patch => {
+                change_note(note, &body);
+                note.version += 1;
+                Response { status: 202, status_text: "Accepted".into(), ..Default::default() }
+            }
+            Method::Delete => {
+                note.deleted = true;
+                Response { status: 204, status_text: "No Content".into(), ..Default::default() }
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// A note as lists have it.
+fn listed(id: &str, note: &Stored) -> Value {
+    let tags: &[&str] = if note.title == "Plan" { &["work", "2026"] } else { &[] };
+    let read = if note.title == "Diary" { "owner" } else { "guest" };
+    json!({"id": id, "title": note.title, "tags": tags, "readPermission": read, "teamPath": note.team})
+}
+
+fn change_note(note: &mut Stored, change: &Value) {
+    let text = |key: &str| change[key].as_str().map(str::to_owned);
+    note.title = text("title").unwrap_or_else(|| note.title.clone());
+    note.content = text("content").unwrap_or_else(|| note.content.clone());
+    if change.get("parentFolderId").is_some() {
+        note.folder = text("parentFolderId");
     }
 }
 
@@ -169,8 +266,13 @@ impl Transport for FakeHackmd {
 
 /// A workbench over an empty folder, signed in to the fake HackMD.
 fn signed_in() -> (tempfile::TempDir, FakeHackmd, HeadlessAppContext, WindowHandle<Workbench>) {
+    signed_in_to(FakeHackmd::new())
+}
+
+fn signed_in_to(
+    fake: FakeHackmd,
+) -> (tempfile::TempDir, FakeHackmd, HeadlessAppContext, WindowHandle<Workbench>) {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeHackmd::new();
     let (mut cx, window) = open_workbench(dir.path());
     let account = Account::new(Arc::new(fake.clone()), "secret".into(), TokenOrigin::Env);
     update(&mut cx, window, |w, _, cx| w.set_account(Some(account), cx));
@@ -204,7 +306,7 @@ fn notes_group_by_tag_and_filter_by_tag_and_permission() {
     shown.sort();
     assert_eq!(shown, ["  Diary", "  Plan", "Untagged", "work"]);
 
-    choose_view(&mut cx, window, 330., "Tag A-Z");
+    choose_view(&mut cx, window, 294., "Tag A-Z");
     assert_eq!(rows(&mut cx, window), ["Untagged", "  Diary", "work", "  Plan"]);
     press(&mut cx, window, "end left left");
     assert_eq!(
@@ -212,7 +314,7 @@ fn notes_group_by_tag_and_filter_by_tag_and_permission() {
         ["Untagged", "  Diary", "work"],
         "Left goes to the group and closes it"
     );
-    choose_view(&mut cx, window, 330., "Group notes by first tag");
+    choose_view(&mut cx, window, 294., "Group notes by first tag");
     assert_eq!(rows(&mut cx, window), ["Diary", "Plan"]);
     assert!(read(&mut cx, window, |w, _| w.menu().is_some()), "the menu stays open");
     press(&mut cx, window, "escape");
@@ -220,14 +322,14 @@ fn notes_group_by_tag_and_filter_by_tag_and_permission() {
     let found = |cx: &mut HeadlessAppContext| {
         read(cx, window, |w, _| w.finder_results().iter().map(|r| r.title.clone()).collect::<Vec<_>>())
     };
-    choose_view(&mut cx, window, 330., "2026");
+    choose_view(&mut cx, window, 294., "2026");
     assert_eq!(found(&mut cx), ["Plan"]);
     press(&mut cx, window, "escape");
     let saved = hackdesk_rs::preferences::Preferences::load(dir.path());
     assert_eq!(saved.views["hackmd:"].tags, ["2026"]);
     choose_view(&mut cx, window, 376., "Reset View");
     assert_eq!(found(&mut cx), [""; 0]);
-    choose_view(&mut cx, window, 330., "Owner");
+    choose_view(&mut cx, window, 294., "Owner");
     assert_eq!(found(&mut cx), ["Diary"]);
 }
 
@@ -304,7 +406,7 @@ fn a_save_sends_the_text_unless_the_note_changed_on_hackmd() {
     press(&mut cx, window, SAVE);
     assert_eq!(fake.content("n1"), "xy# Plan\n");
 
-    fake.edit_elsewhere("n1", "theirs");
+    fake.change_elsewhere("n1", |note| note.content = "theirs".into());
     press(&mut cx, window, "z");
     press(&mut cx, window, SAVE);
     assert_eq!(fake.content("n1"), "theirs");
@@ -312,6 +414,104 @@ fn a_save_sends_the_text_unless_the_note_changed_on_hackmd() {
     assert_eq!(text(&mut cx, window), "xyz# Plan\n");
     let patches = fake.requests().iter().filter(|r| r.starts_with("Patch")).count();
     assert_eq!(patches, 2);
+}
+
+#[test]
+fn a_rename_on_hackmd_is_no_conflict() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    fake.change_elsewhere("n1", |note| note.title = "Goals".into());
+    press(&mut cx, window, "x");
+    press(&mut cx, window, SAVE);
+    assert_eq!(fake.content("n1"), "x# Plan\n");
+    assert!(!is_dirty(&mut cx, window));
+    assert_eq!(tabs(&mut cx, window), ["Diary", "Goals"]);
+}
+
+#[test]
+fn notes_are_renamed_moved_and_duplicated_on_hackmd() {
+    let (_dir, fake, mut cx, window) = signed_in_to(FakeHackmd::new().with_folder("f1", "Trips"));
+    open_plan(&mut cx, window);
+    let rename = |w: &mut Workbench, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+        w.run("rename-note", window, cx)
+    };
+    update(&mut cx, window, rename);
+    press(&mut cx, window, "G o a l s enter");
+    assert_eq!(fake.note("n1").title, "Goals");
+    assert_eq!(tabs(&mut cx, window), ["Diary", "Goals"]);
+
+    update(&mut cx, window, |w, window, cx| w.run("move-note-to-folder", window, cx));
+    press(&mut cx, window, "T r i p s enter");
+    assert_eq!(fake.note("n1").folder.as_deref(), Some("f1"));
+    let shown = rows(&mut cx, window);
+    let folder = shown.iter().position(|row| row == "Trips").unwrap();
+    assert_eq!(shown[folder + 1], "  Goals");
+
+    update(&mut cx, window, |w, window, cx| w.run("duplicate-note", window, cx));
+    let copy = fake.note("n9");
+    assert_eq!((copy.title.as_str(), copy.content.as_str()), ("Copy of Goals", "# Plan\n"));
+    assert_eq!(copy.folder.as_deref(), Some("f1"));
+    assert!(tabs(&mut cx, window).contains(&"Copy of Goals".to_owned()));
+}
+
+#[test]
+fn a_deleted_personal_note_can_be_brought_back() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    update(&mut cx, window, |w, window, cx| w.run("delete-note", window, cx));
+    press(&mut cx, window, "tab enter");
+    assert!(fake.note("n1").deleted);
+    assert_eq!(tabs(&mut cx, window), ["Diary"]);
+    assert_eq!(notices(&mut cx, window), ["Note deleted."]);
+    update(&mut cx, window, |w, window, cx| w.press_notice(window, cx));
+    assert!(!fake.note("n1").deleted);
+    assert!(notices(&mut cx, window).contains(&"Restored “Plan”.".to_owned()));
+}
+
+#[test]
+fn folders_are_created_renamed_and_deleted_on_hackmd() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    update(&mut cx, window, |w, window, cx| w.run("new-folder", window, cx));
+    press(&mut cx, window, "T r i p s enter");
+    let name = |fake: &FakeHackmd| fake.folders.lock().unwrap().get("f1").map(|f| f["name"].clone());
+    assert_eq!(name(&fake), Some(json!("Trips")));
+    assert!(rows(&mut cx, window).contains(&"Trips".to_owned()));
+    update(&mut cx, window, |w, window, cx| w.run("delete-folder", window, cx));
+    press(&mut cx, window, "tab enter");
+    assert_eq!(name(&fake), None);
+}
+
+/// Drags a row of the sidebar onto another; `at` is how far down the other row, from 0 to 1.
+fn drag_row(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, row: &str, onto: &str, at: f32) {
+    let shown = rows(cx, window);
+    let top = |name: &str| 132. + 34. * shown.iter().position(|r| r.trim() == name).unwrap() as f32;
+    let (from, to) = ((150., top(row) + 17.), (150., top(onto) + 34. * at));
+    drag(cx, window, from, &[(150., from.1 + 6.), (150., to.1 - 1.), to]);
+    release(cx, window, to);
+}
+
+#[test]
+fn notes_and_folders_are_dragged_to_other_places() {
+    let fake = FakeHackmd::new().with_folder("f1", "Trips").with_folder("f2", "Home");
+    let (_dir, fake, mut cx, window) = signed_in_to(fake);
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    let folders = |cx: &mut _| {
+        let is_folder = |r: &String| ["Trips", "Home"].contains(&r.trim());
+        rows(cx, window).into_iter().filter(is_folder).collect::<Vec<_>>()
+    };
+    assert_eq!(folders(&mut cx), ["Home", "Trips"]);
+
+    drag_row(&mut cx, window, "Plan", "Trips", 0.5);
+    assert_eq!(fake.note("n1").folder.as_deref(), Some("f1"));
+
+    drag_row(&mut cx, window, "Trips", "Home", 0.1);
+    assert_eq!(folders(&mut cx), ["Trips", "Home"], "above Home");
+    assert_eq!(*fake.order.lock().unwrap(), json!({"root": ["f1", "f2"]}));
+
+    drag_row(&mut cx, window, "Home", "Trips", 0.5);
+    assert_eq!(fake.folders.lock().unwrap()["f2"]["parentId"], "f1");
+    assert_eq!(folders(&mut cx), ["Trips", "  Home"]);
 }
 
 #[test]

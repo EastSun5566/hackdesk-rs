@@ -10,11 +10,58 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folder {
     pub id: String,
     pub name: String,
     pub parent: Option<String>,
+    /// The code points of an emoji shown as its icon, such as `1F4C1`, on HackMD.
+    pub icon: Option<String>,
+    /// The icon's colour, such as `#2F80ED`, on HackMD.
+    pub color: Option<String>,
+    pub description: Option<String>,
+}
+
+impl Folder {
+    /// The emoji shown as the folder's icon.
+    ///
+    /// ```
+    /// use hackdesk_rs::tree::Folder;
+    /// let icon = |icon: &str| Folder { icon: Some(icon.into()), ..Folder::default() }.emoji();
+    /// assert_eq!(icon("1F4C1").as_deref(), Some("📁"));
+    /// assert_eq!(icon("folder"), None);
+    /// ```
+    pub fn emoji(&self) -> Option<String> {
+        let point = |hex: &str| {
+            let valid = (4..=6).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit());
+            u32::from_str_radix(hex, 16).ok().filter(|_| valid).and_then(char::from_u32)
+        };
+        self.icon.as_deref()?.split('-').map(point).collect()
+    }
+
+    /// The icon's colour, as red, green, blue and alpha.
+    pub fn rgba(&self) -> Option<u32> {
+        parse_color(self.color.as_deref()?)
+    }
+}
+
+/// Reads a colour such as `#2F80ED` or `#fff`, as red, green, blue and alpha.
+///
+/// ```
+/// use hackdesk_rs::tree::parse_color;
+/// assert_eq!(parse_color("#2F80ED"), Some(0x2F80EDFF));
+/// assert_eq!(parse_color("#fff"), Some(0xFFFFFFFF));
+/// assert_eq!(parse_color("blue"), None);
+/// ```
+pub fn parse_color(color: &str) -> Option<u32> {
+    let hex = color.strip_prefix('#').filter(|hex| hex.chars().all(|c| c.is_ascii_hexdigit()))?;
+    let full: String = match hex.len() {
+        3 | 4 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 | 8 => hex.to_owned(),
+        _ => return None,
+    };
+    let value = u32::from_str_radix(&full, 16).ok()?;
+    Some(if full.len() == 6 { value << 8 | 0xFF } else { value })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,6 +189,8 @@ pub enum RowKind {
     Folder {
         id: String,
         open: bool,
+        /// Whether there is nothing to open.
+        empty: bool,
     },
     /// The notes outside any folder whose first tag is `tag`; "" for those without one.
     Tag {
@@ -172,7 +221,12 @@ impl Tree {
             .folders
             .iter()
             .filter(|f| shown(&f.relative_path))
-            .map(|f| Folder { id: f.id.clone(), name: f.name.clone(), parent: id(&f.parent_path) })
+            .map(|f| Folder {
+                id: f.id.clone(),
+                name: f.name.clone(),
+                parent: id(&f.parent_path),
+                ..Folder::default()
+            })
             .collect();
         folders.sort_by(|a, b| compare_names(&a.name, &b.name));
         let notes = snapshot.notes.iter().filter(|n| shown(&n.relative_path)).map(|n| Note {
@@ -204,6 +258,10 @@ impl Tree {
         for root in &tree.roots {
             all.add_hackmd(root, None);
         }
+        for shown in &mut all.folders {
+            let folder = folders.iter().find(|f| f.id == shown.id);
+            shown.description = folder.and_then(|f| f.description.clone());
+        }
         all.notes.extend(tree.unfiled.notes.iter().map(|n| hackmd_note(n.note, None)));
         all
     }
@@ -213,6 +271,9 @@ impl Tree {
             id: node.id.clone(),
             name: node.name.clone(),
             parent: parent.map(str::to_owned),
+            icon: node.icon.clone(),
+            color: node.color.clone(),
+            description: None,
         });
         self.notes.extend(node.notes.iter().map(|n| hackmd_note(n.note, Some(&node.id))));
         for child in &node.children {
@@ -222,6 +283,22 @@ impl Tree {
 
     pub fn folder(&self, id: &str) -> Option<&Folder> {
         self.folders.iter().find(|f| f.id == id)
+    }
+
+    /// The ids of the folders in `parent` (`None`: the top level), in order.
+    pub fn folders_in(&self, parent: Option<&str>) -> Vec<String> {
+        self.folders.iter().filter(|f| f.parent.as_deref() == parent).map(|f| f.id.clone()).collect()
+    }
+
+    /// Moves a folder into another (`None`: the top level), in the order of `siblings` if given.
+    pub fn place_folder(&mut self, id: &str, parent: Option<&str>, siblings: Option<&[String]>) {
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.id == id) {
+            folder.parent = parent.map(str::to_owned);
+        }
+        if let Some(siblings) = siblings {
+            // Only the order among folders with the same parent shows.
+            self.folders.sort_by_key(|f| siblings.iter().position(|id| *id == f.id));
+        }
     }
 
     /// What the icon of a note says it is.
@@ -269,11 +346,14 @@ impl Tree {
     ) {
         for folder in self.folders.iter().filter(|f| f.parent.as_deref() == parent) {
             let is_open = open.contains(&folder.id);
-            let kind = RowKind::Folder { id: folder.id.clone(), open: is_open };
+            let inside = Some(&folder.id);
+            let empty = !self.folders.iter().any(|f| f.parent.as_ref() == inside)
+                && !notes.iter().any(|n| n.folder.as_ref() == inside);
+            let kind = RowKind::Folder { id: folder.id.clone(), open: is_open, empty };
             rows.push(Row { depth, label: folder.name.clone(), kind });
             if is_open {
                 self.add_folders(Some(&folder.id), depth + 1, open, notes, rows);
-                let inside = notes.iter().filter(|n| n.folder.as_ref() == Some(&folder.id));
+                let inside = notes.iter().filter(|n| n.folder.as_ref() == inside);
                 rows.extend(inside.map(|note| note_row(note, depth + 1)));
             }
         }
@@ -356,6 +436,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             parent: parent.map(Into::into),
+            ..Folder::default()
         };
         Tree {
             folders: vec![folder("b", None), folder("a", None), folder("b1", Some("b"))],

@@ -6,6 +6,7 @@
 //! nothing. The dialog only reports the choice ([`DialogEvent`]); the workbench does the work.
 
 use crate::assets::Icon;
+use crate::folder_details::FolderDetails;
 use crate::settings_dialog::field;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
@@ -52,10 +53,14 @@ pub struct Dialog {
     /// Where something new goes.
     location: Option<SharedString>,
     prompt: Option<Prompt>,
+    /// More about a folder, under its name.
+    details: Option<Entity<FolderDetails>>,
     action: SharedString,
     icon: Option<Icon>,
     cancel: SharedString,
     width: f32,
+    /// The space between its boxes.
+    gap: f32,
 }
 
 impl EventEmitter<DialogEvent> for Dialog {}
@@ -69,11 +74,7 @@ impl Dialog {
         action: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| {
-            let mut field = TextField::new(text, "", cx).form_field();
-            field.select_all(cx);
-            field
-        });
+        let field = cx.new(|cx| TextField::new(text, "", cx).form_field());
         let _changes = cx.subscribe(&field, |_, _, TextFieldEvent::Changed, cx| cx.notify());
         let prompt = Prompt { label: label.into(), field, _changes };
         Self { prompt: Some(prompt), ..Self::new(title, action, cx) }
@@ -98,15 +99,25 @@ impl Dialog {
             about: None,
             location: None,
             prompt: None,
+            details: None,
             action: action.into(),
             icon: None,
             cancel: "Cancel".into(),
             width: 400.,
+            gap: 20.,
         }
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Selects the text it starts from, to type another over it.
+    pub fn selected(self, cx: &mut Context<Self>) -> Self {
+        if let Some(prompt) = &self.prompt {
+            prompt.field.update(cx, |field, cx| field.select_all(cx));
+        }
         self
     }
 
@@ -129,6 +140,12 @@ impl Dialog {
         self
     }
 
+    /// Shows a folder's description, icon and colour to fill in.
+    pub fn details(mut self, details: Entity<FolderDetails>) -> Self {
+        self.details = Some(details);
+        self
+    }
+
     /// The action button's icon.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
@@ -143,6 +160,12 @@ impl Dialog {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Puts its boxes a little closer together.
+    pub fn compact(mut self) -> Self {
+        self.gap = 16.;
         self
     }
 
@@ -233,6 +256,8 @@ impl Render for Dialog {
                 .focus_visible(ui::ringed(cx))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancelled)))
         });
+        // Over the 16 px between all parts.
+        let more = px(self.gap - 16.);
         let spaced = self.about.is_some() || self.prompt.is_some();
         ui::panel("dialog", cx)
             .key_context("Dialog")
@@ -253,9 +278,10 @@ impl Render for Dialog {
             .children(about)
             .children(location)
             .children(prompt)
+            .children(self.details.clone().map(|details| div().mt(more).child(details)))
             .child(
                 div()
-                    .when(spaced, |d| d.mt(px(4.)))
+                    .when(spaced, |d| d.mt(more))
                     .flex()
                     .justify_end()
                     .gap(px(8.))

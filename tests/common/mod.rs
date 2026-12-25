@@ -71,10 +71,12 @@ pub fn click<V: 'static>(
 ) {
     let position = point(px(x), px(y));
     let modifiers = Modifiers::default();
+    // Drawn before the press, and once more for the buttons that only appear under the pointer.
+    hover(cx, window, (x, y));
+    redraw(cx, window);
     let mut send = |event: PlatformInput| {
         cx.update_window(window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     };
-    send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }));
     for click_count in 1..=count {
         let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
         send(PlatformInput::MouseDown(down));

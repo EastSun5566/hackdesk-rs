@@ -205,16 +205,29 @@ pub fn radio_list<T: Copy + PartialEq + 'static>(
 
 /// A text box of the dialog, 34 pixels high, with an icon at its start if given one.
 pub fn field(field: &Entity<TextField>, icon: Option<Icon>, window: &Window, cx: &App) -> Div {
+    let color = cx.colors().icon_default;
+    text_box(field, window, cx)
+        .flex()
+        .items_center()
+        .h(px(34.))
+        .when(icon.is_some(), |d| d.pl(px(32.)))
+        .children(icon.map(|icon| div().absolute().left(px(8.)).top(px(8.)).child(ui::icon(icon, 16, color))))
+        .child(div().flex_1().min_w_0().child(field.clone()))
+}
+
+/// A text box for more than one line, `height` pixels high.
+pub fn text_area(field: &Entity<TextField>, height: f32, window: &Window, cx: &App) -> Div {
+    text_box(field, window, cx).h(px(height)).py(px(8.)).child(field.clone())
+}
+
+/// The box around a [`TextField`].
+fn text_box(field: &Entity<TextField>, window: &Window, cx: &App) -> Div {
     let colors = cx.colors();
     let focused = field.focus_handle(cx).is_focused(window);
     div()
         .relative()
-        .flex()
-        .items_center()
-        .h(px(34.))
         .w_full()
-        .pl(px(if icon.is_some() { 32. } else { 12. }))
-        .pr(px(12.))
+        .px(px(12.))
         .border_1()
         .border_color(if focused { colors.border_primary_subtler } else { colors.border_default })
         .rounded(px(Theme::RADIUS_SMALL))
@@ -229,10 +242,6 @@ pub fn field(field: &Entity<TextField>, icon: Option<Icon>, window: &Window, cx:
                     .rounded(px(Theme::RADIUS_SMALL + 1.)),
             )
         })
-        .children(icon.map(|icon| {
-            div().absolute().left(px(8.)).top(px(8.)).child(ui::icon(icon, 16, colors.icon_default))
-        }))
-        .child(div().flex_1().min_w_0().child(field.clone()))
 }
 
 /// The closed box of a list to choose from, 34 pixels high: `shown`, then an icon.

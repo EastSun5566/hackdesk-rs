@@ -507,7 +507,7 @@ impl Workbench {
                 summary.updated_at = note.updated_at_millis.map(|t| t as i64);
                 self.created_from_draft(&self.scope(), draft_id, &draft, summary, saved, cx);
             }
-            Err(e) => self.error(format!("Failed to save note. {e}"), cx),
+            Err(e) => self.error(e.to_string(), cx),
         }
     }
 
@@ -543,7 +543,7 @@ impl Workbench {
             Err(e) if e.to_string().contains("changed on disk") => saved.sync = Sync::Conflict,
             Err(e) => {
                 saved.sync = Sync::Failed(e.to_string());
-                self.error(format!("Failed to save note. {e}"), cx);
+                self.error(e.to_string(), cx);
             }
         }
         self.settle(cx);
@@ -696,6 +696,11 @@ impl Workbench {
 
 fn sidebar_note(id: &str) -> super::sidebar::Item {
     super::sidebar::Item::Note(id.to_owned())
+}
+
+/// A title to show, for a note that may not have one.
+pub(super) fn shown_title(title: &str) -> &str {
+    if title.trim().is_empty() { "Untitled" } else { title }
 }
 
 /// What a new note is called: its title, or else its first line without heading marks.

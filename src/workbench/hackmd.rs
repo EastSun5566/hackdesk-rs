@@ -4,11 +4,11 @@
 //!   for the workspace switcher and the account button.
 //! - A HackMD workspace shows its folders in HackMD's order, and its notes. Opening a note reads
 //!   its text in the background.
-//! - A save first asks HackMD whether the note changed since it was read (by its ETag). If it did,
-//!   the save is refused, so another person's edit is never overwritten.
+//! - A save first asks HackMD whether the note's text changed since it was read. If it did, the
+//!   save is refused, so another person's edit is never overwritten.
 //!
-//! Not in HackMD workspaces yet: moving, renaming and deleting notes and folders, and searching
-//! notes by their text.
+//! Changes to notes and folders other than their text are in `hackmd_notes`. Searching notes by
+//! their text is not in HackMD workspaces yet.
 
 use super::documents::{Document, Saved, Sync, Version};
 use super::{ToastKind, Workbench};
@@ -16,6 +16,8 @@ use crate::hackmd::{Account, CreateNote, Fetched, UpdateNote, Workspace};
 use crate::tree::Tree;
 use gpui::Context;
 use hackdesk_workspace::{Draft, Identity, Note};
+
+const UNCHECKED: &str = "Could not check HackMD for newer changes, so your draft was not saved.";
 
 impl Workbench {
     /// Uses a HackMD account, and reads its user and teams; `None` signs out. Tests pass an
@@ -139,18 +141,25 @@ impl Workbench {
     pub(super) fn save_hackmd(&mut self, note: &Identity, draft: Draft, cx: &mut Context<Self>) {
         let Some(service) = self.account.as_ref().map(|a| a.service.clone()) else { return };
         let Some(tab) = self.desk.tabs.tab_of(note) else { return };
-        let Some(Saved { version: Version::Hackmd(etag), .. }) = self.desk.saved(tab) else { return };
-        let (note, etag, scope) = (note.clone(), etag.clone(), self.scope());
+        let Some(Saved { version: Version::Hackmd(etag), text, .. }) = self.desk.saved(tab) else { return };
+        let (note, etag, base, scope) = (note.clone(), etag.clone(), text.clone(), self.scope());
         let saving = cx.spawn({
             let (note, scope) = (note.clone(), scope.clone());
             async move |this, cx| {
                 let team = note.workspace.as_deref();
-                let changed = match &etag {
-                    Some(etag) => service.note_if_changed(team, &note.id, etag).await.map(|n| n.is_some()),
-                    None => Ok(false),
+                // HackMD answers with nothing if the note is as it was read. Renaming the note
+                // changes its ETag too, which is no conflict.
+                let now = match &etag {
+                    Some(etag) => service.note_if_changed(team, &note.id, etag).await,
+                    None => match service.note(team, &note.id).await {
+                        Fetched::Remote(now) => Ok(Some(now)),
+                        Fetched::Failed { error, .. } => Err(error),
+                    },
                 };
+                let changed =
+                    now.map(|now| now.is_some_and(|now| now.content != base && now.content != draft.content));
                 let result = match changed {
-                    Err(e) => Err(Sync::Failed(e.to_string())),
+                    Err(_) => Err(Sync::Failed(UNCHECKED.into())),
                     Ok(true) => Err(Sync::Conflict),
                     Ok(false) => {
                         let change =
@@ -164,8 +173,8 @@ impl Workbench {
                 this.update(cx, |this, cx| {
                     match result {
                         Ok(read) => {
-                            // A note HackMD sends back with the change has no ETag; the next save
-                            // then cannot check for other edits.
+                            // A note HackMD sends back with the change can have no ETag; the next
+                            // save then reads the note first.
                             this.set_version(&scope, &note, Version::Hackmd(read.etag));
                             this.saved_note(&scope, &note, &draft, &read.note.title);
                             this.set_sync(&scope, &note, Sync::Idle);
@@ -175,7 +184,7 @@ impl Workbench {
                         }
                         Err(sync) => {
                             if let Sync::Failed(error) = &sync {
-                                this.error(format!("Failed to save note. {error}"), cx);
+                                this.error(error.clone(), cx);
                             }
                             this.set_sync(&scope, &note, sync);
                         }
@@ -223,7 +232,7 @@ impl Workbench {
                     if let Some(desk) = this.desk_mut(&scope) {
                         desk.creating.remove(&draft_id);
                     }
-                    this.error(format!("Failed to save note. {e}"), cx);
+                    this.error(e.to_string(), cx);
                 }
             })
             .ok();

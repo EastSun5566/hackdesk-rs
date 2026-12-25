@@ -189,7 +189,7 @@ mod tests {
     }
 
     fn tree(notes: Vec<Note>) -> Tree {
-        let folder = Folder { id: "f".into(), name: "Planning".into(), parent: None };
+        let folder = Folder { id: "f".into(), name: "Planning".into(), ..Folder::default() };
         Tree { folders: vec![folder], notes }
     }
 

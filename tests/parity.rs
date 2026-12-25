@@ -13,15 +13,15 @@ use gpui::{
     WindowHandle, point, px, size,
 };
 use hackdesk_rs::assets::Assets;
-use hackdesk_rs::hackmd::{Account, Request, Response, TokenOrigin, Transport, Workspace};
+use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
 use hackdesk_rs::keymap::{Platform, set_platform};
 use hackdesk_rs::settings_dialog::Page;
 use hackdesk_rs::workbench::Workbench;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 const NOTES: &[(&str, &str)] = &[
@@ -73,6 +73,12 @@ struct Shots {
     cx: HeadlessAppContext,
     window: WindowHandle<Workbench>,
     mode: &'static str,
+}
+
+/// Both colour modes, or the one in `PARITY_MODE`, for a quick look.
+fn modes() -> Vec<&'static str> {
+    let only = std::env::var("PARITY_MODE").unwrap_or_default();
+    ["light", "dark"].into_iter().filter(|mode| only.is_empty() || *mode == only).collect()
 }
 
 impl Shots {
@@ -326,7 +332,12 @@ fn dialogs(mode: &'static str) {
 }
 
 /// Answers as HackMD with a few notes and teams.
-struct FakeHackmd;
+#[derive(Clone, Default)]
+struct FakeHackmd {
+    /// Whether it has more folders than one, a history and a trash.
+    full: bool,
+    deleted: Arc<Mutex<Vec<String>>>,
+}
 
 impl Transport for FakeHackmd {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
@@ -361,19 +372,42 @@ impl Transport for FakeHackmd {
                 api,
             ],
         };
+        let mut deleted = self.deleted.lock().unwrap();
+        if let (Method::Delete, Some(id)) = (request.method, rest.strip_prefix("/notes/")) {
+            deleted.push(id.to_owned());
+        }
+        let notes: Vec<_> =
+            notes.into_iter().filter(|n| !deleted.iter().any(|id| n["id"] == id.as_str())).collect();
+        let folder = |id, name, icon: Value, color: Value| json!({"id": id, "name": name, "parentId": null, "icon": icon, "color": color, "description": if name == "Ideas" { "Things to try." } else { "" }});
+        let trashed = |id, title, tags: &[&str], ago| {
+            let kept = day(ago - 30);
+            json!({"id": id, "title": title, "tags": tags, "deletedAt": day(ago), "permanentDeleteAt": kept})
+        };
         let teams = [("lab", "Lab"), ("atlas", "Atlas"), ("design-guild", "Design guild")];
         let body = match rest {
             "/me" => json!({"id": "u1", "name": "Ada Lovelace", "userPath": "ada"}),
             "/teams" => teams
                 .map(|(path, name)| json!({"id": format!("team-{path}"), "path": path, "name": name}))
                 .into(),
+            "/folders" if team.is_none() && self.full => json!([
+                folder("f1", "Projects", Value::Null, Value::Null),
+                folder("f2", "Ideas", json!("1F4A1"), json!("#2F80ED")),
+                folder("f3", "Archive", Value::Null, json!("#EB5757")),
+            ]),
+            "/history" => json!(notes[..4]),
+            "/trash" => json!([
+                trashed("t1", "Old agenda", &["work"], 1),
+                trashed("t2", "Shopping", &[], 2),
+                trashed("t3", "Scratch", &[], 4),
+            ]),
+            "/trash/batch-restore" => json!({"t2": {"status": "success"}}),
             "/folders" if team.is_none() => json!([{"id": "f1", "name": "Projects", "parentId": null}]),
             "/folders" => json!([]),
             "/folders/folder-order" => json!({}),
             "/notes" => notes.into(),
             rest => {
                 let id = rest.strip_prefix("/notes/").expect("a note");
-                notes.into_iter().find(|n| n["id"] == id).expect("a known note")
+                notes.into_iter().find(|n| n["id"] == id).unwrap_or_default()
             }
         };
         let body = serde_json::to_vec(&body).unwrap();
@@ -384,22 +418,22 @@ impl Transport for FakeHackmd {
 #[test]
 fn hackmd_workspace() {
     const AWAY: (f32, f32) = (700., 890.);
-    for mode in ["light", "dark"] {
+    for mode in modes() {
         let home = tempfile::tempdir().unwrap();
         let mut shots = Shots::open(home.path(), mode, 900.);
-        let account = Account::new(Arc::new(FakeHackmd), "secret".into(), TokenOrigin::Env);
+        let account = Account::new(Arc::new(FakeHackmd::default()), "secret".into(), TokenOrigin::Env);
         update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
         shots.click((80., 66.), 1);
         shots.save("23-switcher", AWAY);
         shots.press("escape");
         update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
         shots.save("23-my-workspace", AWAY);
-        shots.click((330., 110.), 1);
+        shots.click((302., 110.), 1);
         shots.save("23-view-options", AWAY);
         shots.press("end");
         shots.save("23-view-options-end", AWAY);
         shots.press("escape");
-        for (filter, button) in [("work", 330.), ("Owner", 376.)] {
+        for (filter, button) in [("work", 302.), ("Owner", 376.)] {
             shots.click((button, 110.), 1);
             let labels = read(&mut shots.cx, shots.window, |w, cx| w.menu().unwrap().read(cx).labels());
             for _ in 0..=labels.iter().position(|l| l == filter).unwrap() {
@@ -414,15 +448,66 @@ fn hackmd_workspace() {
     }
 }
 
+/// HackMD's folders and notes: their menus, the dialogs that change them.
+#[test]
+fn hackmd_folders() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let fake = FakeHackmd { full: true, ..Default::default() };
+        let account = Account::new(Arc::new(fake), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+        shots.save("25-folders", AWAY);
+        shots.save("25-folder-hover", (150., 216.));
+        shots.right_click((208., 178.));
+        shots.save("25-folder-menu", (208., 178.));
+        shots.press("escape");
+        shots.right_click((194., 110.));
+        shots.save("25-root-menu", (194., 110.));
+        shots.press("escape");
+        shots.click((330., 110.), 1);
+        shots.save("25-new-folder", AWAY);
+        shots.press("T r a v e l");
+        shots.click((744., 504.), 1);
+        shots.click((648., 624.), 1);
+        shots.click((720., 713.), 1);
+        shots.save("25-new-folder-custom", AWAY);
+        shots.press("escape");
+        shots.right_click((208., 178.));
+        shots.press("down down down down enter");
+        shots.save("25-edit-folder", AWAY);
+        shots.press("escape");
+        shots.right_click((208., 178.));
+        shots.press("up enter");
+        shots.save("25-delete-folder", AWAY);
+        shots.press("escape");
+        shots.right_click((208., 216.));
+        shots.press("down down down enter");
+        shots.save("25-rename-folder", AWAY);
+        shots.press("escape");
+        shots.right_click((208., 386.));
+        shots.press("up up up enter");
+        shots.save("25-rename-note", AWAY);
+        shots.press("escape");
+        shots.right_click((208., 386.));
+        shots.press("up enter");
+        shots.save("25-delete-note", AWAY);
+        shots.press("tab enter");
+        shots.save("25-deleted", AWAY);
+    }
+}
+
 /// The places HackDesk's switcher has its rows at, with one folder and no pinned teams.
 #[test]
 fn workspace_switcher() {
     const AWAY: (f32, f32) = (700., 890.);
     let switcher = (80., 66.);
-    for mode in ["light", "dark"] {
+    for mode in modes() {
         let home = tempfile::tempdir().unwrap();
         let mut shots = Shots::open(home.path(), mode, 900.);
-        let account = || Account::new(Arc::new(FakeHackmd), "secret".into(), TokenOrigin::Env);
+        let account = || Account::new(Arc::new(FakeHackmd::default()), "secret".into(), TokenOrigin::Env);
         update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account()), cx));
         shots.click((150., 845.), 1);
         shots.save("24-profile", AWAY);
@@ -455,7 +540,7 @@ fn workspace_switcher() {
 #[test]
 fn empty_lists() {
     const AWAY: (f32, f32) = (700., 890.);
-    for mode in ["light", "dark"] {
+    for mode in modes() {
         let home = tempfile::tempdir().unwrap();
         let mut shots = Shots::open(home.path(), mode, 900.);
         shots.click((376., 66.), 1);

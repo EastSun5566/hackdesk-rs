@@ -20,7 +20,9 @@ mod chrome;
 mod commands;
 mod details;
 mod documents;
+mod dragging;
 mod hackmd;
+mod hackmd_notes;
 mod links;
 mod listing;
 mod menus;
@@ -64,6 +66,7 @@ use gpui::{
 use hackdesk_workspace::{PaneId, TabId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -86,7 +89,11 @@ struct Toast {
     id: u64,
     kind: ToastKind,
     text: String,
+    /// A button in it, and what that does.
+    action: Option<(&'static str, ToastAction)>,
 }
+
+type ToastAction = Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToastKind {
@@ -100,6 +107,8 @@ enum ToastKind {
 enum MenuPlace {
     /// At the pointer.
     At(Point<Pixels>),
+    /// At the pointer, for the row over the tree.
+    Root(Point<Pixels>),
     ViewOptions,
     Pane(PaneId),
     Note(PaneId),
@@ -577,9 +586,32 @@ impl Workbench {
             ToastKind::Info => 4500,
             ToastKind::Error => 7000,
         });
+        self.show_toast(kind, text.into(), None, shown_for, cx);
+    }
+
+    /// Says that something was done, with a button beside it for `time`.
+    fn notice_with(
+        &mut self,
+        text: impl Into<String>,
+        label: &'static str,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        time: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_toast(ToastKind::Success, text.into(), Some((label, Rc::new(action))), time, cx);
+    }
+
+    fn show_toast(
+        &mut self,
+        kind: ToastKind,
+        text: String,
+        action: Option<(&'static str, ToastAction)>,
+        shown_for: Duration,
+        cx: &mut Context<Self>,
+    ) {
         self.toast_count += 1;
         let id = self.toast_count;
-        self.toasts.push(Toast { id, kind, text: text.into() });
+        self.toasts.push(Toast { id, kind, text, action });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -599,6 +631,20 @@ impl Workbench {
     /// The notifications shown, oldest first.
     pub fn notices(&self) -> Vec<&str> {
         self.toasts.iter().map(|t| t.text.as_str()).collect()
+    }
+
+    /// Presses the button of the newest notification.
+    pub fn press_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(toast) = self.toasts.last() else { return };
+        self.press_toast(toast.id, window, cx);
+    }
+
+    fn press_toast(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.toasts.iter().find(|t| t.id == id).and_then(|t| t.action.clone());
+        self.dismiss_toast(id, cx);
+        if let Some((_, action)) = action {
+            action(self, window, cx);
+        }
     }
 
     // The palette, dialogs and menus.
@@ -707,6 +753,8 @@ impl Workbench {
         if was_open {
             return self.give_back_focus(before, window, cx);
         }
+        // The press that opens it must not give the keyboard to what was pressed.
+        window.prevent_default();
         let menu = Menu::open(entries, window, cx);
         let events = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             if let Some(menu) = this.menu.take() {

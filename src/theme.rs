@@ -147,6 +147,13 @@ colors! {
         background_primary_subtler: 0xecebfe / 0x2c2a4a,
         /// The edge of a text box that has the keyboard.
         border_primary_subtler: 0x766df8 / 0x766df8,
+        /// What notifications say something went well, or did not, in.
+        state_success_text: 0x59c335 / 0x59c335,
+        state_success_border: 0xb6e7a6 / 0x43946c,
+        state_success_background: 0xe5fbef / 0x323b3a,
+        state_danger_text: 0xef4444 / 0xf87171,
+        state_danger_border: 0xfca5a5 / 0xf87171,
+        state_danger_background: 0xfeeeee / 0x502d2f,
         icon_subtlest: 0xe4e4e7 / 0x52525b,
         element_bg_disabled: 0xe4e4e7 / 0x303036,
         element_text_disabled: 0xa1a1aa / 0x71717a,

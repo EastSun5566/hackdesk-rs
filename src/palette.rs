@@ -563,6 +563,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             parent: parent.map(Into::into),
+            ..Folder::default()
         };
         let note = |id: &str, title: &str, folder: Option<&str>| Note {
             id: id.into(),

@@ -13,7 +13,7 @@ use crate::settings_dialog::Page;
 use gpui::{App, Context, Window};
 use hackdesk_commands::hints::Place;
 use hackdesk_commands::keys::{Overrides, shown};
-use hackdesk_commands::{Feature, VAULT_FEATURES};
+use hackdesk_commands::{HACKMD_FEATURES, VAULT_FEATURES};
 use hackdesk_workspace::Direction;
 
 /// The commands this port can run.
@@ -105,9 +105,6 @@ pub fn is_available(id: &str) -> bool {
     AVAILABLE.contains(&id)
 }
 
-/// What HackMD workspaces can do here so far.
-const HACKMD_SO_FAR: &[Feature] = &[Feature::NewNotes];
-
 impl Workbench {
     /// The state that decides which commands can run.
     pub(super) fn command_context(&self, _: &App) -> hackdesk_commands::Context {
@@ -116,7 +113,7 @@ impl Workbench {
         let pane = tabs.active_pane();
         let at = pane.tabs.iter().position(|t| Some(*t) == pane.active).unwrap_or(0);
         let hackmd = self.workspace.is_hackmd();
-        let features = if hackmd { HACKMD_SO_FAR } else { VAULT_FEATURES };
+        let features = if hackmd { HACKMD_FEATURES } else { VAULT_FEATURES };
         let has_workspace = hackmd || self.root.is_some();
         hackdesk_commands::Context {
             editor_mode: match self.settings.as_ref().map(|s| s.saved().editor.mode).unwrap_or_default() {
@@ -131,7 +128,7 @@ impl Workbench {
             workspace_features: features.to_vec(),
             note_features: features.to_vec(),
             can_start_draft: has_workspace,
-            can_modify_selected_folder: !hackmd && self.desk.selected_folder.is_some(),
+            can_modify_selected_folder: self.desk.selected_folder.is_some(),
             selected_note_id: self.active_note_id(),
             active_tab_is_draft: active.is_some_and(|t| t.is_draft()),
             note_dirty: active.is_some_and(|t| self.desk.is_dirty(t)),
@@ -300,7 +297,7 @@ impl Workbench {
             "focus-navigator" => {
                 self.sidebar.collapsed = false;
                 self.sidebar.leave_search();
-                self.sidebar.cursor_shown = true;
+                self.sidebar.take_keyboard(true);
                 window.focus(&self.focus_handle, cx);
             }
             "focus-editor" => self.focus_content(window, cx),
@@ -432,7 +429,7 @@ impl Workbench {
         regions.extend(self.details.get(&pane).map(|d| d.focus.clone()));
         let at = regions.iter().position(|r| r.is_focused(window)).unwrap_or(0);
         let next = (at as isize + step).rem_euclid(regions.len() as isize) as usize;
-        self.sidebar.cursor_shown = regions[next] == self.focus_handle;
+        self.sidebar.take_keyboard(regions[next] == self.focus_handle);
         window.focus(&regions[next], cx);
     }
 }

@@ -43,6 +43,7 @@ pub mod completion;
 pub mod dialog;
 pub mod editor;
 pub mod finder;
+pub mod folder_details;
 pub mod hackmd;
 pub mod keymap;
 pub mod menu;

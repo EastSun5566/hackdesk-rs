@@ -517,26 +517,29 @@ impl Workbench {
             let id = toast.id;
             let (border, soft, color, icon) = match toast.kind {
                 ToastKind::Success => (
-                    colors.success_default.opacity(0.4),
-                    colors.success_default.opacity(0.12),
-                    colors.success_default,
+                    colors.state_success_border,
+                    colors.state_success_background,
+                    colors.state_success_text,
                     Icon::CircleCheck,
                 ),
                 ToastKind::Error => (
-                    colors.destructive_default.opacity(0.4),
-                    colors.destructive_soft,
-                    colors.destructive_default,
+                    colors.state_danger_border,
+                    colors.state_danger_background,
+                    colors.state_danger_text,
                     Icon::CircleAlert,
                 ),
-                ToastKind::Info => {
-                    (colors.border_subtle, colors.primary_soft, colors.primary_default, Icon::Info)
-                }
+                ToastKind::Info => (
+                    colors.border_primary_subtler,
+                    colors.background_primary_subtler,
+                    colors.primary_default,
+                    Icon::Info,
+                ),
             };
             div()
                 .id(("toast", id as usize))
                 .occlude()
                 .flex()
-                .items_start()
+                .items_center()
                 .gap(px(10.))
                 .w_full()
                 .p(px(10.))
@@ -563,8 +566,14 @@ impl Workbench {
                         .font_weight(FontWeight::MEDIUM)
                         .child(SharedString::from(toast.text.clone())),
                 )
+                .children(toast.action.as_ref().map(|(label, _)| {
+                    ui::button(("toast-action", id as usize), *label, ui::ButtonKind::Primary, cx)
+                        .flex_none()
+                        .on_click(cx.listener(move |this, _, window, cx| this.press_toast(id, window, cx)))
+                }))
                 .child(
-                    ui::icon_button(("dismiss-toast", id as usize), Icon::X, 20., 14, true, cx)
+                    ui::icon_button(("dismiss-toast", id as usize), Icon::X, 32., 14, true, cx)
+                        .mr(px(-4.))
                         .on_click(cx.listener(move |this, _, _, cx| this.dismiss_toast(id, cx))),
                 )
         });

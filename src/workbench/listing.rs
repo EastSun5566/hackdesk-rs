@@ -308,7 +308,7 @@ impl Workbench {
     }
 
     /// Clears the search and every view option.
-    fn clear_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {
         self.finder.update(cx, |field, cx| field.set_text("", cx));
         self.change_view(|v| *v = View::default(), cx);
     }
