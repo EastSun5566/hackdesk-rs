@@ -59,10 +59,15 @@ impl Color {
     /// each other.
     pub fn mix_oklch(self, other: Color, weight: f64) -> Self {
         let ([l1, c1, h1], [l2, c2, h2]) = (self.oklch(), other.oklch());
-        // A grey has no hue of its own, so the other colour's hue is kept. Chromium counts nearly
-        // grey colours, such as zinc, as grey too.
-        const GREY: f64 = 0.01;
-        let (h1, h2) = (if c1 < GREY { h2 } else { h1 }, if c2 < GREY { h1 } else { h2 });
+        // A grey has no hue of its own, so the other colour's hue is kept; two greys have hue 0.
+        // Chromium counts nearly grey colours, such as zinc and the palest red, as grey too.
+        const GREY: f64 = 0.02;
+        let (h1, h2) = match (c1 < GREY, c2 < GREY) {
+            (true, true) => (0., 0.),
+            (true, false) => (h2, h2),
+            (false, true) => (h1, h1),
+            (false, false) => (h1, h2),
+        };
         let blend = |x: f64, y: f64| x * weight + y * (1. - weight);
         // The short way around the colour wheel.
         let turn = (h2 - h1 + 540.).rem_euclid(360.) - 180.;
@@ -160,4 +165,22 @@ pub(crate) fn ensure_contrast(color: Color, background: Color, ratio: f64) -> Co
         .map(|step| mix(color, target, 95. - 5. * step as f64))
         .find(|candidate| contrast_ratio(*candidate, background) >= ratio)
         .unwrap_or(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oklch_mixes_are_those_of_chromium() {
+        let mix = |a: (u8, u8, u8), b: (u8, u8, u8), weight| {
+            let mixed = Color::rgb(a.0, a.1, a.2).mix_oklch(Color::rgb(b.0, b.1, b.2), weight);
+            (mixed.r, mixed.g, mixed.b)
+        };
+        let red = (0xdc, 0x26, 0x26);
+        assert_eq!(mix((0xfe, 0xe2, 0xe2), red, 0.93), (254, 215, 214));
+        assert_eq!(mix((0xfe, 0xee, 0xee), red, 0.93), (254, 226, 222));
+        assert_eq!(mix((0xf4, 0xf4, 0xf5), (0x56, 0x4d, 0xff), 0.97), (238, 240, 246));
+        assert_eq!(mix((0x18, 0x18, 0x1b), (0xd4, 0xd4, 0xd8), 0.92), (39, 36, 37));
+    }
 }
