@@ -3,40 +3,43 @@
 //! - `Editor` is the GPUI entity. It owns the document, handles key actions and mouse events,
 //!   and implements `EntityInputHandler`, which is how the platform's input method (IME)
 //!   inserts and composes text. That part follows gpui's `examples/input.rs`.
-//! - `EditorElement` is a custom element that lays out and paints every source line: one
-//!   `DisplayLine` per line, shaped with its own font size and wrapped to the width. It keeps
-//!   the result (`Layout`) so clicks and the cursor can be mapped between pixels and source
-//!   offsets. Quiet's `src/editor/text.rs` does the same per block.
+//! - `EditorElement` (`element.rs`) paints the note. `Layout` (`layout.rs`) says where every line
+//!   is, and maps between pixels and source offsets for clicks and the cursor. `style.rs` has the
+//!   look of each kind of line and text, `inline.rs` puts text of several sizes on one row, and
+//!   `atoms.rs` and `table.rs` draw what is not text.
 //!
 //! The completion menu (`Menu`) floats under the word being completed. While it is open, Up,
 //! Down, Enter and Escape act on it instead of the text.
 //!
-//! Each frame re-parses nothing: `analysis` is refreshed after each edit, in `changed`.
-//! Only lines in view (and the cursor's line) are shaped. Other lines take the height they had
-//! when last shaped, or one row if they never were, so a long note costs what a screenful does.
+//! Each frame re-parses nothing: `analysis` is refreshed after each edit, in `analyze`.
 
 use crate::completion::Menu;
-use crate::display::{DisplayLine, Style as RunStyle};
 use crate::document::Document;
 use crate::document::completions::{self, Host, LocalTime};
-use crate::markdown::hfm::BlockKind;
-use crate::markdown::{self, Analysis, Block, RichKind};
+use crate::markdown::code::Highlighter;
+use crate::markdown::{self, Active, Analysis, Atom, RichKind};
 use crate::rich::{self, Picture};
-use crate::theme::{ActiveTheme, Theme};
+use crate::theme::ActiveTheme;
+use element::EditorElement;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, anchored, deferred, div, fill, font, point,
-    prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Render, ScrollHandle, SharedString, UTF16Selection, Window, actions, anchored, deferred, div, point,
+    prelude::*, px, size,
 };
+use layout::{Heights, Layout, WidgetKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
+mod atoms;
+mod element;
+mod inline;
+mod layout;
+mod style;
 mod table;
 
 actions!(
@@ -175,9 +178,21 @@ pub struct Editor {
     pub doc: Document,
     pub path: Option<PathBuf>,
     analysis: Analysis,
+    /// The byte range of each line of the text.
+    line_ranges: Vec<Range<usize>>,
+    /// Where the cursor is, for what shows its source. Nothing does before the editor first gets the
+    /// focus, and it stays put while the mouse selects, so text does not move under the pointer.
+    revealed: Option<Active>,
+    scroll: ScrollHandle,
+    /// Bring the cursor into view in the next frame.
+    follow_cursor: bool,
+    /// The checkbox or link arrow under the pointer, by its place in the source.
+    hovered: Option<usize>,
     /// What was painted last frame, for hit-testing and IME bounds.
     layout: Option<Rc<Layout>>,
     selecting: bool,
+    /// Not 0 for a moment after the mouse is released: which release that was.
+    settling: usize,
     /// The x the cursor aims for when moving up and down through lines of different lengths.
     goal_x: Option<Pixels>,
     dirty: bool,
@@ -185,6 +200,8 @@ pub struct Editor {
     pictures: RefCell<HashMap<PictureKey, Result<Picture, String>>>,
     /// Heights of lines shaped earlier, for laying out lines that are not in view.
     heights: RefCell<Heights>,
+    /// The colours of the note's code.
+    highlighter: RefCell<Highlighter>,
     /// The open completion menu.
     menu: Option<Menu>,
     /// What completions read from the app: notes, tags, the user's name, the time.
@@ -210,44 +227,60 @@ impl Host for LocalHost {
     }
 }
 
-/// Line heights by a hash of everything that decides them (text, block, cursor on it), at one
-/// width. Wrapping depends on the width, so a new width starts over.
-#[derive(Default)]
-struct Heights {
-    width: Pixels,
-    by_key: HashMap<u64, Pixels>,
-}
-
-impl Heights {
-    fn key(text: &str, info: markdown::LineInfo, active: bool) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::hash::DefaultHasher::new();
-        (text, info, active).hash(&mut h);
-        h.finish()
-    }
-}
-
 impl Editor {
     pub fn new(text: String, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let mut lines = markdown::LineCache::default();
-        let analysis = markdown::analyze_cached(&text, &mut lines);
         let mut doc = Document::new(text);
         doc.move_to(markdown::index::initial_cursor(&doc.text), false);
-        Self {
+        let mut editor = Self {
             focus_handle: cx.focus_handle(),
             doc,
             path,
-            analysis,
+            analysis: Analysis::default(),
+            line_ranges: Vec::new(),
+            revealed: None,
+            scroll: ScrollHandle::new(),
+            follow_cursor: false,
+            hovered: None,
             layout: None,
             selecting: false,
+            settling: 0,
             goal_x: None,
             dirty: false,
             pictures: RefCell::default(),
             heights: RefCell::default(),
+            highlighter: RefCell::default(),
             menu: None,
             host: Box::new(LocalHost),
-            lines,
+            lines: markdown::LineCache::default(),
+        };
+        editor.analyze();
+        editor
+    }
+
+    /// Reads the text again after a change.
+    fn analyze(&mut self) {
+        self.analysis = markdown::analyze_cached(&self.doc.text, &mut self.lines);
+        self.line_ranges = markdown::line_ranges(&self.doc.text);
+        // Forget pictures and code of blocks that are gone or changed.
+        let blocks = &self.analysis.blocks;
+        self.pictures
+            .get_mut()
+            .retain(|(kind, source, _, _), _| blocks.iter().any(|b| b.kind == *kind && b.source == *source));
+        self.highlighter.get_mut().keep(self.analysis.fences.len());
+        // Where the source shows must fit the new text, even while the mouse is down.
+        if self.revealed.is_some() {
+            self.reveal();
         }
+    }
+
+    /// Shows the source of what the cursor is in now.
+    fn reveal(&mut self) {
+        self.revealed = Some(Active::new(self.doc.selection.clone(), &self.line_ranges));
+    }
+
+    /// The line that holds source offset `offset`.
+    fn line_of(&self, offset: usize) -> usize {
+        self.line_ranges.partition_point(|r| r.end < offset)
     }
 
     /// Shows `text`, as another tab of the same note has it now. The cursor stays where it was in
@@ -271,7 +304,7 @@ impl Editor {
         self.doc.replace(start..old_end, &text[start..new_end], crate::document::EditKind::Other);
         self.doc.move_to(cursor, false);
         self.menu = None;
-        self.analysis = markdown::analyze_cached(&self.doc.text, &mut self.lines);
+        self.analyze();
         cx.notify();
     }
 
@@ -288,12 +321,8 @@ impl Editor {
     /// Call after the text changed. Closes the completion menu; typing reopens it after.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        self.analysis = markdown::analyze_cached(&self.doc.text, &mut self.lines);
-        // Forget pictures of blocks that are gone or changed.
-        let blocks = &self.analysis.blocks;
-        self.pictures
-            .get_mut()
-            .retain(|(kind, source, _, _), _| blocks.iter().any(|b| b.kind == *kind && b.source == *source));
+        self.analyze();
+        self.follow_cursor = true;
         self.dirty = true;
         self.goal_x = None;
         cx.emit(EditorEvent::Changed);
@@ -304,6 +333,7 @@ impl Editor {
     /// Call after only the selection changed.
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.follow_cursor = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -532,16 +562,9 @@ impl Editor {
     /// Move the cursor one visual row up (-1) or down (1), keeping its x.
     fn vertical(&mut self, dir: i32, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.clone() else { return };
-        let Some((caret, line_height)) = layout.caret(self.doc.cursor()) else { return };
+        let Some((caret, _)) = layout.caret(self.doc.cursor()) else { return };
         let x = *self.goal_x.get_or_insert(caret.x);
-        let y = if dir < 0 { caret.y - px(1.) } else { caret.y + line_height + px(1.) };
-        let target = if y < layout.bounds.top() {
-            0
-        } else if y > layout.bounds.bottom() {
-            self.doc.text.len()
-        } else {
-            layout.offset_at(point(x, y))
-        };
+        let target = layout.next_row(self.doc.cursor(), x, dir > 0);
         self.doc.move_to(target, extend);
         self.moved(w, cx);
     }
@@ -551,8 +574,14 @@ impl Editor {
     fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus_handle, cx);
         let Some(layout) = self.layout.clone() else { return };
+        if let Some((atom, source)) = layout.atom_at(e.position)
+            && atoms::clickable(atom.atom)
+        {
+            return self.click_atom(atom.atom, source, w, cx);
+        }
         let offset = layout.offset_at(e.position);
         self.goal_x = None;
+        self.selecting = true;
         match e.click_count {
             2 | 3 => {
                 let range =
@@ -560,23 +589,64 @@ impl Editor {
                 self.doc.move_to(range.start, false);
                 self.doc.move_to(range.end, true);
             }
-            _ => {
-                self.selecting = true;
-                self.doc.move_to(offset, e.modifiers.shift);
-            }
+            _ => self.doc.move_to(offset, e.modifiers.shift),
         }
         self.moved(w, cx);
+        self.follow_cursor = false;
+    }
+
+    /// Ticks a checkbox, or opens a link.
+    fn click_atom(&mut self, atom: Atom, source: Range<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        match atom {
+            Atom::OpenLink(link) => {
+                if let Some(link) = self.analysis.links.get(link as usize) {
+                    cx.emit(EditorEvent::OpenLink(link.url.clone()));
+                }
+            }
+            Atom::Checkbox(checked) => {
+                let Some(mark) = self.doc.text[source.clone()].find('[') else { return };
+                let mark = source.start + mark + 1;
+                let len = self.doc.text[mark..].chars().next().map_or(0, char::len_utf8);
+                let new = if checked { " " } else { "x" };
+                self.doc.replace(mark..mark + len, new, crate::document::EditKind::Other);
+                self.doc.move_to(source.end, false);
+                self.changed(w, cx);
+            }
+            _ => {}
+        }
     }
     fn mouse_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.selecting
             && let Some(layout) = self.layout.clone()
         {
             self.doc.move_to(layout.offset_at(e.position), true);
-            self.moved(w, cx);
+            return self.moved(w, cx);
+        }
+        let atom = self.layout.as_ref().and_then(|l| l.atom_at(e.position));
+        let hovered = atom.filter(|(a, _)| atoms::clickable(a.atom)).map(|(_, source)| source.start);
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            cx.notify();
         }
     }
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.selecting = false;
+    /// Source shows a moment after the button is released, so the second click of a double click
+    /// lands on the text the first one saw.
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.selecting) {
+            return;
+        }
+        self.settling += 1;
+        let press = self.settling;
+        cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let _ = editor.update(cx, |editor, cx| {
+                if editor.settling == press {
+                    editor.settling = 0;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Where the cursor for source `offset` was last drawn: top-left and row height.
@@ -622,12 +692,14 @@ impl Editor {
 }
 
 /// What an editor tells its owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     /// The text changed.
     Changed,
     /// Save was pressed in an editor with no file of its own.
     Save,
+    /// The arrow after a link was clicked: the link's address.
+    OpenLink(String),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -641,6 +713,10 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors().clone();
+        let started = self.revealed.is_some() || self.focus_handle.is_focused(window);
+        if started && !self.selecting && self.settling == 0 {
+            self.reveal();
+        }
         // A lone editor names its window; in the workbench the workbench does.
         if self.path.is_some() {
             window.set_window_title(&self.title());
@@ -651,6 +727,7 @@ impl Render for Editor {
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(colors.background_default)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -710,14 +787,17 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(
-                div()
-                    // HackDesk's column: 690 px of text, or the pane less 30 px on each side.
-                    .max_w(px(750.))
-                    .mx_auto()
-                    .px(px(30.))
-                    .pt(px(24.))
-                    .pb(window.viewport_size().height * 0.36)
-                    .child(EditorElement { editor: cx.entity() }),
+                // The scrollbar has a gutter of its own beside the column.
+                div().pr(px(12.)).child(
+                    div()
+                        // HackDesk's column: 690 px of text, or the pane less 30 px on each side.
+                        .max_w(px(750.))
+                        .mx_auto()
+                        .px(px(30.))
+                        .pt(px(24.))
+                        .pb(window.viewport_size().height * 0.36)
+                        .child(EditorElement { editor: cx.entity() }),
+                ),
             )
             .children(self.render_menu(cx))
     }
@@ -851,576 +931,5 @@ impl Editor {
             .map(|r| self.doc.from_utf16(r.start)..self.doc.from_utf16(r.end))
             .or(self.doc.marked.clone())
             .unwrap_or(self.doc.selection.clone())
-    }
-}
-
-// Layout.
-
-/// One source line, laid out.
-struct LaidLine {
-    /// Absolute byte range of the line in the source.
-    source: Range<usize>,
-    display: DisplayLine,
-    /// The shaped text; `None` for lines out of view, which only have a position.
-    text: Option<WrappedLine>,
-    origin: Point<Pixels>,
-    line_height: Pixels,
-    height: Pixels,
-    /// The picture of the rich block ending on this line.
-    widget: Option<Widget>,
-}
-
-/// A rich block's picture, drawn under the block's last line.
-struct Widget {
-    kind: WidgetKind,
-    bounds: Bounds<Pixels>,
-    /// Where a click on the widget puts the cursor, unless it lands on a table cell: the block's
-    /// first line, revealing its source.
-    block_start: usize,
-}
-
-enum WidgetKind {
-    Picture(Result<Picture, String>),
-    /// `None` while out of view: it takes its estimated height and is not shaped.
-    Table(Option<table::Grid>),
-}
-
-impl LaidLine {
-    fn bottom(&self) -> Pixels {
-        self.widget.as_ref().map_or(self.origin.y + self.height, |w| w.bounds.bottom())
-    }
-}
-
-pub struct Layout {
-    bounds: Bounds<Pixels>,
-    lines: Vec<LaidLine>,
-}
-
-impl Layout {
-    /// Where source line `n` starts. There is a `LaidLine` for every source line.
-    fn line_start(&self, n: u32) -> usize {
-        self.lines.get(n as usize).map_or(usize::MAX, |l| l.source.start)
-    }
-
-    /// The line holding source offset `offset`.
-    fn line_at(&self, offset: usize) -> Option<&LaidLine> {
-        let n = self.lines.partition_point(|l| l.source.end < offset);
-        self.lines.get(n).filter(|l| l.source.start <= offset)
-    }
-
-    /// The top-left of the cursor at `offset`, and the height of its row.
-    fn caret(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
-        let line = self.line_at(offset)?;
-        let text = line.text.as_ref()?;
-        let d = line.display.to_display(offset - line.source.start);
-        let p = if line.display.text.is_empty() {
-            Point::default()
-        } else {
-            text.position_for_index(d, line.line_height)?
-        };
-        Some((line.origin + p, line.line_height))
-    }
-
-    /// The source offset nearest to a window position.
-    fn offset_at(&self, p: Point<Pixels>) -> usize {
-        let n = self.lines.partition_point(|l| l.bottom() <= p.y).min(self.lines.len().saturating_sub(1));
-        let Some(line) = self.lines.get(n) else { return 0 };
-        if let Some(widget) = &line.widget
-            && p.y >= line.origin.y + line.height
-        {
-            return match &widget.kind {
-                WidgetKind::Table(Some(grid)) => grid.offset_at(p).unwrap_or(widget.block_start),
-                _ => widget.block_start,
-            };
-        }
-        let Some(text) = &line.text else { return line.source.start };
-        let local = p - line.origin;
-        let d = if line.display.text.is_empty() {
-            0
-        } else {
-            text.closest_index_for_position(local, line.line_height).unwrap_or_else(|i| i)
-        };
-        line.source.start + line.display.to_source(d)
-    }
-}
-
-/// Lay out every source line at `width`, stacked from `origin`. Lines that overlap `visible` (a
-/// range of window y) and the cursor's line are shaped; the rest only get a position.
-fn lay_out(
-    editor: &Editor,
-    origin: Point<Pixels>,
-    width: Pixels,
-    visible: Range<Pixels>,
-    theme: &Theme,
-    window: &mut Window,
-) -> Vec<LaidLine> {
-    let mut heights = editor.heights.borrow_mut();
-    if heights.width != width || heights.by_key.len() > 4 * editor.analysis.lines.len() + 64 {
-        *heights = Heights { width, by_key: HashMap::new() };
-    }
-    let text = &editor.doc.text;
-    let cursor = editor.doc.cursor();
-    let line_ranges = markdown::line_ranges(text);
-    // For each line, the rich block it belongs to, if any.
-    let mut block_of = vec![None; line_ranges.len()];
-    for (i, block) in editor.analysis.blocks.iter().enumerate() {
-        for slot in &mut block_of[block.lines.clone()] {
-            *slot = Some(i);
-        }
-    }
-    // And the table.
-    let mut table_of = vec![None; line_ranges.len()];
-    for (i, table) in editor.analysis.tables.iter().enumerate() {
-        for slot in &mut table_of[table.lines.clone()] {
-            *slot = Some(i);
-        }
-    }
-    let cursor_line = line_ranges.partition_point(|r| r.end < cursor);
-
-    let mut y = origin.y;
-    let mut lines = Vec::new();
-    for (n, source) in line_ranges.iter().cloned().enumerate() {
-        let info = editor.analysis.lines.get(n).copied().unwrap_or_default();
-        let active = n == cursor_line;
-        // Lines drawn as their source: the cursor's, and the markers of a panel it is in.
-        let source_shown = info.shows_source(n, cursor_line);
-        // A table shows as a grid unless the cursor is inside it. Its lines take no height; the
-        // grid hangs under the last one.
-        if let Some(t) =
-            table_of[n].map(|i| &editor.analysis.tables[i]).filter(|t| !t.lines.contains(&cursor_line))
-        {
-            let line_origin = point(origin.x, y);
-            let widget = (n + 1 == t.lines.end).then(|| {
-                let top = y + px(8.);
-                let source = &text[line_ranges[t.lines.start].start..line_ranges[t.lines.end - 1].end];
-                let key = Heights::key(source, info, false);
-                let estimate =
-                    heights.by_key.get(&key).copied().unwrap_or_else(|| table::estimate_height(t, theme));
-                let grid = (top + estimate > visible.start && top < visible.end)
-                    .then(|| table::lay_out(t, text, point(origin.x, top), width, theme, window));
-                let height = grid.as_ref().map_or(estimate, |g| g.bounds.size.height);
-                heights.by_key.insert(key, height);
-                Widget {
-                    kind: WidgetKind::Table(grid),
-                    bounds: Bounds::new(point(origin.x, top), size(width, height)),
-                    block_start: line_ranges[t.lines.start].start,
-                }
-            });
-            if let Some(w) = &widget {
-                y = w.bounds.bottom() + px(8.);
-            }
-            lines.push(LaidLine {
-                source,
-                display: DisplayLine { info, ..Default::default() },
-                text: None,
-                origin: line_origin,
-                line_height: px(0.),
-                height: px(0.),
-                widget,
-            });
-            continue;
-        }
-        let block = block_of[n].map(|i| &editor.analysis.blocks[i]);
-        // A rich block shows its picture instead of its source unless the cursor is inside it.
-        let hidden = block.is_some_and(|b| !b.lines.contains(&cursor_line));
-        let widget = block.filter(|b| n + 1 == b.lines.end).map(|b| {
-            let picture = editor.picture(b.kind, &b.source, width, theme.colors.dark);
-            let size = match &picture {
-                Ok(p) => size(px(p.width), px(p.height)),
-                Err(_) => size(width, px(theme.editor_size * 1.6)),
-            };
-            // Math is centred, as display math is; diagrams start at the left.
-            let x = if b.kind == RichKind::Math { origin.x + (width - size.width) / 2. } else { origin.x };
-            (picture, size, x, line_ranges[b.lines.start].start)
-        });
-        if hidden {
-            // An empty line at the top of where the picture goes.
-            let line_origin = point(origin.x, y);
-            let widget = widget.map(|(picture, size, x, block_start)| {
-                let bounds = Bounds::new(point(x, y + px(8.)), size);
-                Widget { kind: WidgetKind::Picture(picture), bounds, block_start }
-            });
-            if let Some(w) = &widget {
-                y = w.bounds.bottom() + px(8.);
-            }
-            lines.push(LaidLine {
-                source,
-                display: DisplayLine { info, ..Default::default() },
-                text: None,
-                origin: line_origin,
-                line_height: px(0.),
-                height: px(0.),
-                widget,
-            });
-            continue;
-        }
-
-        let font_size = px(theme.font_size(info.block));
-        let line_height = font_size * 1.6;
-        if matches!(info.block, Block::Heading(_)) && n > 0 {
-            y += font_size * 0.5; // space above headings
-        }
-        let indent = px(Theme::QUOTE_INDENT) * info.quote_depth as f32;
-        let key = Heights::key(&text[source.clone()], info, source_shown);
-        let estimate = heights.by_key.get(&key).copied().unwrap_or(line_height);
-        if !active && (y + estimate <= visible.start || y >= visible.end) {
-            let line_origin = point(origin.x + indent, y);
-            y += estimate;
-            let widget = widget.map(|(picture, size, x, block_start)| {
-                let bounds = Bounds::new(point(x, y + px(8.)), size);
-                y = bounds.bottom() + px(8.);
-                Widget { kind: WidgetKind::Picture(picture), bounds, block_start }
-            });
-            lines.push(LaidLine {
-                source,
-                display: DisplayLine { info, ..Default::default() },
-                text: None,
-                origin: line_origin,
-                line_height,
-                height: estimate,
-                widget,
-            });
-            continue;
-        }
-
-        let display = DisplayLine::build(text, n, source.clone(), &editor.analysis, source_shown);
-        let marked = if active {
-            editor.doc.marked.clone().map(|m| m.start - source.start..m.end - source.start)
-        } else {
-            None
-        };
-        let runs = text_runs(&display, info.block, marked, theme);
-        let shaped = window
-            .text_system()
-            .shape_text(
-                SharedString::from(display.text.clone()),
-                font_size,
-                &runs,
-                Some(width - indent),
-                None,
-            )
-            .ok()
-            .and_then(|mut v| if v.is_empty() { None } else { Some(v.remove(0)) })
-            .unwrap_or_default();
-        let height = if display.text.is_empty() { line_height } else { shaped.size(line_height).height };
-        heights.by_key.insert(key, height);
-        let line_origin = point(origin.x + indent, y);
-        y += height;
-        // While the block is edited, its picture previews under the source.
-        let widget = widget.map(|(picture, size, x, block_start)| {
-            let bounds = Bounds::new(point(x, y + px(8.)), size);
-            y = bounds.bottom() + px(8.);
-            Widget { kind: WidgetKind::Picture(picture), bounds, block_start }
-        });
-        lines.push(LaidLine {
-            source,
-            display,
-            text: Some(shaped),
-            origin: line_origin,
-            line_height,
-            height,
-            widget,
-        });
-    }
-    lines
-}
-
-/// GPUI text runs for a display line. `marked` (the IME composition, in display offsets on the
-/// active line) is underlined.
-fn text_runs(
-    display: &DisplayLine,
-    block: Block,
-    marked: Option<Range<usize>>,
-    theme: &Theme,
-) -> Vec<TextRun> {
-    let mut runs = Vec::new();
-    let mut at = 0;
-    for &(len, style) in &display.runs {
-        // Split at the marked range's ends so it can be underlined on its own.
-        let mut cuts = vec![at, at + len];
-        if let Some(m) = &marked {
-            cuts.extend([m.start, m.end].into_iter().filter(|c| *c > at && *c < at + len));
-        }
-        cuts.sort_unstable();
-        for pair in cuts.windows(2) {
-            let mut run = text_run(style, block, pair[1] - pair[0], theme);
-            if marked.as_ref().is_some_and(|m| m.start <= pair[0] && pair[1] <= m.end) {
-                run.underline = Some(UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(theme.colors.text_default),
-                    wavy: false,
-                });
-            }
-            runs.push(run);
-        }
-        at += len;
-    }
-    runs
-}
-
-fn text_run(style: RunStyle, block: Block, len: usize, theme: &Theme) -> TextRun {
-    let colors = &theme.colors;
-    let code = style.code || matches!(block, Block::Code | Block::Fence);
-    let mut f: Font = font(if code { theme.code_font.clone() } else { theme.editor_font.clone() });
-    if code {
-        // Code shows what was typed: `-->` stays three characters, not an arrow ligature.
-        f.features = gpui::FontFeatures::disable_ligatures();
-    }
-    if style.strong || matches!(block, Block::Heading(_)) {
-        f.weight = FontWeight::BOLD;
-    }
-    if style.emphasis {
-        f.style = FontStyle::Italic;
-    }
-    // Spoiler text and its background alike: blacked out. Light text would make a glaring block
-    // on a dark page, so a dark page uses a dim grey.
-    let spoiler = if colors.dark { colors.border_default } else { colors.text_default };
-    let color = if style.spoiler {
-        spoiler
-    } else if style.syntax || style.muted || block == Block::Fence {
-        colors.text_subtle
-    } else if style.link || style.marker {
-        colors.primary_default
-    } else {
-        colors.text_default
-    };
-    TextRun {
-        len,
-        font: f,
-        color,
-        background_color: if style.spoiler {
-            Some(spoiler)
-        } else if style.highlight {
-            Some(colors.mark())
-        } else {
-            (style.code && block != Block::Code).then_some(colors.editor_code_panel)
-        },
-        underline: (style.link || style.underline).then(|| UnderlineStyle {
-            thickness: px(1.),
-            color: Some(if style.link || style.marker {
-                colors.primary_default
-            } else {
-                colors.text_default
-            }),
-            wavy: false,
-        }),
-        strikethrough: style
-            .strikethrough
-            .then(|| StrikethroughStyle { thickness: px(1.), color: Some(colors.text_default) }),
-    }
-}
-
-// The element.
-
-struct EditorElement {
-    editor: Entity<Editor>,
-}
-
-impl Element for EditorElement {
-    type RequestLayoutState = ();
-    type PrepaintState = Rc<Layout>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        _: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        let editor = self.editor.clone();
-        // The height depends on how lines wrap at the width we are given.
-        let id = window.request_measured_layout(style, move |known, available, window, cx| {
-            let width = known.width.unwrap_or(match available.width {
-                gpui::AvailableSpace::Definite(w) => w,
-                _ => px(800.),
-            });
-            // Nothing is in view yet: this only needs the total height.
-            let theme = cx.theme().clone();
-            let lines = lay_out(editor.read(cx), Point::default(), width, px(0.)..px(0.), &theme, window);
-            let height = lines.last().map_or(px(0.), LaidLine::bottom);
-            size(width, height)
-        });
-        (id, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Rc<Layout> {
-        let view = window.content_mask().bounds;
-        let visible = view.top()..view.bottom();
-        let theme = cx.theme().clone();
-        let lines = lay_out(self.editor.read(cx), bounds.origin, bounds.size.width, visible, &theme, window);
-        Rc::new(Layout { bounds, lines })
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        layout: &mut Rc<Layout>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let colors = cx.colors().clone();
-        let editor = self.editor.read(cx);
-        let focus = editor.focus_handle.clone();
-        let selection = editor.doc.selection.clone();
-        let cursor = editor.doc.cursor();
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
-
-        // Only what is in view is painted.
-        let view = window.content_mask().bounds;
-        let in_view: Vec<&LaidLine> =
-            layout.lines.iter().filter(|l| l.bottom() > view.top() && l.origin.y < view.bottom()).collect();
-
-        // Block backgrounds: code blocks, containers, quote bars and alert edges.
-        for (i, line) in in_view.iter().copied().enumerate() {
-            let info = line.display.info;
-            let row = Bounds::new(point(bounds.left(), line.origin.y), size(bounds.size.width, line.height));
-            if matches!(info.block, Block::Code | Block::Fence) {
-                window.paint_quad(fill(row.extend_x(px(8.)), colors.editor_code_panel));
-            }
-            let panel = info.panel;
-            if let Some(p) = panel.filter(|p| p.kind == BlockKind::Container) {
-                // Rounded at the panel's ends. Inside it, a row reaches down to the next line, so
-                // no seam shows between rows.
-                let first = line.source.start == layout.line_start(p.first);
-                let last = line.source.start == layout.line_start(p.last);
-                let next_top = in_view.get(i + 1).filter(|_| !last).map_or(row.bottom(), |l| l.origin.y);
-                let row = Bounds::from_corners(row.origin, point(row.right(), next_top.max(row.bottom())));
-                let r = px(6.);
-                let corners = gpui::Corners {
-                    top_left: if first { r } else { px(0.) },
-                    top_right: if first { r } else { px(0.) },
-                    bottom_left: if last { r } else { px(0.) },
-                    bottom_right: if last { r } else { px(0.) },
-                };
-                window.paint_quad(
-                    fill(row.extend_x(px(12.)), colors.container(p.variant)).corner_radii(corners),
-                );
-            }
-            for depth in 0..info.quote_depth {
-                let x = bounds.left() + px(Theme::QUOTE_INDENT) * depth as f32;
-                // An alert's edge replaces its quote bar, as on hackmd.io.
-                let (width, color) = match panel {
-                    Some(p) if depth == 0 && p.kind == BlockKind::Alert => (px(4.), colors.alert(p.variant)),
-                    _ => (px(3.), colors.border_default),
-                };
-                window
-                    .paint_quad(fill(Bounds::new(point(x, line.origin.y), size(width, line.height)), color));
-            }
-        }
-
-        // Selection: one rectangle per visual row it covers.
-        if !selection.is_empty() {
-            for line in in_view.iter().copied().filter(|l| {
-                l.text.is_some() && l.source.start <= selection.end && selection.start <= l.source.end
-            }) {
-                let a = selection.start.max(line.source.start);
-                let b = selection.end.min(line.source.end);
-                let (Some((pa, lh)), Some((pb, _))) = (layout.caret(a), layout.caret(b)) else { continue };
-                let right = if selection.end > line.source.end { bounds.right() } else { pb.x };
-                let mut y = pa.y;
-                while y <= pb.y {
-                    let x0 = if y == pa.y { pa.x } else { line.origin.x };
-                    let x1 = if y == pb.y { right } else { bounds.right() };
-                    window.paint_quad(fill(
-                        Bounds::from_corners(point(x0, y), point(x1.max(x0 + px(4.)), y + lh)),
-                        colors.selection(),
-                    ));
-                    y += lh;
-                }
-            }
-        }
-
-        for line in &in_view {
-            if let Some(text) = &line.text {
-                let _ =
-                    text.paint_background(line.origin, line.line_height, TextAlign::Left, None, window, cx);
-                let _ = text.paint(line.origin, line.line_height, TextAlign::Left, None, window, cx);
-            }
-        }
-
-        for widget in in_view.iter().filter_map(|l| l.widget.as_ref()) {
-            paint_widget(widget, window, cx);
-        }
-
-        if focus.is_focused(window)
-            && let Some((p, lh)) = layout.caret(cursor)
-        {
-            window.paint_quad(fill(Bounds::new(p, size(px(2.), lh)), colors.primary_default));
-        }
-
-        let layout = layout.clone();
-        self.editor.update(cx, |editor, _| editor.layout = Some(layout));
-    }
-}
-
-/// Draw a rich block's picture, or its error message in red.
-fn paint_widget(widget: &Widget, window: &mut Window, cx: &mut App) {
-    let theme = cx.theme().clone();
-    let picture = match &widget.kind {
-        WidgetKind::Picture(picture) => picture,
-        WidgetKind::Table(grid) => {
-            if let Some(grid) = grid {
-                grid.paint(window, cx);
-            }
-            return;
-        }
-    };
-    match picture {
-        Ok(picture) => {
-            let corners = gpui::Corners::default();
-            let _ =
-                window.paint_image(widget.bounds, widget.bounds, corners, picture.image.clone(), 0, false);
-        }
-        Err(message) => {
-            let run = TextRun {
-                color: theme.colors.destructive_default,
-                ..text_run(RunStyle::default(), Block::Paragraph, 0, &theme)
-            };
-            let text = SharedString::from(format!("Cannot draw this block: {message}"));
-            let run = TextRun { len: text.len(), ..run };
-            let line = window.text_system().shape_line(text, px(theme.editor_size * 0.875), &[run], None);
-            let _ = line.paint(
-                widget.bounds.origin,
-                widget.bounds.size.height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        }
-    }
-}
-
-trait ExtendX {
-    fn extend_x(self, by: Pixels) -> Self;
-}
-
-impl ExtendX for Bounds<Pixels> {
-    /// Grow left and right by `by`, so code blocks get a little padding.
-    fn extend_x(mut self, by: Pixels) -> Self {
-        self.origin.x -= by;
-        self.size.width += by * 2.;
-        self
     }
 }

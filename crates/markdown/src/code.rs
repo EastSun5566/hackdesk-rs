@@ -1,10 +1,13 @@
 //! Fenced code blocks: the languages fences name and the blocks of a note.
 
 mod fences;
+mod highlight;
 mod languages;
 mod languages_table;
 
+pub(crate) use fences::code_fence;
 pub use fences::{CodeFence, LineNumbers, LineRole, code_fence_lines, code_fences};
+pub use highlight::{Highlighter, Token};
 pub use languages::{
     FenceInfo, Language, Numbering, fence_label, fence_language, find_language, parse_fence_info,
 };

@@ -1,0 +1,271 @@
+//! The element that lays out a note and paints it, back to front: panels, the line with the
+//! cursor, bars, the selection, text, widgets, the cursor.
+
+use super::layout::{LaidLine, Layout, Widget, WidgetKind};
+use super::style::{LineStyle, PANEL_RADIUS};
+use super::{Editor, atoms};
+use crate::markdown::Block;
+use crate::theme::{ActiveTheme, Theme};
+use gpui::{
+    App, Bounds, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, Style, TextAlign, Window,
+    fill, point, px, relative, size,
+};
+use std::ops::Range;
+use std::rc::Rc;
+
+/// How close to the edge of the view the cursor may get.
+const CURSOR_MARGIN: Pixels = px(5.);
+
+pub(super) struct EditorElement {
+    pub editor: Entity<Editor>,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = (Rc<Layout>, Vec<Hitbox>);
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        let editor = self.editor.clone();
+        // The height depends on how lines wrap at the width we are given.
+        let id = window.request_measured_layout(style, move |known, available, window, cx| {
+            let width = known.width.unwrap_or(match available.width {
+                gpui::AvailableSpace::Definite(w) => w,
+                _ => px(800.),
+            });
+            // Nothing is in view yet: this only needs the total height.
+            let theme = cx.theme().clone();
+            Layout::new(editor.read(cx), Point::default(), width, px(0.)..px(0.), &theme, window).bounds.size
+        });
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let view = window.content_mask().bounds;
+        let visible = view.top()..view.bottom();
+        let theme = cx.theme().clone();
+        let follow = self.editor.update(cx, |editor, _| std::mem::take(&mut editor.follow_cursor));
+        let editor = self.editor.read(cx);
+        let width = bounds.size.width;
+        let mut layout = Layout::new(editor, bounds.origin, width, visible.clone(), &theme, window);
+        // Scrolls the least that brings the cursor into view.
+        if follow && let Some((caret, height)) = layout.caret(editor.doc.cursor()) {
+            let above = caret.y - CURSOR_MARGIN - visible.start;
+            let below = caret.y + height + CURSOR_MARGIN - visible.end;
+            let by = if above < px(0.) { above } else { below.max(px(0.)) };
+            if by != px(0.) && visible.start < visible.end {
+                let offset = editor.scroll.offset();
+                editor.scroll.set_offset(point(offset.x, (offset.y - by).min(px(0.))));
+                let origin = bounds.origin - point(px(0.), by);
+                layout = Layout::new(editor, origin, width, visible, &theme, window);
+            }
+        }
+        let atoms =
+            layout.lines.iter().filter_map(|l| l.shaped.as_ref()).flat_map(|s| s.text.atoms(s.origin));
+        let hitboxes = atoms
+            .filter(|a| atoms::clickable(a.atom))
+            .map(|a| window.insert_hitbox(a.bounds, HitboxBehavior::Normal))
+            .collect();
+        (Rc::new(layout), hitboxes)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        (layout, hitboxes): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let theme = cx.theme().clone();
+        let colors = &theme.colors;
+        let editor = self.editor.read(cx);
+        let focus = editor.focus_handle.clone();
+        let selection = editor.doc.selection.clone();
+        let cursor = editor.doc.cursor();
+        let focused = focus.is_focused(window);
+        window.handle_input(&focus, ElementInputHandler::new(layout.bounds, self.editor.clone()), cx);
+        for hitbox in hitboxes.iter() {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
+
+        // Only what is in view is painted.
+        let view = window.content_mask().bounds;
+        let in_view: Vec<&LaidLine> =
+            layout.lines.iter().filter(|l| l.bottom() > view.top() && l.top < view.bottom()).collect();
+        let column = layout.bounds.left()..layout.bounds.right();
+
+        for (span, color, corners) in panels(&in_view) {
+            let bounds = Bounds::from_corners(point(column.start, span.start), point(column.end, span.end));
+            window.paint_quad(fill(bounds, color).corner_radii(corners));
+        }
+        let cursor_line =
+            in_view.iter().find(|l| focused && l.source.start <= cursor && cursor <= l.source.end);
+        if let Some(line) = cursor_line
+            && let Some(shaped) = &line.shaped
+            && let Some(color) = shaped.style.active_fill(&line.info, colors)
+        {
+            let bounds =
+                Bounds::new(point(column.start, line.top), size(column.end - column.start, line.height));
+            window.paint_quad(fill(bounds, color).corner_radii(corners(shaped.style.rounded)));
+        }
+        for (span, width, color) in bars(&in_view) {
+            let bounds = Bounds::new(point(column.start, span.start), size(width, span.end - span.start));
+            window.paint_quad(fill(bounds, color));
+        }
+        if !selection.is_empty() {
+            for bounds in selected(layout, &selection, view) {
+                window.paint_quad(fill(bounds, colors.selection()));
+            }
+        }
+
+        let pointer = window.mouse_position();
+        for line in &in_view {
+            if let Some(shaped) = &line.shaped {
+                if line.info.block == Block::Rule && !line.shown {
+                    let y = line.top + line.height / 2.;
+                    let rule = Bounds::new(point(column.start, y), size(column.end - column.start, px(1.)));
+                    window.paint_quad(fill(rule, colors.border_default));
+                }
+                if let Some((number, right)) = shaped.style.number {
+                    let LineStyle { size, font, .. } = &shaped.style;
+                    let ink = colors.text_subtle.opacity(0.7);
+                    let at = (column.start + right, shaped.origin.y + shaped.text.baseline());
+                    let text = number.to_string();
+                    atoms::text_at(text, font, *size, ink, TextAlign::Right, at, window, cx);
+                }
+                shaped.text.paint(shaped.origin, window, cx);
+                for atom in shaped.text.atoms(shaped.origin) {
+                    let hovered = atom.bounds.contains(&pointer);
+                    atoms::paint(&atom, &shaped.style, hovered, &theme, window, cx);
+                }
+            }
+            if let Some(widget) = &line.widget {
+                paint_widget(widget, &theme, window, cx);
+            }
+        }
+
+        if focused && let Some((p, height)) = layout.caret(cursor) {
+            window.paint_quad(fill(Bounds::new(p, size(px(1.2), height)), colors.primary_default));
+        }
+
+        let layout = layout.clone();
+        self.editor.update(cx, |editor, _| editor.layout = Some(layout));
+    }
+}
+
+fn corners((top, bottom): (bool, bool)) -> Corners<Pixels> {
+    let radius = |rounded: bool| if rounded { PANEL_RADIUS } else { px(0.) };
+    Corners {
+        top_left: radius(top),
+        top_right: radius(top),
+        bottom_left: radius(bottom),
+        bottom_right: radius(bottom),
+    }
+}
+
+/// The fills behind lines. Lines of one panel share one fill, so no seam shows between them.
+fn panels(lines: &[&LaidLine]) -> Vec<(Range<Pixels>, Hsla, Corners<Pixels>)> {
+    let mut panels: Vec<(Range<Pixels>, Hsla, (bool, bool))> = Vec::new();
+    for line in lines {
+        let Some((style, color)) = line.shaped.as_ref().and_then(|s| Some((&s.style, s.style.fill?))) else {
+            continue;
+        };
+        let bottom = line.top + line.height;
+        match panels.last_mut() {
+            Some((span, fill, (_, ended)))
+                if *fill == color && !*ended && !style.rounded.0 && line.top - span.end < px(0.5) =>
+            {
+                span.end = bottom;
+                *ended = style.rounded.1;
+            }
+            _ => panels.push((line.top..bottom, color, style.rounded)),
+        }
+    }
+    panels.into_iter().map(|(span, color, rounded)| (span, color, corners(rounded))).collect()
+}
+
+/// The bars at the left edge of quotes and alerts, each in one piece.
+fn bars(lines: &[&LaidLine]) -> Vec<(Range<Pixels>, Pixels, Hsla)> {
+    let mut bars: Vec<(Range<Pixels>, Pixels, Hsla)> = Vec::new();
+    for line in lines {
+        let Some((width, color)) = line.shaped.as_ref().and_then(|s| s.style.bar) else { continue };
+        let bottom = line.top + line.height;
+        match bars.last_mut() {
+            Some((span, w, c)) if (*w, *c) == (width, color) && line.top - span.end < px(0.5) => {
+                span.end = bottom;
+            }
+            _ => bars.push((line.top..bottom, width, color)),
+        }
+    }
+    bars
+}
+
+/// The rectangles of the selection: the rest of the row it starts on, whole rows, and the start of
+/// the row it ends on.
+fn selected(layout: &Layout, selection: &Range<usize>, view: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let (left, right) = (layout.bounds.left(), layout.bounds.right());
+    // An end out of view is above or below everything in it.
+    let first = layout.lines.iter().find(|l| l.bottom() > view.top()).map_or(0, |l| l.source.start);
+    let place = |offset: usize| {
+        layout.caret(offset).unwrap_or_else(|| {
+            let y = if offset < first { view.top() } else { view.bottom() };
+            (point(left, y), px(0.))
+        })
+    };
+    let ((from, from_height), (to, to_height)) = (place(selection.start), place(selection.end));
+    if (from.y - to.y).abs() < px(1.) {
+        return vec![Bounds::from_corners(from, point(to.x, to.y + to_height))];
+    }
+    let middle = from.y + from_height;
+    vec![
+        Bounds::from_corners(from, point(right, middle)),
+        Bounds::from_corners(point(left, middle), point(right, to.y.max(middle))),
+        Bounds::from_corners(point(left, to.y), point(to.x, to.y + to_height)),
+    ]
+}
+
+/// Draws a table or a block's picture, or why there is no picture.
+fn paint_widget(widget: &Widget, theme: &Theme, window: &mut Window, cx: &mut App) {
+    let bounds = widget.bounds;
+    match &widget.kind {
+        WidgetKind::Table(Some(grid)) => grid.paint(window, cx),
+        WidgetKind::Table(None) => {}
+        WidgetKind::Picture(Ok(picture)) => {
+            let _ = window.paint_image(bounds, bounds, Corners::default(), picture.image.clone(), 0, false);
+        }
+        WidgetKind::Picture(Err(message)) => {
+            let style = LineStyle::body(theme);
+            let text = format!("Cannot draw this block: {message}");
+            let at = (bounds.left(), bounds.top() + bounds.size.height * 0.7);
+            let ink = theme.colors.destructive_default;
+            atoms::text_at(text, &style.font, style.size * 0.875, ink, TextAlign::Left, at, window, cx);
+        }
+    }
+}

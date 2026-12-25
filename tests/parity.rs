@@ -7,7 +7,10 @@
 mod common;
 
 use common::{click, hover, press, redraw, text_system};
-use gpui::{AppContext, Focusable, HeadlessAppContext, MouseButton, WindowHandle, px, size};
+use gpui::{
+    AppContext, Focusable, HeadlessAppContext, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
+    WindowHandle, point, px, size,
+};
 use hackdesk_rs::assets::Assets;
 use hackdesk_rs::keymap::{Platform, set_platform};
 use hackdesk_rs::workbench::Workbench;
@@ -53,7 +56,7 @@ struct Shots {
 }
 
 impl Shots {
-    fn open(home: &Path, mode: &'static str) -> Self {
+    fn open(home: &Path, mode: &'static str, height: f32) -> Self {
         let folder = home.join("Studio notes");
         // November 20, 2026.
         let changed = UNIX_EPOCH + Duration::from_secs(1_795_132_800);
@@ -79,7 +82,7 @@ impl Shots {
         cx.update(|cx| set_platform(Platform::Mac, cx));
         cx.update(hackdesk_rs::init);
         let window = cx
-            .open_window(size(px(1440.), px(900.)), |window, cx| {
+            .open_window(size(px(1440.), px(height)), |window, cx| {
                 let workbench = cx.new(|cx| Workbench::new(home, None, cx));
                 window.focus(&workbench.focus_handle(cx), cx);
                 workbench
@@ -101,6 +104,17 @@ impl Shots {
         press(&mut self.cx, self.window, keys);
     }
 
+    fn scroll(&mut self, (x, y): (f32, f32), by: f32) {
+        let event = ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-by))),
+            ..Default::default()
+        };
+        let event = PlatformInput::Scroll(event);
+        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        redraw(&mut self.cx, self.window);
+    }
+
     /// Draws the window with the pointer at `pointer`, and saves it.
     fn save(&mut self, name: &str, pointer: (f32, f32)) {
         hover(&mut self.cx, self.window, pointer);
@@ -115,7 +129,7 @@ impl Shots {
 fn walk(mode: &'static str) {
     const AWAY: (f32, f32) = (700., 890.);
     let home = tempfile::tempdir().unwrap();
-    let mut shots = Shots::open(home.path(), mode);
+    let mut shots = Shots::open(home.path(), mode, 900.);
     let titles = |shots: &mut Shots| {
         let window = shots.window;
         shots.cx.update(|app| window.read(app).unwrap().desk.titles())
@@ -157,6 +171,33 @@ fn walk(mode: &'static str) {
     shots.save("15-split", AWAY);
     shots.press("cmd-j");
     shots.save("16-leader", AWAY);
+}
+
+/// The note HackDesk checks its editor with, in a tall window, one screen after the other.
+fn render_preview(mode: &'static str) {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("Studio notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in ["Render Preview.md", "photo.svg"] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/render-preview").join(file);
+        std::fs::copy(fixture, folder.join(file)).unwrap();
+    }
+    let mut shots = Shots::open(home.path(), mode, 2300.);
+    shots.click((150., 148.), 2);
+    for screen in ["preview-0", "preview-1", "preview-2", "preview-3"] {
+        shots.save(screen, (700., 2290.));
+        shots.scroll((900., 1000.), 2100.);
+    }
+}
+
+#[test]
+fn render_preview_light() {
+    render_preview("light");
+}
+
+#[test]
+fn render_preview_dark() {
+    render_preview("dark");
 }
 
 #[test]

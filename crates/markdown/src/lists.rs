@@ -12,8 +12,10 @@ pub struct OrderedMarker {
     pub line: usize,
     /// The marker in the note, like `1.`, as byte offsets in the whole text.
     pub range: Range<usize>,
-    /// The number it renders as, with its delimiter: `2.` for the second `1.`.
-    pub display: String,
+    /// The number it renders as: 2 for the second `1.`.
+    pub value: u64,
+    /// `.` or `)`.
+    pub delimiter: char,
     /// Indent columns, a tab counting 4.
     pub indent: usize,
     /// Nesting level: two columns of indent each.
@@ -65,7 +67,8 @@ pub fn ordered_markers(text: &str) -> Vec<OrderedMarker> {
         markers.push(OrderedMarker {
             line: index + 1,
             range: from..from + digits.len() + 1,
-            display: format!("{value}{delimiter}"),
+            value,
+            delimiter,
             indent: columns,
             depth,
         });
@@ -73,7 +76,7 @@ pub fn ordered_markers(text: &str) -> Vec<OrderedMarker> {
     markers
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BulletStyle {
     Disc,
     Circle,
@@ -90,7 +93,10 @@ mod tests {
     use super::*;
 
     fn displays(lines: &[&str]) -> Vec<String> {
-        ordered_markers(&lines.join("\n")).into_iter().map(|m| m.display).collect()
+        ordered_markers(&lines.join("\n"))
+            .into_iter()
+            .map(|m| format!("{}{}", m.value, m.delimiter))
+            .collect()
     }
 
     // list-markers.test.ts: "renders repeated one markers as sequential display numbers"
@@ -154,7 +160,10 @@ mod tests {
         let markers = ordered_markers("a\n\n\t3) x");
         assert_eq!(markers.len(), 1);
         let m = &markers[0];
-        assert_eq!((m.line, m.range.clone(), m.display.as_str(), m.indent, m.depth), (3, 4..6, "3)", 4, 2));
+        assert_eq!(
+            (m.line, m.range.clone(), m.value, m.delimiter, m.indent, m.depth),
+            (3, 4..6, 3, ')', 4, 2)
+        );
         assert!(ordered_markers("1.x\n1.").is_empty());
     }
 }

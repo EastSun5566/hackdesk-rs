@@ -2,7 +2,8 @@
 //!
 //! On the line with the cursor (the "active" line), the source is shown as typed, with its
 //! Markdown punctuation dimmed. On every other line the punctuation found by the analysis is
-//! hidden, or replaced (`-` becomes `•`).
+//! hidden, or replaced: `-` by a bullet, `[x]` by a checkbox. Those are [`Atom`]s, things the
+//! editor draws itself; each is one [`ATOM`] character in the text.
 //!
 //! Because the drawn text differs from the source, every `DisplayLine` keeps a list of `Piece`s
 //! that map source bytes to display bytes. The editor uses it both ways:
@@ -13,36 +14,69 @@
 //! All offsets here are byte offsets relative to the start of the line.
 
 use crate::hfm::MarkKind;
-use crate::{Analysis, Inline, LineInfo};
+use crate::{Active, Analysis, Atom, Inline, LineInfo, Replacement};
 use std::ops::Range;
 
-/// The look of a run of display text. `editor.rs` turns it into a GPUI `TextRun`.
+/// The character that stands for an [`Atom`] in the drawn text.
+pub const ATOM: &str = "\u{fffc}";
+
+/// The look of a run of display text. `src/editor` turns it into a font, a size and colours.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     pub strong: bool,
+    /// Between normal and `strong`: a table's header, a spoiler's summary.
+    pub semibold: bool,
     pub emphasis: bool,
     pub strikethrough: bool,
     pub code: bool,
     pub link: bool,
-    pub marker: bool,
+    /// The accent colour: footnotes, references, bare addresses.
+    pub accent: bool,
     /// Markdown punctuation shown on the active line.
     pub syntax: bool,
     /// `==mark==`: a highlighter's background.
     pub highlight: bool,
-    /// `++insert++`, `<u>`.
+    /// `<u>`.
     pub underline: bool,
+    /// `++insert++`, underlined in the success colour.
+    pub insert: bool,
+    /// `<abbr>`, underlined with dots.
+    pub abbr: bool,
     /// Text that is metadata rather than content: raw HTML tags, fence and container options.
     pub muted: bool,
     /// `||spoiler||` away from the cursor: blacked out, as hackmd.io does.
     pub spoiler: bool,
+    /// `<kbd>`: a key cap.
+    pub kbd: bool,
+    /// Inline math that is not drawn as a formula: its source.
+    pub math: bool,
+    pub size: Size,
+    /// An alert's title, in the colour of this alert.
+    pub alert: Option<&'static str>,
+    /// Colours of a `<span style>`, as 0xRRGGBB.
+    pub color: Option<u32>,
+    pub background: Option<u32>,
+    pub atom: Option<Atom>,
 }
 
-/// A stretch of the source and the display text it became. Kept text has equal lengths, hidden
-/// text has an empty `display`, replaced text has a `display` of another length.
+/// A run's size and place against the text around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Size {
+    #[default]
+    Normal,
+    /// `<small>`, a metadata tag, the `↵` for `<br>`.
+    Small,
+    Sub,
+    Super,
+}
+
+/// A stretch of the source and the display text it became: the same text when `kept`, else nothing
+/// or its replacement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub source: Range<usize>,
     pub display: Range<usize>,
+    pub kept: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,20 +89,46 @@ pub struct DisplayLine {
 }
 
 impl DisplayLine {
-    /// Build the display line for source line `line` (absolute byte range in `source`).
-    pub fn build(source: &str, n: usize, line: Range<usize>, analysis: &Analysis, active: bool) -> Self {
+    /// Build the display line for source line `line` (absolute byte range in `source`). With no
+    /// `active`, no cursor reveals any source.
+    pub fn build(
+        source: &str,
+        n: usize,
+        line: Range<usize>,
+        analysis: &Analysis,
+        active: Option<&Active>,
+    ) -> Self {
         let text = &source[line.clone()];
         let info = analysis.lines[n];
+        let shown = info.shows_source(n, active);
         let local = |r: &Range<usize>| r.start.max(line.start) - line.start..r.end.min(line.end) - line.start;
 
         // Syntax on this line, merged where ranges overlap. Touching ranges stay apart, so a
         // replacement next to hidden syntax (`> ` then `[!TIP]`) is still drawn.
-        let mut syntax: Vec<(Range<usize>, Option<&'static str>)> = Vec::new();
+        struct Part {
+            range: Range<usize>,
+            replace: Option<Replacement>,
+            shown: bool,
+        }
+        let mut syntax: Vec<Part> = Vec::new();
         for s in analysis.syntax_on(n) {
-            let r = local(&s.range);
+            let range = local(&s.range);
+            let shown = match s.link.map(|i| &analysis.links[i as usize].range) {
+                Some(link) => {
+                    let one_line = line.start <= link.start && link.end <= line.end;
+                    !one_line || active.is_some_and(|a| a.touches(link))
+                }
+                None => shown,
+            };
+            // An arrow after a link stands for no source: it is there or it is not.
+            if range.is_empty() && shown {
+                continue;
+            }
             match syntax.last_mut() {
-                Some((last, _)) if r.start < last.end => last.end = last.end.max(r.end),
-                _ => syntax.push((r, s.replace)),
+                Some(last) if range.start < last.range.end => {
+                    last.range.end = last.range.end.max(range.end);
+                }
+                _ => syntax.push(Part { range, replace: s.replace, shown }),
             }
         }
         let spans: Vec<(Range<usize>, Inline)> =
@@ -78,21 +138,21 @@ impl DisplayLine {
         enum Kind {
             Keep { syntax: bool },
             Hide,
-            Replace(&'static str),
+            Replace(Replacement),
         }
         let mut parts: Vec<(Range<usize>, Kind)> = Vec::new();
         let mut at = 0;
-        for (range, replace) in &syntax {
-            if at < range.start {
-                parts.push((at..range.start, Kind::Keep { syntax: false }));
+        for part in syntax {
+            if at < part.range.start {
+                parts.push((at..part.range.start, Kind::Keep { syntax: false }));
             }
-            let kind = match (active, replace) {
+            at = part.range.end;
+            let kind = match (part.shown, part.replace) {
                 (true, _) => Kind::Keep { syntax: true },
                 (false, Some(r)) => Kind::Replace(r),
                 (false, None) => Kind::Hide,
             };
-            parts.push((range.clone(), kind));
-            at = range.end;
+            parts.push((part.range, kind));
         }
         if at < text.len() {
             parts.push((at..text.len(), Kind::Keep { syntax: false }));
@@ -106,24 +166,41 @@ impl DisplayLine {
         let mut out = DisplayLine { info, ..Default::default() };
         for (range, kind) in parts {
             let start = out.text.len();
+            let kept = matches!(kind, Kind::Keep { .. });
             match kind {
                 Kind::Keep { syntax } => {
                     let mut a = range.start;
                     for b in
                         cuts.iter().copied().filter(|c| *c > range.start && *c < range.end).chain([range.end])
                     {
-                        let mut style = style_at(&spans, a, active);
+                        let mut style = style_at(&spans, a, shown);
                         style.syntax = syntax;
                         out.push(&text[a..b], style);
                         a = b;
                     }
                 }
                 Kind::Hide => {}
-                Kind::Replace(with) => out.push(with, Style { marker: true, ..Default::default() }),
+                Kind::Replace(with) => out.push_replacement(with),
             }
-            out.pieces.push(Piece { source: range, display: start..out.text.len() });
+            out.pieces.push(Piece { source: range, display: start..out.text.len(), kept });
         }
         out
+    }
+
+    fn push_replacement(&mut self, with: Replacement) {
+        let atom = |atom| Style { atom: Some(atom), ..Default::default() };
+        match with {
+            Replacement::Text(text) => self.push(text, Style::default()),
+            Replacement::Atom(kind) => self.push(ATOM, atom(kind)),
+            Replacement::AlertTitle(variant) => {
+                self.push(ATOM, atom(Atom::AlertIcon(variant)));
+                self.push(alert_title(variant), Style { alert: Some(variant), ..Default::default() });
+            }
+            Replacement::Details { open } => {
+                self.push(ATOM, atom(Atom::Disclosure { open }));
+                self.push("Details", Style { semibold: true, ..Default::default() });
+            }
+        }
     }
 
     pub(crate) fn push(&mut self, text: &str, style: Style) {
@@ -141,7 +218,7 @@ impl DisplayLine {
     /// display position where it would have been.
     pub fn to_display(&self, source: usize) -> usize {
         for p in &self.pieces {
-            if p.is_kept() && p.source.start <= source && source <= p.source.end {
+            if p.kept && p.source.start <= source && source <= p.source.end {
                 return p.display.start + (source - p.source.start);
             }
             if p.source.start <= source && source < p.source.end {
@@ -155,7 +232,7 @@ impl DisplayLine {
     /// The source offset for display offset `display` (from a click).
     pub fn to_source(&self, display: usize) -> usize {
         for p in &self.pieces {
-            if p.is_kept() && p.display.start <= display && display <= p.display.end {
+            if p.kept && p.display.start <= display && display <= p.display.end {
                 return p.source.start + (display - p.display.start);
             }
             if !p.display.is_empty() && p.display.start <= display && display <= p.display.end {
@@ -167,9 +244,14 @@ impl DisplayLine {
     }
 }
 
-impl Piece {
-    fn is_kept(&self) -> bool {
-        self.display.len() == self.source.len()
+/// An alert's default title, as hackmd.io shows it.
+fn alert_title(variant: &str) -> &'static str {
+    match variant {
+        "tip" => "Tip",
+        "important" => "Important",
+        "warning" => "Warning",
+        "caution" => "Caution",
+        _ => "Note",
     }
 }
 
@@ -182,31 +264,45 @@ fn style_at(spans: &[(Range<usize>, Inline)], at: usize, active: bool) -> Style 
             Inline::Strikethrough => s.strikethrough = true,
             Inline::Code => s.code = true,
             Inline::Link => s.link = true,
-            Inline::ListMarker => s.marker = true,
+            Inline::Address => s.link = true,
+            Inline::AlertTitle(variant) if !active => s.alert = Some(variant),
+            Inline::AlertTitle(_) => {}
+            Inline::Tag if active => s.muted = true,
+            Inline::Tag => (s.muted, s.size) = (true, Size::Small),
+            Inline::FrontMatterKey => s.muted = true,
+            Inline::FrontMatterComment => (s.muted, s.emphasis) = (true, true),
+            Inline::Color(color) => s.color = Some(*color),
+            Inline::Background(color) => s.background = Some(*color),
             Inline::Hfm(kind) => apply_mark(&mut s, *kind, active),
         }
     }
     s
 }
 
-/// How a HackMD mark looks, following HackDesk's editor theme. Size and baseline changes
-/// (sub- and superscript, `<small>`) are left out: a line is shaped at one size.
+/// How a HackMD mark looks, following HackDesk's editor theme.
 fn apply_mark(s: &mut Style, kind: MarkKind, active: bool) {
     use MarkKind::*;
     match kind {
         Mark => s.highlight = true,
-        Insert | HtmlU => s.underline = true,
-        Strong | HtmlSummary => s.strong = true,
+        Insert => s.insert = true,
+        HtmlU => s.underline = true,
+        Strong => s.strong = true,
+        HtmlSummary => s.semibold = true,
         Emphasis => s.emphasis = true,
         Strike => s.strikethrough = true,
-        HtmlKbd => s.code = true,
+        HtmlKbd => s.kbd = true,
+        HtmlAbbr => s.abbr = true,
+        HtmlSmall => s.size = Size::Small,
+        Subscript => s.size = Size::Sub,
+        Superscript => s.size = Size::Super,
         RawHtml => (s.code, s.muted) = (true, true),
-        InlineMath => (s.marker, s.emphasis, s.underline) = (true, true, true),
+        InlineMath => (s.math, s.emphasis) = (true, true),
+        Autolink => s.link = true,
         Ruby | FootnoteRef | FootnoteDef | AbbrDef | ReferenceDef | ReferenceLink | InlineFootnote
-        | Autolink | DefinitionLine => s.marker = true,
+        | DefinitionLine => s.accent = true,
         FenceMeta | ContainerMeta => (s.muted, s.emphasis) = (true, true),
         InlineSpoiler => s.spoiler = !active,
-        Subscript | Superscript | Emoji | HtmlAbbr | HtmlQ | HtmlSmall | HtmlSpan => {}
+        Emoji | HtmlQ | HtmlSpan => {}
     }
 }
 
@@ -218,7 +314,8 @@ mod tests {
     fn line(text: &str, n: usize, active: bool) -> DisplayLine {
         let a = analyze(text);
         let r = line_ranges(text)[n].clone();
-        DisplayLine::build(text, n, r, &a, active)
+        let active = active.then(|| Active::new(r.start..r.start, &line_ranges(text)));
+        DisplayLine::build(text, n, r, &a, active.as_ref())
     }
 
     #[test]
@@ -253,11 +350,11 @@ mod tests {
     #[test]
     fn headings_link_and_bullets() {
         assert_eq!(line("## Title", 0, false).text, "Title");
-        assert_eq!(line("see [HackMD](https://hackmd.io).", 0, false).text, "see HackMD.");
+        assert_eq!(line("see [HackMD](https://hackmd.io).", 0, false).text, format!("see HackMD{ATOM}."));
         let bullet = line("- item", 0, false);
-        assert_eq!(bullet.text, "• item");
+        assert_eq!(bullet.text, format!("{ATOM}item"));
         // A click right after the bullet lands after the `- ` source marker.
-        assert_eq!(bullet.to_source("• ".len()), 2);
+        assert_eq!(bullet.to_source(ATOM.len()), 2);
     }
 
     #[test]
@@ -295,10 +392,10 @@ mod tests {
     fn hackmd_delimiters_hide_away_from_the_cursor() {
         let text = "==hi== ++in++ <kbd>K</kbd> a<br>b";
         let d = line(text, 0, false);
-        assert_eq!(d.text, "hi in K a↵b");
+        assert_eq!(d.text, format!("hi in K a{ATOM}b"));
         assert!(style_of(&d, "hi").highlight);
-        assert!(style_of(&d, "in").underline);
-        assert!(style_of(&d, "K").code);
+        assert!(style_of(&d, "in").insert);
+        assert!(style_of(&d, "K").kbd);
         let d = line(text, 0, true);
         assert_eq!(d.text, text);
         assert!(style_of(&d, "<kbd>").muted);
@@ -321,10 +418,9 @@ mod tests {
     #[test]
     fn hackmd_marks_take_the_theme_colours() {
         let d = line("see https://hackmd.io and $x$", 0, false);
-        assert!(style_of(&d, "https").marker);
-        assert!(!style_of(&d, "https").link);
+        assert!(style_of(&d, "https").link);
         let math = style_of(&d, "x");
-        assert!(math.marker && math.emphasis && math.underline);
+        assert!(math.math && math.emphasis);
     }
 
     #[test]
@@ -342,8 +438,8 @@ mod tests {
 
     #[test]
     fn an_alert_marker_becomes_its_title() {
-        assert_eq!(line("> [!TIP]\n> text", 0, false).text, "Tip");
-        assert_eq!(line("> [!warning] Mind it\n> text", 0, false).text, "Mind it");
+        assert_eq!(line("> [!TIP]\n> text", 0, false).text, format!("{ATOM}Tip"));
+        assert_eq!(line("> [!warning] Mind it\n> text", 0, false).text, format!("{ATOM}Mind it"));
         assert_eq!(line("> [!TIP]\n> text", 0, true).text, "> [!TIP]");
     }
 
@@ -353,9 +449,12 @@ mod tests {
         assert_eq!(line(text, 0, false).text, "");
         assert_eq!(line(text, 2, false).text, "");
         assert_eq!(line(":::info\nbody", 0, false).text, ":::info");
-        assert_eq!(line(":::spoiler Answer\nbody\n:::", 0, false).text, "▸ Answer");
-        assert_eq!(line(":::spoiler Answer {state=\"open\"}\nbody\n:::", 0, false).text, "▾ Answer");
-        assert_eq!(line(":::spoiler\nbody\n:::", 0, false).text, "▸ Details");
+        assert_eq!(line(":::spoiler Answer\nbody\n:::", 0, false).text, format!("{ATOM}Answer"));
+        assert_eq!(
+            line(":::spoiler Answer {state=\"open\"}\nbody\n:::", 0, false).text,
+            format!("{ATOM}Answer")
+        );
+        assert_eq!(line(":::spoiler\nbody\n:::", 0, false).text, format!("{ATOM}Details"));
     }
 
     #[test]
@@ -369,13 +468,105 @@ mod tests {
         assert!(analyze("| a | b |\n| --- | --- |\n| 1 | 2 |").lines.iter().all(|l| l.panel.is_none()));
     }
 
+    /// Which lines of `text` show their source with the cursor on line `cursor`.
+    fn revealed(text: &str, cursor: usize) -> Vec<usize> {
+        let ranges = line_ranges(text);
+        let at = ranges[cursor].start;
+        let active = Active::new(at..at, &ranges);
+        let a = analyze(text);
+        (0..a.lines.len()).filter(|&n| a.lines[n].shows_source(n, Some(&active))).collect()
+    }
+
     #[test]
-    fn a_panels_markers_show_while_the_cursor_is_in_it() {
-        let a = analyze(":::info\nbody\n:::\nafter");
-        let shows = |n: usize, cursor: usize| a.lines[n].shows_source(n, cursor);
-        // The cursor on "body" reveals the opener and closer, not other lines.
-        assert!(shows(0, 1) && shows(2, 1) && shows(1, 1));
-        assert!(!shows(0, 3) && !shows(2, 3));
-        assert!(!a.lines[3].shows_source(3, 1));
+    fn a_whole_panel_shows_its_source_while_the_cursor_is_in_it() {
+        let text = ":::info\nbody\n:::\nafter";
+        assert_eq!(revealed(text, 1), [0, 1, 2]);
+        assert_eq!(revealed(text, 3), [3]);
+        assert_eq!(revealed("```js\na\nb\n```\nafter", 1), [0, 1, 2, 3]);
+        assert_eq!(revealed("---\ntitle: a\n---\nafter", 1), [0, 1, 2]);
+        // A container still being typed runs to the end of the note; only its line is revealed.
+        assert_eq!(revealed(":::info\nbody\nmore", 1), [1]);
+        // Without a cursor nothing is.
+        assert!(!analyze(text).lines[0].shows_source(0, None));
+    }
+
+    #[test]
+    fn a_selection_reveals_the_lines_of_its_ends() {
+        let ranges = line_ranges("a\nb\nc\nd");
+        assert_eq!(Active::new(0..5, &ranges).lines, [0, 2]);
+    }
+
+    fn atoms(d: &DisplayLine) -> Vec<Atom> {
+        d.runs.iter().filter_map(|(_, s)| s.atom).collect()
+    }
+
+    #[test]
+    fn list_markers_become_bullets_numbers_and_checkboxes() {
+        use crate::lists::BulletStyle::*;
+        let text = "- a\n  - b\n- [x] c\n- [ ] d\n\n1. e\n1. f";
+        let marks: Vec<_> = (0..7).map(|n| atoms(&line(text, n, false))).collect();
+        let number = |value| vec![Atom::Number { value, delimiter: '.' }];
+        assert_eq!(marks[..2], [vec![Atom::Bullet(Disc)], vec![Atom::Bullet(Circle)]]);
+        assert_eq!(marks[2..4], [vec![Atom::Checkbox(true)], vec![Atom::Checkbox(false)]]);
+        assert_eq!(marks[5..], [number(1), number(2)]);
+        assert_eq!(line(text, 2, false).text, format!("{ATOM}c"));
+        assert_eq!(line(text, 2, true).text, "- [x] c");
+        assert_eq!(analyze(text).lines[1].list, Some(1));
+    }
+
+    #[test]
+    fn a_link_shows_its_source_only_while_the_cursor_touches_it() {
+        let text = "see [a](https://a.io) and [b](https://b.io)";
+        let ranges = line_ranges(text);
+        let a = analyze(text);
+        let at = |offset: usize| {
+            let active = Active::new(offset..offset, &ranges);
+            DisplayLine::build(text, 0, ranges[0].clone(), &a, Some(&active)).text
+        };
+        let arrow = ATOM;
+        assert_eq!(at(0), format!("see a{arrow} and b{arrow}"));
+        assert_eq!(at(6), format!("see [a](https://a.io) and b{arrow}"));
+        // Only web, mail and note links open.
+        assert_eq!(line("[a](b.txt)", 0, false).text, "a");
+        assert_eq!(line("[a](./b.md#c)", 0, false).text, format!("a{arrow}"));
+        assert_eq!(line("https://a.io", 0, false).text, format!("https://a.io{arrow}"));
+    }
+
+    #[test]
+    fn metadata_tags_show_in_lists_and_quotes_only() {
+        let text = "> a\n> [name=Ann] [color=teal]\n\n[name=Ann]";
+        let d = line(text, 1, false);
+        assert_eq!(d.text, format!("{ATOM}Ann "));
+        assert_eq!(style_of(&d, "Ann").size, Size::Small);
+        assert_eq!(line(text, 3, false).text, "[name=Ann]");
+        let colors: Vec<_> = analyze(text).lines.iter().map(|l| l.quote_color).collect();
+        assert_eq!(colors, [Some(0x008080), Some(0x008080), None, None]);
+    }
+
+    #[test]
+    fn front_matter_is_a_panel_and_not_markdown() {
+        let text = "---\ntitle: *a*\n---\n# Hi";
+        let a = analyze(text);
+        assert_eq!(a.lines[1].code.map(|c| (c.first, c.last, c.fence)), Some((0, 2, None)));
+        assert_eq!(line(text, 0, false).text, "");
+        let title = line(text, 1, false);
+        assert_eq!(title.text, "title: *a*");
+        assert!(style_of(&title, "title:").muted && !style_of(&title, "a*").emphasis);
+        assert_eq!(a.lines[3].block, crate::Block::Heading(1));
+    }
+
+    #[test]
+    fn rules_escapes_and_underlined_headings() {
+        assert_eq!(line("a\n\n---", 2, false).text, "");
+        assert_eq!(line(r"a \*b\* c", 0, false).text, "a *b* c");
+        assert_eq!(line("Title\n===", 0, false).text, "Title");
+        assert_eq!(line("Title\n===", 1, false).text, "");
+        assert_eq!(analyze("Title\n---").lines[0].block, crate::Block::Heading(2));
+    }
+
+    #[test]
+    fn span_colours_are_kept() {
+        let d = line("<span style=\"color: #d14\">red</span>", 0, false);
+        assert_eq!(style_of(&d, "red").color, Some(0xdd1144));
     }
 }

@@ -19,6 +19,7 @@ mod chrome;
 mod commands;
 mod documents;
 mod hackmd;
+mod links;
 mod menus;
 mod notes;
 mod page;
@@ -101,6 +102,8 @@ pub struct Workbench {
     tabs_focus: FocusHandle,
     /// The tab that gets the keyboard once its note has been read.
     awaited: Option<TabId>,
+    /// A link clicked in the active note, to open in the next frame.
+    clicked_link: Option<String>,
     vault: Arc<VaultService<FolderSource>>,
     /// The folders `vault` may open: the settings' folders, and the one the app started with.
     folders: Arc<RwLock<Configured>>,
@@ -193,6 +196,7 @@ impl Workbench {
             focus_handle: cx.focus_handle(),
             tabs_focus: cx.focus_handle(),
             awaited: None,
+            clicked_link: None,
             vault: Arc::new(VaultService::new(source)),
             folders,
             started_with: folder,
@@ -821,6 +825,9 @@ impl Focusable for Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_window_title(&self.title());
+        if let Some(target) = self.clicked_link.take() {
+            self.open_link(&target, window, cx);
+        }
         self.focus_awaited(window, cx);
         let colors = cx.colors().clone();
         let sidebar = (!self.sidebar.collapsed).then(|| self.render_sidebar(window, cx));

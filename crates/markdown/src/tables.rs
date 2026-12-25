@@ -97,11 +97,11 @@ pub fn cell_line(raw: &str) -> DisplayLine {
     let keep = |out: &mut DisplayLine, range: Range<usize>, style: Style| {
         let start = out.text.len();
         out.push(&raw[range.clone()], style);
-        out.pieces.push(Piece { source: range, display: start..out.text.len() });
+        out.pieces.push(Piece { source: range, display: start..out.text.len(), kept: true });
     };
     let hide = |out: &mut DisplayLine, range: Range<usize>| {
         let at = out.text.len();
-        out.pieces.push(Piece { source: range, display: at..at });
+        out.pieces.push(Piece { source: range, display: at..at, kept: false });
     };
     let mut cursor = 0;
     while let Some(token) = next_cell_token(raw, cursor) {

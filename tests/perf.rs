@@ -62,7 +62,7 @@ fn analysis_alone() {
         let ranges = hackdesk_rs::markdown::line_ranges(&text);
         let start = Instant::now();
         for (n, r) in ranges.iter().enumerate() {
-            let _ = hackdesk_rs::display::DisplayLine::build(&text, n, r.clone(), &analysis, false);
+            let _ = hackdesk_rs::display::DisplayLine::build(&text, n, r.clone(), &analysis, None);
         }
         println!("{} lines: analyze {parse:?}, build every display line {:?}", ranges.len(), start.elapsed());
     }

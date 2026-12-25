@@ -1,0 +1,345 @@
+//! Where every line of a note is, and which text is where in it.
+//!
+//! [`Layout::new`] stacks the lines. Only lines in view, and those around the cursor, are shaped.
+//! The others take the height they had when last shaped, or an estimate, so a long note costs what
+//! a screenful does.
+
+use super::Editor;
+use super::inline::{Lines, PlacedAtom};
+use super::style::{LineStyle, PANEL_GAP, token_ink};
+use super::table::{self, Grid};
+use crate::display::{DisplayLine, Piece, Style as RunStyle};
+use crate::markdown::code::LineRole;
+use crate::markdown::hfm::BlockKind;
+use crate::markdown::{Inline, LineInfo, RichKind};
+use crate::rich::Picture;
+use crate::theme::Theme;
+use gpui::{Bounds, Pixels, Point, Window, point, px, size};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+
+/// The space above and below a table or a picture.
+const WIDGET_GAP: Pixels = px(8.);
+
+/// One source line.
+pub(super) struct LaidLine {
+    /// Absolute byte range of the line in the source.
+    pub source: Range<usize>,
+    pub info: LineInfo,
+    /// Whether it shows its source.
+    pub shown: bool,
+    pub top: Pixels,
+    pub height: Pixels,
+    /// `None` for a line out of view, or in a block drawn as a widget.
+    pub shaped: Option<Shaped>,
+    /// The widget of the block that ends on this line, drawn under it.
+    pub widget: Option<Widget>,
+}
+
+/// A line's text as it is drawn.
+pub(super) struct Shaped {
+    pub style: LineStyle,
+    pub display: DisplayLine,
+    pub text: Lines,
+    /// The first row's left edge, not counting its hanging indent.
+    pub origin: Point<Pixels>,
+}
+
+/// A block drawn as something else than its text.
+pub(super) struct Widget {
+    pub kind: WidgetKind,
+    pub bounds: Bounds<Pixels>,
+    /// Where a click on the widget puts the cursor, unless it lands on a table cell: the block's
+    /// first line, revealing its source.
+    pub block_start: usize,
+}
+
+pub(super) enum WidgetKind {
+    Picture(Result<Picture, String>),
+    /// `None` while out of view: it takes its estimated height and is not shaped.
+    Table(Option<Grid>),
+}
+
+impl LaidLine {
+    pub fn bottom(&self) -> Pixels {
+        self.widget.as_ref().map_or(self.top + self.height, |w| w.bounds.bottom())
+    }
+}
+
+/// Heights of lines shaped earlier, by a hash of what decides them, at one width.
+#[derive(Default)]
+pub(super) struct Heights {
+    width: Pixels,
+    by_key: HashMap<u64, Pixels>,
+}
+
+impl Heights {
+    fn key(text: &str, shown: bool, style: Option<&LineStyle>) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (text, shown).hash(&mut hasher);
+        if let Some(style) = style {
+            style.hash_height(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+pub struct Layout {
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) lines: Vec<LaidLine>,
+}
+
+impl Layout {
+    /// Lays out every source line at `width`, stacked from `origin`. Lines that overlap `visible`
+    /// (a range of window y) are shaped.
+    pub(super) fn new(
+        editor: &Editor,
+        origin: Point<Pixels>,
+        width: Pixels,
+        visible: Range<Pixels>,
+        theme: &Theme,
+        window: &mut Window,
+    ) -> Self {
+        let analysis = &editor.analysis;
+        let text = &editor.doc.text;
+        let sources = &editor.line_ranges;
+        let active = editor.revealed.as_ref();
+        let mut heights = editor.heights.borrow_mut();
+        if heights.width != width || heights.by_key.len() > 4 * sources.len() + 64 {
+            *heights = Heights { width, by_key: HashMap::new() };
+        }
+        let cursor_line = editor.line_of(editor.doc.cursor());
+
+        // For each line, the picture or the table it is part of.
+        let mut picture_of = vec![None; sources.len()];
+        for block in &analysis.blocks {
+            picture_of[block.lines.clone()].fill(Some(block));
+        }
+        let mut table_of = vec![None; sources.len()];
+        for table in &analysis.tables {
+            table_of[table.lines.clone()].fill(Some(table));
+        }
+
+        let mut highlight = Highlight::default();
+        let mut y = origin.y;
+        let mut lines = Vec::with_capacity(sources.len());
+        for (n, source) in sources.iter().cloned().enumerate() {
+            let info = analysis.lines.get(n).copied().unwrap_or_default();
+            let shown = info.shows_source(n, active);
+            let being_edited = |lines: &Range<usize>| active.is_some_and(|a| a.on(lines));
+
+            // A table is a grid, and a diagram or formula a picture, unless the cursor is in it. Their
+            // lines take no height; the widget hangs under the last one.
+            if let Some(t) = table_of[n].filter(|t| !being_edited(&t.lines)) {
+                let widget = (n + 1 == t.lines.end).then(|| {
+                    let block_start = sources[t.lines.start].start;
+                    let key = Heights::key(&text[block_start..source.end], false, None);
+                    let top = y + WIDGET_GAP;
+                    let known = heights.by_key.get(&key).copied();
+                    let estimate = known.unwrap_or_else(|| table::estimate_height(t, theme));
+                    let grid = (top + estimate > visible.start && top < visible.end)
+                        .then(|| Grid::new(t, text, point(origin.x, top), width, theme, window));
+                    let height = grid.as_ref().map_or(estimate, |g| g.bounds.size.height);
+                    if grid.is_some() {
+                        heights.by_key.insert(key, height);
+                    }
+                    let bounds = Bounds::new(point(origin.x, top), size(width, height));
+                    Widget { kind: WidgetKind::Table(grid), bounds, block_start }
+                });
+                let line = LaidLine { source, info, shown, top: y, height: px(0.), shaped: None, widget };
+                y = line.widget.as_ref().map_or(y, |w| w.bounds.bottom() + WIDGET_GAP);
+                lines.push(line);
+                continue;
+            }
+            let block = picture_of[n];
+            let picture = |y: &mut Pixels| {
+                let block = block.filter(|b| n + 1 == b.lines.end)?;
+                let picture = editor.picture(block.kind, &block.source, width, theme.colors.dark);
+                let size = match &picture {
+                    Ok(p) => size(px(p.width), px(p.height)),
+                    Err(_) => size(width, px(theme.editor_size * 1.6)),
+                };
+                // Math is centred, as display math is; diagrams start at the left.
+                let left = if block.kind == RichKind::Math { (width - size.width) / 2. } else { px(0.) };
+                let bounds = Bounds::new(point(origin.x + left, *y + WIDGET_GAP), size);
+                *y = bounds.bottom() + WIDGET_GAP;
+                let block_start = sources[block.lines.start].start;
+                Some(Widget { kind: WidgetKind::Picture(picture), bounds, block_start })
+            };
+            if block.is_some_and(|b| !being_edited(&b.lines)) {
+                let top = y;
+                let widget = picture(&mut y);
+                lines.push(LaidLine { source, info, shown, top, height: px(0.), shaped: None, widget });
+                continue;
+            }
+
+            if info.gap_above {
+                y += PANEL_GAP;
+            }
+            let fence = info.code.and_then(|c| c.fence).and_then(|f| analysis.fences.get(f as usize));
+            let gutter = fence.and_then(|f| f.numbering).map_or(0, |numbers| numbers.width);
+            let mut style = LineStyle::new(n, &info, shown, gutter, theme);
+            if !shown && info.panel.is_some_and(|p| p.kind == BlockKind::Alert && p.opener as usize == n) {
+                style.make_heading(analysis.spans_on(n).any(|s| matches!(s.style, Inline::AlertTitle(_))));
+            }
+            let column = (width - style.left - style.right).max(px(1.));
+            let top = y;
+            let key = Heights::key(&text[source.clone()], shown, Some(&style));
+            let height = heights.by_key.get(&key).copied().unwrap_or_else(|| {
+                // A letter is about 0.45em wide, and a CJK character of three bytes 1em.
+                let rows = (style.size * 0.4 * source.len() as f32 / column).ceil().max(1.);
+                style.row() * rows + style.padding()
+            });
+            let in_view = y + height > visible.start && y < visible.end;
+            let (shaped, height) = if in_view || n.abs_diff(cursor_line) <= 1 {
+                let display = match (info.code, shown) {
+                    // A closed fence shows its language in place of its first line.
+                    (Some(code), false) if code.role == LineRole::Header => {
+                        label_line(fence.map_or("Metadata", |f| &f.label), source.len())
+                    }
+                    (Some(code), false) if code.role == LineRole::Footer => label_line("", source.len()),
+                    _ => DisplayLine::build(text, n, source.clone(), analysis, active),
+                };
+                let marked =
+                    editor.doc.marked.clone().filter(|m| source.start <= m.start && m.end <= source.end);
+                let marked = marked.map(|m| {
+                    display.to_display(m.start - source.start)..display.to_display(m.end - source.start)
+                });
+                let tokens = highlight.line(editor, n, &info, theme);
+                let lines = Lines::new(&display, &style, column, marked, &tokens, theme, window);
+                let height = lines.height + style.padding();
+                heights.by_key.insert(key, height);
+                let origin = point(origin.x + style.left, y + style.top);
+                (Some(Shaped { style, display, text: lines, origin }), height)
+            } else {
+                (None, height)
+            };
+            y += height;
+            // While a block is edited, its picture previews under the source.
+            let widget = picture(&mut y);
+            if info.gap_below {
+                y += PANEL_GAP;
+            }
+            lines.push(LaidLine { source, info, shown, top, height, shaped, widget });
+        }
+        Self { bounds: Bounds::new(origin, size(width, y - origin.y)), lines }
+    }
+
+    /// The index of the line that holds source offset `offset`.
+    fn line_at(&self, offset: usize) -> usize {
+        self.lines.partition_point(|l| l.source.end < offset).min(self.lines.len().saturating_sub(1))
+    }
+
+    /// The top-left of the cursor at `offset`, and its height.
+    pub(super) fn caret(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let line = self.lines.get(self.line_at(offset))?;
+        let shaped = line.shaped.as_ref()?;
+        let (p, height) = shaped.text.caret(shaped.display.to_display(offset - line.source.start));
+        Some((shaped.origin + p, height))
+    }
+
+    /// The source offset nearest to a window position.
+    pub(super) fn offset_at(&self, p: Point<Pixels>) -> usize {
+        let n = self.lines.partition_point(|l| l.bottom() <= p.y).min(self.lines.len().saturating_sub(1));
+        let Some(line) = self.lines.get(n) else { return 0 };
+        if let Some(widget) = &line.widget
+            && p.y >= line.top + line.height
+        {
+            return match &widget.kind {
+                WidgetKind::Table(Some(grid)) => grid.offset_at(p).unwrap_or(widget.block_start),
+                _ => widget.block_start,
+            };
+        }
+        let Some(shaped) = &line.shaped else { return line.source.start };
+        line.source.start + shaped.display.to_source(shaped.text.offset_at(p - shaped.origin))
+    }
+
+    /// The offset one row above (`down` false) or below the one at `offset`, nearest to window
+    /// position `x`.
+    pub(super) fn next_row(&self, offset: usize, x: Pixels, down: bool) -> usize {
+        let n = self.line_at(offset);
+        let Some(line) = self.lines.get(n) else { return offset };
+        let on_row = |line: &LaidLine, shaped: &Shaped, row: usize| {
+            let at = shaped.text.offset_in_row(row, x - shaped.origin.x);
+            line.source.start + shaped.display.to_source(at)
+        };
+        if let Some(shaped) = &line.shaped {
+            let row = shaped.text.row_of(shaped.display.to_display(offset - line.source.start));
+            let next = if down { Some(row + 1) } else { row.checked_sub(1) };
+            if let Some(row) = next.filter(|r| *r < shaped.text.row_count()) {
+                return on_row(line, shaped, row);
+            }
+        }
+        let next = if down { self.lines.get(n + 1) } else { n.checked_sub(1).map(|n| &self.lines[n]) };
+        match next {
+            None if down => line.source.end,
+            None => line.source.start,
+            Some(next) => match &next.shaped {
+                Some(shaped) => on_row(next, shaped, if down { 0 } else { shaped.text.row_count() - 1 }),
+                None => next.source.start,
+            },
+        }
+    }
+
+    /// The atom under a window position, and the source it stands for.
+    pub(super) fn atom_at(&self, p: Point<Pixels>) -> Option<(PlacedAtom, Range<usize>)> {
+        let n = self.lines.partition_point(|l| l.bottom() <= p.y);
+        let line = self.lines.get(n)?;
+        let shaped = line.shaped.as_ref()?;
+        let atom = shaped.text.atoms(shaped.origin).find(|a| a.bounds.contains(&p))?;
+        let piece = shaped.display.pieces.iter().find(|p| p.display.contains(&atom.offset))?;
+        let source = line.source.start + piece.source.start..line.source.start + piece.source.end;
+        Some((atom, source))
+    }
+}
+
+/// A line that shows `label` instead of its source, `len` bytes long.
+fn label_line(label: &str, len: usize) -> DisplayLine {
+    let mut line = DisplayLine { text: label.to_owned(), ..Default::default() };
+    if !label.is_empty() {
+        line.runs.push((label.len(), RunStyle { muted: true, ..Default::default() }));
+    }
+    line.pieces.push(Piece { source: 0..len, display: 0..label.len(), kept: false });
+    line
+}
+
+/// The colours of code for the fence being laid out.
+#[derive(Default)]
+struct Highlight<'a> {
+    fence: Option<u32>,
+    /// The number of its first line of code, and all of them.
+    first: usize,
+    code: Vec<&'a str>,
+}
+
+impl<'a> Highlight<'a> {
+    fn line(
+        &mut self,
+        editor: &'a Editor,
+        n: usize,
+        info: &LineInfo,
+        theme: &Theme,
+    ) -> Vec<(Range<usize>, gpui::Hsla, bool)> {
+        let Some(code) = info.code else { return Vec::new() };
+        let (Some(index), LineRole::Content { .. }) = (code.fence, code.role) else { return Vec::new() };
+        let mut highlighter = editor.highlighter.borrow_mut();
+        if self.fence != Some(index) {
+            let fence = &editor.analysis.fences[index as usize];
+            let last = code.last as usize + usize::from(!fence.closed);
+            self.fence = Some(index);
+            self.first = code.first as usize + 1;
+            self.code =
+                editor.line_ranges[self.first..last].iter().map(|r| &editor.doc.text[r.clone()]).collect();
+            highlighter.sync(index as usize, &fence.label, &self.code);
+        }
+        let tokens = highlighter.line(index as usize, &self.code, n - self.first);
+        tokens
+            .iter()
+            .map(|(range, token)| {
+                let (color, slanted) = token_ink(*token, &theme.colors);
+                (range.clone(), color, slanted)
+            })
+            .collect()
+    }
+}

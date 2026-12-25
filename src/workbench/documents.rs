@@ -354,6 +354,10 @@ impl Workbench {
         let events = cx.subscribe(&editor, move |this, editor, event, cx| match event {
             EditorEvent::Save => this.save(id, cx),
             EditorEvent::Changed => this.edited(&scope, id, &editor, cx),
+            EditorEvent::OpenLink(target) => {
+                this.clicked_link = Some(target.clone());
+                cx.notify();
+            }
         });
         self.desk.editors.insert(key, OpenEditor { editor, _events: events });
     }

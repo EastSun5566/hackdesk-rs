@@ -8,6 +8,7 @@ use crate::hfm::FENCE_OPEN;
 use crate::line_ranges;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 /// One fenced code block. Line numbers count from 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub struct LineNumbers {
 }
 
 /// What a line of a fence is in the block's panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LineRole {
     Header,
     Footer,
@@ -58,43 +59,42 @@ pub fn code_fences(text: &str) -> BTreeMap<usize, CodeFence> {
         };
         let start = line_of(range.start);
         let end = line_of(range.end.saturating_sub(1).max(range.start));
-        let start_text = &text[lines[start].clone()];
-        let end_text = text[lines[end].clone()].trim();
-        let info = match FENCE_OPEN.captures(start_text.trim_start()) {
-            Ok(Some(found)) => {
-                format!(
-                    "{}{}",
-                    found.get(2).map_or("", |m| m.as_str()),
-                    found.get(3).map_or("", |m| m.as_str())
-                )
-            }
-            _ => String::new(),
-        };
-        let is_closer = end_text.len() >= 3
-            && (end_text.bytes().all(|b| b == b'`') || end_text.bytes().all(|b| b == b'~'));
-        let closed = end > start && is_closer;
-        let content_lines = (end - start - usize::from(closed)) as u64;
-
-        let numbering = parse_fence_info(&info).numbering.map(|numbering| {
-            let first = match numbering {
-                Numbering::Start(n) => n,
-                Numbering::Continue => next_number,
-            };
-            next_number = first + content_lines;
-            LineNumbers { first, width: (first + content_lines.saturating_sub(1)).to_string().len() }
-        });
-        fences.insert(
-            start + 1,
-            CodeFence {
-                start_line: start + 1,
-                end_line: end + 1,
-                closed,
-                label: fence_label(&info),
-                numbering,
-            },
-        );
+        fences.insert(start + 1, code_fence(text, &lines, start, end, &mut next_number));
     }
     fences
+}
+
+/// The fence on lines `start` to `end`, counting from 0. `next_number` is where `=+` continues, and
+/// moves past this fence when it is numbered.
+pub(crate) fn code_fence(
+    text: &str,
+    lines: &[Range<usize>],
+    start: usize,
+    end: usize,
+    next_number: &mut u64,
+) -> CodeFence {
+    let start_text = &text[lines[start].clone()];
+    let end_text = text[lines[end].clone()].trim();
+    let info = match FENCE_OPEN.captures(start_text.trim_start()) {
+        Ok(Some(found)) => {
+            format!("{}{}", found.get(2).map_or("", |m| m.as_str()), found.get(3).map_or("", |m| m.as_str()))
+        }
+        _ => String::new(),
+    };
+    let is_closer =
+        end_text.len() >= 3 && (end_text.bytes().all(|b| b == b'`') || end_text.bytes().all(|b| b == b'~'));
+    let closed = end > start && is_closer;
+    let content_lines = (end - start - usize::from(closed)) as u64;
+
+    let numbering = parse_fence_info(&info).numbering.map(|numbering| {
+        let first = match numbering {
+            Numbering::Start(n) => n,
+            Numbering::Continue => *next_number,
+        };
+        *next_number = first + content_lines;
+        LineNumbers { first, width: (first + content_lines.saturating_sub(1)).to_string().len() }
+    });
+    CodeFence { start_line: start + 1, end_line: end + 1, closed, label: fence_label(&info), numbering }
 }
 
 /// Every line that belongs to a fence, opener and closer included.

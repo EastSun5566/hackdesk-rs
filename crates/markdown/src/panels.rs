@@ -1,104 +1,57 @@
-//! Blocks drawn as panels, and the gaps around them.
+//! The gaps around blocks drawn as panels.
 //!
 //! Ported from HackDesk's `block-spacing.ts`. Code fences, `:::` containers, front matter, and
 //! blockquotes and alerts with their bar are panels. Markdown lets a panel start right under a
 //! heading, a paragraph or another panel, so the editor adds a small gap on each side that touches
 //! a non-blank line. A blank line already gives that space.
 
-use crate::hfm::BlockKind;
-use crate::index::{DocumentIndex, front_matter_lines, line_of, line_starts};
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-/// The lines of every panel, in order. Line numbers count from 1.
-pub fn panel_lines(text: &str, index: &DocumentIndex) -> Vec<RangeInclusive<usize>> {
-    let starts = line_starts(text);
-    let front_matter = front_matter_lines(text);
-    let after_front_matter = |line: usize| front_matter.as_ref().is_none_or(|f| line > *f.end());
-    let mut panels: Vec<_> = front_matter.clone().into_iter().collect();
-    let mut fenced = BTreeSet::new();
-    let mut quote_depth = 0;
-
-    for (event, range) in Parser::new(text).into_offset_iter() {
-        let lines =
-            || line_of(&starts, range.start)..=line_of(&starts, range.end.saturating_sub(1).max(range.start));
-        match event {
-            Event::Start(Tag::BlockQuote(_)) => {
-                // Blocks nested in a quote share its bar; only the outermost quote is spaced.
-                if quote_depth == 0 && after_front_matter(*lines().start()) {
-                    panels.push(lines());
-                }
-                quote_depth += 1;
-            }
-            Event::End(TagEnd::BlockQuote(_)) => quote_depth -= 1,
-            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(_)))
-                if quote_depth == 0 && after_front_matter(*lines().start()) =>
-            {
-                fenced.extend(lines());
-                panels.push(lines());
-            }
-            _ => {}
-        }
-    }
-    // A `:::` example inside a code fence is code, not a container.
-    panels.extend(
-        index
-            .blocks
-            .iter()
-            .filter(|b| b.kind == BlockKind::Container && !fenced.contains(&b.start_line))
-            .map(|b| b.start_line..=b.end_line),
-    );
-    panels.sort_by_key(|p| *p.start());
-    panels
-}
-
 /// Where gaps go: lines with a gap above them, and lines with a gap below them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PanelGaps {
-    pub above: Vec<usize>,
-    pub below: Vec<usize>,
+pub(crate) struct Gaps {
+    pub above: BTreeSet<usize>,
+    pub below: BTreeSet<usize>,
 }
 
-/// The gaps that space panels from the lines they touch. Two touching panels get one gap, not two.
-pub fn panel_gaps(text: &str, index: &DocumentIndex) -> PanelGaps {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let blank = |line: usize| lines[line - 1].trim().is_empty();
-    let panels = panel_lines(text, index);
-    let mut above = BTreeSet::new();
-    let mut below = BTreeSet::new();
-    for (i, panel) in panels.iter().enumerate() {
+/// The gaps that space `panels` from the lines they touch. Two touching panels get one gap, not
+/// two. Lines count from 0.
+pub(crate) fn gaps(lines: &[&str], mut panels: Vec<RangeInclusive<usize>>) -> Gaps {
+    panels.sort_by_key(|p| (*p.start(), std::cmp::Reverse(*p.end())));
+    let blank = |line: usize| lines[line].trim().is_empty();
+    let mut gaps = Gaps::default();
+    let mut outer_end = None;
+    for panel in panels {
         let (start, end) = (*panel.start(), *panel.end());
         // A fence inside a container sits on the container's tint; a gap would cut a hole in it.
-        let nested = panels
-            .iter()
-            .enumerate()
-            .any(|(j, outer)| j != i && outer.start() <= &start && outer.end() >= &end);
-        if nested {
+        if outer_end.is_some_and(|outer| end <= outer) {
             continue;
         }
-        if start > 1 && !blank(start - 1) {
-            above.insert(start);
+        outer_end = Some(end);
+        if start > 0 && !blank(start - 1) {
+            gaps.above.insert(start);
         }
-        if end < lines.len() && !blank(end + 1) {
-            below.insert(end);
+        if end + 1 < lines.len() && !blank(end + 1) {
+            gaps.below.insert(end);
         }
     }
     // The gap above the next panel already separates the two.
-    for line in &above {
-        below.remove(&(line - 1));
+    for line in &gaps.above {
+        gaps.below.remove(&(line - 1));
     }
-    PanelGaps { above: above.into_iter().collect(), below: below.into_iter().collect() }
+    gaps
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
+    /// The lines with a gap above and below, counting from 1.
     fn gaps(lines: &[&str]) -> (Vec<usize>, Vec<usize>) {
-        let text = lines.join("\n");
-        let PanelGaps { above, below } = panel_gaps(&text, &DocumentIndex::new(&text));
-        (above, below)
+        let lines = crate::analyze(&lines.join("\n")).lines;
+        let with = |gap: fn(&crate::LineInfo) -> bool| {
+            (1..).zip(&lines).filter(|(_, l)| gap(l)).map(|(n, _)| n).collect()
+        };
+        (with(|l| l.gap_above), with(|l| l.gap_below))
     }
 
     // block-spacing.test.ts: "spaces panels from touching lines, with one gap between touching panels"

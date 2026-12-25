@@ -10,7 +10,7 @@ use fancy_regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TagName {
     Name,
     Time,
