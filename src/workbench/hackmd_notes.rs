@@ -28,6 +28,11 @@ impl Workbench {
         Some((self.account.as_ref()?.service.clone(), team.clone()))
     }
 
+    /// The HackMD workspace of a note, which in the history can be another one than the one shown.
+    pub(super) fn hackmd_place_of(&self, note: &str) -> Option<Place> {
+        Some((self.hackmd_place()?.0, self.team_of(note)))
+    }
+
     /// Waits for a change on HackMD, runs `done` with its result, and reads the lists again. Another
     /// workspace shown meanwhile is left alone.
     fn change_hackmd<T: 'static, E: Display + 'static>(
@@ -142,7 +147,7 @@ impl Workbench {
 
     pub(super) fn duplicate_hackmd_note(&mut self, place: Place, id: &str, cx: &mut Context<Self>) {
         let (service, team) = place;
-        let (id, folder) = (id.to_owned(), self.tree.note(id).and_then(|n| n.folder.clone()));
+        let (id, folder) = (id.to_owned(), self.find_note(id).and_then(|n| n.folder.clone()));
         let copy = async move {
             let read = match service.note(team.as_deref(), &id).await {
                 Fetched::Remote(read) => read,
@@ -173,7 +178,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let (id, scope) = (id.to_owned(), self.scope());
-        let title = self.tree.note(&id).map(|n| n.title.clone()).unwrap_or_default();
+        let title = self.find_note(&id).map(|n| n.title.clone()).unwrap_or_default();
         let deleted = Identity::new("hackmd", team.as_deref(), &id);
         let next = self.row_after(&id);
         cx.spawn_in(window, async move |this, cx| {

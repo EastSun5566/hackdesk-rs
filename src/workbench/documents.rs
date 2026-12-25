@@ -195,12 +195,12 @@ impl Workbench {
             Workspace::Local => {
                 Identity::new("vault", self.snapshot.as_ref().map(|s| s.vault_id.as_str()), note_id)
             }
-            Workspace::Hackmd { team, .. } => Identity::new("hackmd", team.as_deref(), note_id),
+            Workspace::Hackmd { .. } => Identity::new("hackmd", self.team_of(note_id).as_deref(), note_id),
         }
     }
 
     pub(super) fn note(&self, note_id: &str) -> Option<Note> {
-        let note = self.tree.note(note_id)?;
+        let note = self.find_note(note_id)?;
         let mut found = Note::new(self.identity(note_id), &note.title);
         found.updated_at = note.updated_at;
         Some(found)
@@ -270,13 +270,13 @@ impl Workbench {
         });
         let panes = &self.desk.tabs;
         self.details.retain(|pane, _| panes.pane(*pane).is_some());
-        self.follow_active_tab();
+        self.follow_active_tab(cx);
         self.keep_soon(cx);
         cx.notify();
     }
 
     /// Shows the active tab's note in the sidebar, once each time it changes.
-    fn follow_active_tab(&mut self) {
+    fn follow_active_tab(&mut self, cx: &mut Context<Self>) {
         let active = self.desk.tabs.active_tab().map(|t| (t.id, t.note().cloned()));
         if active.is_some() {
             self.desk.emptied = false;
@@ -291,6 +291,7 @@ impl Workbench {
         self.reveal_folder(folder.as_deref());
         self.desk.selected_folder = folder;
         self.sidebar.cursor = sidebar_note(&note.id);
+        self.back_in_history(&note.id, cx);
         self.desk.recent.retain(|id| *id != note.id);
         self.desk.recent.insert(0, note.id);
         self.desk.recent.truncate(MAX_RECENT);

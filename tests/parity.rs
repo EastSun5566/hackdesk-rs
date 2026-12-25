@@ -134,6 +134,17 @@ impl Shots {
         click(&mut self.cx, self.window, at, MouseButton::Right, 1);
     }
 
+    fn shift_click(&mut self, at: (f32, f32)) {
+        let shift = gpui::Modifiers::shift();
+        common::click_with(&mut self.cx, self.window, at, MouseButton::Left, 1, shift);
+    }
+
+    /// Leaves the pointer over something for as long as its card takes.
+    fn hover(&mut self, at: (f32, f32)) {
+        hover(&mut self.cx, self.window, at);
+        self.cx.advance_clock(Duration::from_millis(300));
+    }
+
     fn press(&mut self, keys: &'static str) {
         press(&mut self.cx, self.window, keys);
     }
@@ -348,8 +359,8 @@ impl Transport for FakeHackmd {
             Some((team, _)) => (Some(team), &path["/teams/".len() + team.len()..]),
             None => (None, path),
         };
-        // November 20, 2026.
-        let day = |ago: i64| (1_795_132_800 - ago * 86_400) * 1000;
+        // Noon on November 20, 2026.
+        let day = |ago: i64| (1_795_176_000 - ago * 86_400) * 1000;
         let note = |id, title: &str, tags: &[&str], ago| {
             json!({"id": id, "title": title, "tags": tags, "lastChangedAt": day(ago),
                 "content": format!("# {title}\n"), "readPermission": "owner", "writePermission": "owner"})
@@ -376,13 +387,13 @@ impl Transport for FakeHackmd {
         if let (Method::Delete, Some(id)) = (request.method, rest.strip_prefix("/notes/")) {
             deleted.push(id.to_owned());
         }
+        if rest == "/trash/batch-restore" {
+            deleted.push("t2".into());
+        }
         let notes: Vec<_> =
             notes.into_iter().filter(|n| !deleted.iter().any(|id| n["id"] == id.as_str())).collect();
         let folder = |id, name, icon: Value, color: Value| json!({"id": id, "name": name, "parentId": null, "icon": icon, "color": color, "description": if name == "Ideas" { "Things to try." } else { "" }});
-        let trashed = |id, title, tags: &[&str], ago| {
-            let kept = day(ago - 30);
-            json!({"id": id, "title": title, "tags": tags, "deletedAt": day(ago), "permanentDeleteAt": kept})
-        };
+        let trashed = |id: &str, title: &str, ago| json!({"id": id, "title": title, "deletedAt": day(ago)});
         let teams = [("lab", "Lab"), ("atlas", "Atlas"), ("design-guild", "Design guild")];
         let body = match rest {
             "/me" => json!({"id": "u1", "name": "Ada Lovelace", "userPath": "ada"}),
@@ -395,11 +406,11 @@ impl Transport for FakeHackmd {
                 folder("f3", "Archive", Value::Null, json!("#EB5757")),
             ]),
             "/history" => json!(notes[..4]),
-            "/trash" => json!([
-                trashed("t1", "Old agenda", &["work"], 1),
-                trashed("t2", "Shopping", &[], 2),
-                trashed("t3", "Scratch", &[], 4),
-            ]),
+            "/trash" => [("t1", "Old agenda", 1), ("t2", "Shopping", 2), ("t3", "Scratch", 4)]
+                .into_iter()
+                .filter(|(id, ..)| !deleted.iter().any(|gone| gone == id))
+                .map(|(id, title, ago)| trashed(id, title, ago))
+                .collect(),
             "/trash/batch-restore" => json!({"t2": {"status": "success"}}),
             "/folders" if team.is_none() => json!([{"id": "f1", "name": "Projects", "parentId": null}]),
             "/folders" => json!([]),
@@ -496,6 +507,41 @@ fn hackmd_folders() {
         shots.save("25-delete-note", AWAY);
         shots.press("tab enter");
         shots.save("25-deleted", AWAY);
+    }
+}
+
+/// HackMD's history and trash, and the card beside a note's row.
+#[test]
+fn hackmd_history_and_trash() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let fake = FakeHackmd { full: true, ..Default::default() };
+        let account = Account::new(Arc::new(fake), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+        shots.save("25-folders", AWAY);
+        shots.hover((208., 284.));
+        shots.save("25-note-card", (208., 284.));
+        shots.click((150., 775.), 1);
+        shots.save("25-history", AWAY);
+        shots.right_click((78., 216.));
+        shots.save("25-history-menu", (78., 216.));
+        shots.press("escape");
+        shots.click((378., 110.), 1);
+        shots.save("25-history-options", AWAY);
+        shots.press("escape");
+        shots.click((150., 807.), 1);
+        shots.save("25-trash", AWAY);
+        shots.hover((208., 178.));
+        shots.save("25-trash-hover", (208., 178.));
+        shots.click((150., 144.), 1);
+        shots.shift_click((150., 212.));
+        shots.save("25-trash-selected", (150., 212.));
+        shots.click((177., 243.), 1);
+        shots.click((360., 178.), 1);
+        shots.save("25-restored", AWAY);
     }
 }
 

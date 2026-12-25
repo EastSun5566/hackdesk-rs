@@ -56,6 +56,8 @@ const AVAILABLE: &[&str] = &[
     "focus-pane-down",
     "focus-pane-up",
     "focus-pane-right",
+    "go-history",
+    "show-trash",
     "open-settings",
     "open-settings.general",
     "open-settings.editor",
@@ -300,6 +302,11 @@ impl Workbench {
                 self.sidebar.take_keyboard(true);
                 window.focus(&self.focus_handle, cx);
             }
+            "go-history" => {
+                self.open_panel_for(id, window, cx);
+                window.focus(&self.focus_handle, cx);
+            }
+            "show-trash" => self.open_panel_for(id, window, cx),
             "focus-editor" => self.focus_content(window, cx),
             super::views::OUTLINE => self.toggle_view(id, window, cx),
             "find-in-note" => {

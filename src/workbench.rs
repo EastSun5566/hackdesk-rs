@@ -16,6 +16,7 @@
 //! A window shows one workspace at a time: a Local Vault folder, My Workspace or a team. Each
 //! keeps its own [`Desk`] of open tabs, so switching away and back changes nothing in it.
 
+mod cards;
 mod chrome;
 mod commands;
 mod details;
@@ -23,6 +24,7 @@ mod documents;
 mod dragging;
 mod hackmd;
 mod hackmd_notes;
+mod history;
 mod links;
 mod listing;
 mod menus;
@@ -31,6 +33,7 @@ mod page;
 mod panes;
 mod sidebar;
 mod switcher;
+mod trash;
 mod views;
 
 pub use details::Links;
@@ -496,6 +499,8 @@ impl Workbench {
         self.other_desks.insert(before, std::mem::replace(&mut self.desk, desk));
         self.tree = Tree::default();
         self.sidebar.leave_search();
+        self.sidebar.panel = None;
+        self.sidebar.card = None;
         self.finder.update(cx, |field, cx| field.set_text("", cx));
         self.refresh_finder(cx);
         cx.notify();
@@ -559,6 +564,9 @@ impl Workbench {
 
     /// The tree's rows, top to bottom.
     pub fn rows(&self) -> Vec<Row> {
+        if let Some(rows) = self.history_rows() {
+            return rows;
+        }
         let p = &self.preferences;
         let groups = TagGroups { order: p.tag_order, closed: &p.closed_tags };
         let groups = (p.tag_groups && self.workspace.is_hackmd()).then_some(groups);

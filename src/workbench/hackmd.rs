@@ -96,6 +96,7 @@ impl Workbench {
         };
         let (service, team, scope) = (account.service.clone(), team.clone(), self.scope());
         self.not_loaded = false;
+        self.refresh_panel(cx);
         self.loading = Some(cx.spawn(async move |this, cx| {
             let team = team.as_deref();
             let notes = service.notes(team).await;

@@ -41,7 +41,16 @@ impl Workbench {
         &self.finder_results
     }
 
+    /// The view that the View options show: the workspace's, or the history's.
+    fn listed_view(&self) -> View {
+        if self.shows_history() { self.sidebar.history_view.clone() } else { self.view() }
+    }
+
     pub(super) fn change_view(&mut self, change: impl FnOnce(&mut View), cx: &mut Context<Self>) {
+        if self.shows_history() {
+            change(&mut self.sidebar.history_view);
+            return self.refresh_view_options(cx);
+        }
         let scope = self.scope();
         let mut view = self.view();
         change(&mut view);
@@ -80,11 +89,11 @@ impl Workbench {
 
     /// Whether the notes outside any folder can be grouped by tag: on HackMD, in the tree.
     fn can_group(&self, cx: &App) -> bool {
-        self.workspace.is_hackmd() && !self.lists_results(cx)
+        self.workspace.is_hackmd() && !self.lists_results(cx) && !self.shows_history()
     }
 
     fn view_changes(&self, cx: &App) -> usize {
-        self.view().changes() + usize::from(self.can_group(cx) && !self.preferences.tag_groups)
+        self.listed_view().changes() + usize::from(self.can_group(cx) && !self.preferences.tag_groups)
     }
 
     pub(super) fn open_view_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -98,6 +107,7 @@ impl Workbench {
 
     /// Shows a choice in the menu, which stays open.
     fn refresh_view_options(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
         if let Some(open) = self.menu.as_ref().filter(|m| m.place == MenuPlace::ViewOptions) {
             let menu = open.menu.clone();
             let entries = self.view_options(cx);
@@ -106,7 +116,7 @@ impl Workbench {
     }
 
     fn view_options(&self, cx: &mut Context<Self>) -> Vec<Entry> {
-        let view = self.view();
+        let view = self.listed_view();
         let mut entries = Vec::new();
         // One of a few choices closes the menu; one to turn on and off keeps it open.
         let choice = |label: &'static str, on: bool, change: fn(&mut View), cx: &mut Context<Self>| {
@@ -145,7 +155,7 @@ impl Workbench {
         entries.push(Entry::Label("Search In".into()));
         entries.push(choice("Workspace", !view.folder_only, |v| v.folder_only = false, cx).into());
         let folder = choice("Current Folder", view.folder_only, |v| v.folder_only = true, cx);
-        entries.push(folder.enabled(self.current_folder().is_some()).into());
+        entries.push(folder.enabled(self.current_folder().is_some() && !self.shows_history()).into());
 
         entries.extend([Entry::Separator, Entry::Label("Sort".into())]);
         for sort in Sort::ALL {
@@ -153,7 +163,7 @@ impl Workbench {
             entries.push(Item::new(sort.label(), choose).checked(sort == view.sort).into());
         }
 
-        let choices = finder::choices(&self.tree);
+        let choices = finder::choices(self.listed());
         if self.workspace.is_hackmd() {
             let filters: [(_, _, RoleFilter); 2] = [
                 ("Read Permission", choices.read, |v| &mut v.read),

@@ -10,8 +10,8 @@ use crate::search::{BacklinkTarget, LinkTarget};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, FocusHandle, FontWeight, IntoElement,
-    KeyBinding, ScrollHandle, SharedString, Task, Window, actions, div, point, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, FocusHandle, FontWeight, IntoElement, KeyBinding,
+    ScrollHandle, SharedString, Task, Window, actions, div, point, prelude::*, px,
 };
 use hackdesk_workspace::{PaneId, Tab};
 use std::time::Duration;
@@ -268,7 +268,7 @@ impl Workbench {
             .border_1()
             .border_color(colors.border_default)
             .bg(colors.background_muted)
-            .shadow(shadow())
+            .shadow(ui::large_shadow())
             .text_size(xs)
             .line_height(px(16.))
             .text_color(colors.text_default)
@@ -295,20 +295,8 @@ impl Workbench {
     }
 }
 
-/// Tailwind's `shadow-lg`. CSS blurs half as much for the same number.
-fn shadow() -> Vec<BoxShadow> {
-    let layer = |y: f32, blur: f32, spread: f32| BoxShadow {
-        color: gpui::black().opacity(0.1),
-        offset: point(px(0.), px(y)),
-        blur_radius: px(blur / 2.),
-        spread_radius: px(spread),
-        inset: false,
-    };
-    vec![layer(10., 15., -3.), layer(4., 6., -4.)]
-}
-
 /// Such as `Nov 20, 12:00 PM`.
-fn date(millis: Option<i64>) -> String {
+pub(super) fn date(millis: Option<i64>) -> String {
     let time = millis.and_then(|m| jiff::Timestamp::from_millisecond(m).ok());
     let shown = |t: jiff::Timestamp| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %-I:%M %p");
     time.map_or("No date".into(), |t| shown(t).to_string())

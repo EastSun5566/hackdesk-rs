@@ -105,7 +105,10 @@ impl Workbench {
             (true, false) => "Save note",
         };
         let save_color = if dirty { colors.primary_default } else { colors.text_subtle };
-        let save_icon = if saving { Icon::LoaderCircle } else { Icon::Save };
+        let save_icon = match saving {
+            true => ui::spinner(("saving", pane.0 as usize), 16, save_color).into_any_element(),
+            false => ui::icon(Icon::Save, 16, save_color).into_any_element(),
+        };
         let can_save = dirty && !saving;
         let save = div()
             .id(("save", pane.0 as usize))
@@ -116,7 +119,7 @@ impl Workbench {
             .rounded(px(Theme::RADIUS_SMALL))
             .when(can_save, |d| d.hover(move |d| d.bg(colors.element_bg_hover)))
             .when(!can_save, |d| d.opacity(0.65))
-            .child(ui::icon(save_icon, 16, save_color))
+            .child(save_icon)
             .tooltip(ui::tooltip(tip, self.keys("save-note", cx).map(Into::into)))
             .on_click(cx.listener(move |this, _, _, cx| this.save(id, cx)));
         let (details_icon, details_tip) = match self.shows_details(pane) {

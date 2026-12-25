@@ -331,7 +331,7 @@ impl Tree {
         let loose = notes.into_iter().filter(|n| n.folder.is_none());
         match groups {
             Some(groups) => add_tag_groups(loose.collect(), groups, &mut rows),
-            None => rows.extend(loose.map(|note| note_row(note, 0))),
+            None => rows.extend(loose.map(|note| Row::of_note(0, note))),
         }
         rows
     }
@@ -354,15 +354,17 @@ impl Tree {
             if is_open {
                 self.add_folders(Some(&folder.id), depth + 1, open, notes, rows);
                 let inside = notes.iter().filter(|n| n.folder.as_ref() == inside);
-                rows.extend(inside.map(|note| note_row(note, depth + 1)));
+                rows.extend(inside.map(|note| Row::of_note(depth + 1, note)));
             }
         }
     }
 }
 
-fn note_row(note: &Note, depth: usize) -> Row {
-    let label = if note.title.trim().is_empty() { "Untitled".into() } else { note.title.clone() };
-    Row { depth, label, kind: RowKind::Note { id: note.id.clone(), updated_at: note.updated_at } }
+impl Row {
+    pub fn of_note(depth: usize, note: &Note) -> Self {
+        let label = if note.title.trim().is_empty() { "Untitled".into() } else { note.title.clone() };
+        Self { depth, label, kind: RowKind::Note { id: note.id.clone(), updated_at: note.updated_at } }
+    }
 }
 
 fn add_tag_groups(notes: Vec<&Note>, groups: TagGroups, rows: &mut Vec<Row>) {
@@ -383,7 +385,7 @@ fn add_tag_groups(notes: Vec<&Note>, groups: TagGroups, rows: &mut Vec<Row>) {
         let kind = RowKind::Tag { tag: tag.to_owned(), open, count: notes.len() };
         rows.push(Row { depth: 0, label: label(tag), kind });
         if open {
-            rows.extend(notes.into_iter().map(|note| note_row(note, 1)));
+            rows.extend(notes.into_iter().map(|note| Row::of_note(1, note)));
         }
     }
 }

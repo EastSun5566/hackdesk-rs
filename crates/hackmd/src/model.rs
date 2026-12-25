@@ -316,7 +316,7 @@ pub enum Resolution {
 }
 
 /// A note in the trash. HackMD does not return its content.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrashedNote {
     pub id: String,
     pub title: String,

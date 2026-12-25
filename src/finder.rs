@@ -101,6 +101,13 @@ pub fn choices(tree: &Tree) -> Choices {
     Choices { tags, read: used(|p| p.read), write: used(|p| p.write) }
 }
 
+/// The notes of `tree` that the filters of `view` take, in its order.
+pub fn viewed<'a>(tree: &'a Tree, view: &View) -> Vec<&'a Note> {
+    let mut notes: Vec<_> = tree.notes.iter().filter(|note| view.takes(note)).collect();
+    notes.sort_by(|a, b| view.sort.compare(a, b));
+    notes
+}
+
 /// The notes of `tree` that match `query` and the filters of `view`. `text_matches` maps note ids to
 /// snippets for the notes whose text matched, and `folder` is the current one, `Some(None)` being the
 /// top level. Without a query or filters there are no results: the sidebar then shows the tree.

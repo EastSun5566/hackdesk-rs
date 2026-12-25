@@ -12,7 +12,7 @@ use gpui::{App, AppContext, Context, Pixels, Point, SharedString, Window};
 use hackdesk_workspace::{PaneId, TabId};
 
 impl Workbench {
-    fn item(
+    pub(super) fn item(
         cx: &mut Context<Self>,
         icon: Icon,
         label: impl Into<SharedString>,
@@ -76,10 +76,12 @@ impl Workbench {
         entries.push(item(Icon::CopyPlus, "Duplicate Note", duplicate, cx).into());
         let export: Act = |this, id, window, cx| on_open("hackdesk.export.markdown")(this, id, window, cx);
         entries.push(item(Icon::Download, "Export Markdown", export, cx).into());
-        let results = self.lists_results(cx);
-        if results && self.tree.note(id).is_some_and(|n| n.folder.is_some()) {
+        let history = self.shows_history();
+        let results = self.lists_results(cx) && !history;
+        if (results || history) && self.find_note(id).is_some_and(|n| n.folder.is_some()) {
             let show: Act = |this, id, window, cx| {
-                let folder = this.tree.note(id).and_then(|n| n.folder.clone());
+                let folder = this.find_note(id).and_then(|n| n.folder.clone());
+                this.sidebar.panel = None;
                 this.clear_search(cx);
                 this.preview_note(id, cx);
                 this.show_folder(folder.as_deref(), window, cx);
@@ -95,8 +97,13 @@ impl Workbench {
             |this, id, window, cx| this.open_palette(Mode::MoveNote(id.to_owned()), window, cx);
         entries.push(item(Icon::FolderOpen, "Move to…", move_to, cx).into());
         entries.push(Entry::Separator);
-        let delete: Act = |this, id, window, cx| this.ask_delete(id, window, cx);
-        entries.push(item(Icon::Trash2, self.delete_label(), delete, cx).destructive().into());
+        if history {
+            let remove: Act = |this, id, _, cx| this.remove_from_history(id, cx);
+            entries.push(item(Icon::ListX, "Remove from History", remove, cx).into());
+        } else {
+            let delete: Act = |this, id, window, cx| this.ask_delete(id, window, cx);
+            entries.push(item(Icon::Trash2, self.delete_label(), delete, cx).destructive().into());
+        }
         self.open_menu(MenuPlace::At(at), entries, window, cx);
     }
 

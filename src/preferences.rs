@@ -35,6 +35,8 @@ pub struct Preferences {
     pub workspace: Option<Workspace>,
     /// How each workspace's notes are listed.
     pub views: BTreeMap<String, View>,
+    /// The notes each HackMD account took out of its history, by note id.
+    pub removed_from_history: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What New Tab opens while a note is open.
@@ -61,6 +63,7 @@ impl Default for Preferences {
             closed_tags: BTreeSet::new(),
             workspace: None,
             views: BTreeMap::new(),
+            removed_from_history: BTreeMap::new(),
         }
     }
 }

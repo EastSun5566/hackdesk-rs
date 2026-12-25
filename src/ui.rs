@@ -11,11 +11,13 @@ use crate::assets::Icon;
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Folder, NoteKind};
 use gpui::{
-    AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontFeatures, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, SharedString, Stateful,
-    StyleRefinement, Svg, Window, deferred, div, img, prelude::*, px, rgba, svg,
+    Animation, AnimationExt, AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontFeatures,
+    FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, SharedString,
+    Stateful, StyleRefinement, Svg, Transformation, Window, deferred, div, img, percentage, prelude::*, px,
+    rgba, svg,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Digits of the same width, so numbers under each other line up.
 pub fn even_digits() -> FontFeatures {
@@ -25,6 +27,14 @@ pub fn even_digits() -> FontFeatures {
 /// An icon at `size` pixels, in the text colour around it unless given one.
 pub fn icon(icon: Icon, size: u32, color: Hsla) -> Svg {
     svg().path(icon.path(size)).size(px(size as f32)).flex_none().text_color(color)
+}
+
+/// Turns for as long as something takes.
+pub fn spinner(id: impl Into<ElementId>, size: u32, color: Hsla) -> impl IntoElement {
+    let turn = Animation::new(Duration::from_secs(1)).repeat();
+    icon(Icon::LoaderCircle, size, color).with_animation(id, turn, |icon, turned| {
+        icon.with_transformation(Transformation::rotate(percentage(turned)))
+    })
 }
 
 /// How much a button stands out.
@@ -374,6 +384,18 @@ pub fn raised_shadow() -> Vec<BoxShadow> {
         spread_radius: px(0.),
         inset: false,
     }]
+}
+
+/// Tailwind's `shadow-lg`. CSS blurs half as much for the same number.
+pub fn large_shadow() -> Vec<BoxShadow> {
+    let layer = |y: f32, blur: f32, spread: f32| BoxShadow {
+        color: gpui::black().opacity(0.1),
+        offset: gpui::point(px(0.), px(y)),
+        blur_radius: px(blur / 2.),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![layer(10., 15., -3.), layer(4., 6., -4.)]
 }
 
 /// The dot of a radio button.

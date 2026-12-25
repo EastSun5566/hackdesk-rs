@@ -66,7 +66,7 @@ impl Workbench {
     }
 
     pub(super) fn duplicate_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(place) = self.hackmd_place() {
+        if let Some(place) = self.hackmd_place_of(id) {
             return self.duplicate_hackmd_note(place, id, cx);
         }
         let note = match self.vault.read_note(id) {
@@ -130,7 +130,7 @@ impl Workbench {
 
     /// Asks for a new title for a note.
     pub fn ask_rename(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = self.tree.note(note_id) else { return };
+        let Some(note) = self.find_note(note_id) else { return };
         let (id, title) = (note_id.to_owned(), note.title.clone());
         let file = !self.workspace.is_hackmd();
         let dialog = cx.new(|cx| {
@@ -144,10 +144,10 @@ impl Workbench {
     /// Renames a note. A blank or unchanged title changes nothing.
     pub fn rename_note(&mut self, note_id: &str, title: &str, cx: &mut Context<Self>) {
         let title = title.trim();
-        if title.is_empty() || self.tree.note(note_id).is_none_or(|n| n.title == title) {
+        if title.is_empty() || self.find_note(note_id).is_none_or(|n| n.title == title) {
             return;
         }
-        if let Some(place) = self.hackmd_place() {
+        if let Some(place) = self.hackmd_place_of(note_id) {
             return self.rename_hackmd_note(place, note_id, title, cx);
         }
         match self.vault.rename_note(note_id, title, self.open_revision(note_id).as_ref()) {
@@ -158,10 +158,10 @@ impl Workbench {
 
     /// Moves a note into a folder, by id (`None`: the root), keeping its name if free.
     pub fn move_note(&mut self, note_id: &str, folder: Option<&str>, cx: &mut Context<Self>) {
-        if self.tree.note(note_id).is_some_and(|n| n.folder.as_deref() == folder) {
+        if self.find_note(note_id).is_some_and(|n| n.folder.as_deref() == folder) {
             return;
         }
-        if let Some(place) = self.hackmd_place() {
+        if let Some(place) = self.hackmd_place_of(note_id) {
             return self.move_hackmd_note(place, note_id, folder, cx);
         }
         let parent = folder.and_then(vault_folder_path);
@@ -177,7 +177,7 @@ impl Workbench {
 
     /// Asks before moving a note to the trash.
     pub fn ask_delete(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = self.tree.note(note_id) else { return };
+        let Some(note) = self.find_note(note_id) else { return };
         let (id, title) = (note_id.to_owned(), note.title.clone());
         let (heading, detail, action) = match &self.workspace {
             Workspace::Local => {
@@ -202,7 +202,7 @@ impl Workbench {
 
     /// Moves a note to the trash and closes its tabs, with any unsaved text.
     pub fn delete_note(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(place) = self.hackmd_place() {
+        if let Some(place) = self.hackmd_place_of(note_id) {
             return self.delete_hackmd_note(place, note_id, window, cx);
         }
         let next = self.row_after(note_id);
@@ -452,7 +452,7 @@ impl Workbench {
     ) {
         use super::sidebar::Item;
         let name = match &item {
-            Item::Note(id) => self.tree.note(id).map(|n| n.title.clone()),
+            Item::Note(id) => self.find_note(id).map(|n| n.title.clone()),
             Item::Folder(id) => self.tree.folder(id).map(|f| f.name.clone()),
             Item::Root | Item::Tag(_) => None,
         };

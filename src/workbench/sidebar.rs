@@ -5,11 +5,13 @@
 //! and close folders, Enter opens, F2 renames, and typing letters goes to the next row that starts
 //! with them. Clicking a note shows it in a preview tab; double-clicking keeps the tab.
 
+use super::cards::Card;
 use super::dragging::{self, DraggedFolder, DraggedNote, DropPlace, Side};
+use super::history::Panel;
 use super::notes::Renaming;
 use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
-use crate::finder;
+use crate::finder::{self, View};
 use crate::scrollbar::{self, edge_fades, scrollbar};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Row, RowKind};
@@ -108,13 +110,17 @@ pub(super) struct Sidebar {
     /// Whether the sidebar was used yet. Until then, no row looks as if it has the keyboard.
     used: bool,
     scroll: UniformListScrollHandle,
-    results_scroll: gpui::ScrollHandle,
+    pub results_scroll: gpui::ScrollHandle,
     /// The search box is in place of the workspace switcher.
     searching: bool,
     pub renaming: Option<Renaming>,
     /// What was dragged last, and where it would go.
     pub dragged: Option<Item>,
     pub drop: Option<DropPlace>,
+    /// What is shown in place of the tree.
+    pub panel: Option<Panel>,
+    pub history_view: View,
+    pub card: Option<Card>,
     /// Letters typed to find a row, and when the last one was.
     typed: Option<(String, Instant)>,
 }
@@ -134,6 +140,9 @@ impl Default for Sidebar {
             renaming: None,
             dragged: None,
             drop: None,
+            panel: None,
+            history_view: View::default(),
+            card: None,
             typed: None,
         }
     }
@@ -201,6 +210,10 @@ impl Workbench {
         let row = self.rows().iter().position(|row| Item::of(row) == to);
         if let Some(row) = row {
             self.sidebar.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        match &to {
+            Item::Note(id) => self.row_hovered(id, true, cx),
+            _ => self.sidebar.card = None,
         }
         self.sidebar.cursor = to;
         self.sidebar.take_keyboard(true);
@@ -425,6 +438,7 @@ impl Workbench {
             .child(self.render_sidebar_header(window, cx))
             .children(self.render_connect(cx))
             .child(content)
+            .children(self.render_panel_rows(cx))
             .child(self.render_footer(window, cx))
             .child(self.render_sidebar_edge(cx))
             .into_any_element()
@@ -527,6 +541,12 @@ impl Workbench {
 
     /// The list of notes: the tree, results, or what says why there are none.
     fn render_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(trash) = self.render_trash(window, cx) {
+            return trash;
+        }
+        if self.shows_history() {
+            return self.render_tree(window, cx);
+        }
         let empty = self.tree.folders.is_empty() && self.tree.notes.is_empty();
         if empty && self.is_loading() && self.workspace.is_hackmd() {
             return self.render_loading(cx);
@@ -576,21 +596,34 @@ impl Workbench {
         let dragged_note = matches!(self.sidebar.dragged, Some(Item::Note(_)));
         let to_root = dragged_note && self.drop_shown(cx).is_some_and(|drop| drop.folder.is_none());
         // Below the last row: a click selects the top level.
-        let blank = div()
-            .id("tree-blank")
-            .absolute()
-            .inset_0()
-            .top(px(ROW * count as f32))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.desk.selected_folder = None;
-                this.clicked(Item::Root, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.open_blank_menu(event.position, window, cx)
-                }),
-            );
+        let history = self.shows_history();
+        let blank = (!history).then(|| {
+            div()
+                .id("tree-blank")
+                .absolute()
+                .inset_0()
+                .top(px(ROW * count as f32))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.desk.selected_folder = None;
+                    this.clicked(Item::Root, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.open_blank_menu(event.position, window, cx)
+                    }),
+                )
+        });
+        let head = if history {
+            let options = self.view_options_button(cx).into_any_element();
+            self.render_panel_header("History", options, cx)
+        } else {
+            self.render_root(window, cx).into_any_element()
+        };
+        let rows = match self.render_no_history(cx) {
+            Some(none) => div().flex().flex_1().min_h_0().child(none),
+            None => div().relative().flex_1().min_h_0().children(blank).child(list).child(fades),
+        };
         div()
             .id("tree")
             .relative()
@@ -626,8 +659,8 @@ impl Workbench {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.render_root(window, cx))
-            .child(div().relative().flex_1().min_h_0().child(blank).child(list).child(fades))
+            .child(head)
+            .child(rows)
             .child(bar)
             .children(to_root.then(|| {
                 let bg = cx.colors().background_primary_subtler.opacity(0.4);
@@ -737,6 +770,7 @@ impl Workbench {
     /// After a click in the tree: the keyboard goes there, without showing the cursor.
     fn clicked(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.cursor = item;
+        self.sidebar.card = None;
         self.sidebar.take_keyboard(false);
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -755,13 +789,15 @@ impl Workbench {
         let colors = cx.colors().clone();
         let group: SharedString = format!("row-{index}").into();
         let item = Item::of(row);
+        // The history is a list, not a tree.
+        let flat = self.shows_history();
         let active = self.active_note_id();
         let active_folder = active.as_deref().and_then(|id| self.tree.note(id)).map(|n| n.folder.clone());
         let selected_folder = &self.desk.selected_folder;
         let selected = match &item {
             Item::Note(id) => {
                 Some(id) == active.as_ref()
-                    && (selected_folder.is_none() || active_folder.as_ref() == Some(selected_folder))
+                    && (flat || selected_folder.is_none() || active_folder.as_ref() == Some(selected_folder))
             }
             // The selected note's row stands for its folder.
             Item::Folder(id) => {
@@ -769,6 +805,7 @@ impl Workbench {
             }
             Item::Root | Item::Tag(_) => false,
         };
+        let indent = if flat { 0. } else { INDENT * (row.depth + 1) as f32 };
         let guides = (0..=row.depth).map(|level| {
             div()
                 .absolute()
@@ -821,7 +858,7 @@ impl Workbench {
         let pill = div()
             .id(("row", index))
             .absolute()
-            .left(px(INDENT * (row.depth + 1) as f32))
+            .left(px(indent))
             .right_0()
             .top_0()
             .h(px(32.))
@@ -842,7 +879,7 @@ impl Workbench {
             _ if named => {
                 let icon = match &row.kind {
                     RowKind::Note { id, .. } => {
-                        let kind = self.tree.kind(id);
+                        let kind = self.listed().kind(id);
                         ui::icon(ui::note_icon(kind), 14, colors.icon_subtle).into_any_element()
                     }
                     RowKind::Folder { id, open, .. } => ui::folder_icon(self.tree.folder(id), *open, cx),
@@ -864,7 +901,7 @@ impl Workbench {
             .relative()
             .h(px(ROW))
             .w_full()
-            .when(self.preferences.tree_guides, |d| d.children(guides))
+            .when(self.preferences.tree_guides && !flat, |d| d.children(guides))
             .when(self.is_dragged(&item, cx), |d| d.opacity(0.4))
             .child(pill.children((!named && self.cursor_ring(&item, window)).then(|| cursor_ring(cx))))
             .children(line)
@@ -990,19 +1027,24 @@ impl Workbench {
     ) -> gpui::Stateful<gpui::Div> {
         let colors = cx.colors().clone();
         let (click, menu) = (id.to_owned(), id.to_owned());
-        let folder = self.tree.note(id).and_then(|n| n.folder.as_deref());
-        let about = self.tree.path(folder).iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(" / ");
+        let (tree, hovered) = (self.listed(), id.to_owned());
+        let folder = tree.note(id).and_then(|n| n.folder.as_deref());
+        let about = tree.path(folder).iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(" / ");
         let dragged = DraggedNote {
             id: id.to_owned(),
             title: title.to_owned().into(),
-            kind: self.tree.kind(id),
+            kind: tree.kind(id),
             about: about.into(),
         };
         let (workbench, item) = (cx.entity(), Item::Note(id.to_owned()));
-        pill.child(ui::icon(ui::note_icon(self.tree.kind(id)), 14, colors.icon_subtle))
+        pill.child(ui::icon(ui::note_icon(tree.kind(id)), 14, colors.icon_subtle))
             .child(label)
             .child(date(updated_at, cx))
-            .on_drag(dragged, move |note, _, _, cx| dragging::show(&workbench, item.clone(), note, cx))
+            .children(self.row_card(id, cx))
+            .on_hover(cx.listener(move |this, over, _, cx| this.row_hovered(&hovered, *over, cx)))
+            .when(!self.shows_history(), |d| {
+                d.on_drag(dragged, move |note, _, _, cx| dragging::show(&workbench, item.clone(), note, cx))
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1170,7 +1212,12 @@ fn arrow_over(
 }
 
 /// A quiet button in the tree: only its icon, which darkens under the pointer.
-fn tree_button(id: impl Into<gpui::ElementId>, icon: Icon, size: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub(super) fn tree_button(
+    id: impl Into<gpui::ElementId>,
+    icon: Icon,
+    size: f32,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
     tree_button_in(id, icon, size, cx.colors().icon_subtle, cx)
 }
 
@@ -1196,7 +1243,7 @@ pub(super) fn tree_button_in(
 }
 
 /// When a note changed, such as "Nov 20".
-fn date(millis: Option<i64>, cx: &App) -> gpui::Div {
+pub(super) fn date(millis: Option<i64>, cx: &App) -> gpui::Div {
     let text = millis
         .and_then(|m| jiff::Timestamp::from_millisecond(m).ok())
         .map(|time| time.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d").to_string());
@@ -1209,7 +1256,7 @@ fn date(millis: Option<i64>, cx: &App) -> gpui::Div {
 }
 
 /// The outline of the row the keyboard is on.
-fn cursor_ring(cx: &App) -> gpui::Div {
+pub(super) fn cursor_ring(cx: &App) -> gpui::Div {
     div()
         .absolute()
         .top_0()
@@ -1232,7 +1279,7 @@ fn ring(color: gpui::Hsla) -> Vec<gpui::BoxShadow> {
 }
 
 /// Fades the rows at the ends of a list in the sidebar, beside its scrollbar.
-fn list_fades(handle: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn list_fades(handle: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
     let fades = edge_fades(handle, Axis::Vertical, 32., cx.colors().background_muted);
     div().absolute().top_0().bottom_0().left_0().right(scrollbar::gutter(cx)).child(fades)
 }

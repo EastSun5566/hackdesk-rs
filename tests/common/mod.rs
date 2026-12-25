@@ -60,17 +60,29 @@ pub fn press<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, k
     }
 }
 
-/// Click at a point of the window, `count` times in a row, with the left or the right button.
+/// Click `count` times at a point in the window.
 #[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
 pub fn click<V: 'static>(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<V>,
+    at: (f32, f32),
+    button: MouseButton,
+    count: usize,
+) {
+    click_with(cx, window, at, button, count, Modifiers::default());
+}
+
+/// [`click`] with keys held.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
+pub fn click_with<V: 'static>(
     cx: &mut HeadlessAppContext,
     window: WindowHandle<V>,
     (x, y): (f32, f32),
     button: MouseButton,
     count: usize,
+    modifiers: Modifiers,
 ) {
     let position = point(px(x), px(y));
-    let modifiers = Modifiers::default();
     // Drawn before the press, and once more for the buttons that only appear under the pointer.
     hover(cx, window, (x, y));
     redraw(cx, window);

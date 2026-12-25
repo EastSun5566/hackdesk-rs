@@ -585,3 +585,56 @@ fn hackmd_screenshots() {
     redraw(&mut cx, window);
     shoot(&mut cx, "settings-hackmd");
 }
+
+#[test]
+fn the_history_lists_notes_of_every_workspace_until_they_are_removed() {
+    let (dir, _fake, mut cx, window) = signed_in();
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    update(&mut cx, window, |w, window, cx| w.run("go-history", window, cx));
+    let mut shown = rows(&mut cx, window);
+    shown.sort();
+    assert_eq!(shown, ["Diary", "Lab notes", "Plan"]);
+
+    let lab = rows(&mut cx, window).iter().position(|r| r == "Lab notes").unwrap();
+    let place = (150., 149. + 34. * lab as f32);
+    click(&mut cx, window, place, MouseButton::Left, 1);
+    assert_eq!(text(&mut cx, window), "# Lab notes\n", "it is read from its team");
+
+    click(&mut cx, window, place, MouseButton::Right, 1);
+    press(&mut cx, window, "up enter");
+    assert!(!rows(&mut cx, window).contains(&"Lab notes".to_owned()));
+    let saved = hackdesk_rs::preferences::Preferences::load(dir.path());
+    assert!(saved.removed_from_history["u1"].contains("t1"));
+
+    let diary = rows(&mut cx, window).iter().position(|r| r == "Diary").unwrap();
+    click(&mut cx, window, (150., 149. + 34. * diary as f32), MouseButton::Left, 1);
+    update(&mut cx, window, |w, window, cx| w.run("focus-previous-tab", window, cx));
+    assert!(rows(&mut cx, window).contains(&"Lab notes".to_owned()), "opening it again lists it again");
+}
+
+#[test]
+fn deleted_notes_are_restored_from_the_trash() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    fake.change_elsewhere("n1", |note| note.deleted = true);
+    fake.change_elsewhere("n2", |note| note.deleted = true);
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    update(&mut cx, window, |w, window, cx| w.run("show-trash", window, cx));
+    let trashed = |cx: &mut HeadlessAppContext| {
+        let owned = |(title, on): (&str, bool)| (title.to_owned(), on);
+        read(cx, window, |w, _| w.trashed().into_iter().map(owned).collect::<Vec<_>>())
+    };
+    assert_eq!(trashed(&mut cx), [("Plan".into(), false), ("Diary".into(), false)]);
+
+    // Restores the first with the button of its row.
+    click(&mut cx, window, (360., 144.), MouseButton::Left, 1);
+    assert!(!fake.note("n1").deleted);
+    assert_eq!(trashed(&mut cx), [("Diary".into(), false)]);
+    assert_eq!(notices(&mut cx, window), ["Restored “Plan”."]);
+    click(&mut cx, window, (150., 144.), MouseButton::Left, 1);
+    assert_eq!(trashed(&mut cx), [("Diary".into(), true)]);
+
+    // "Open" in the notification.
+    update(&mut cx, window, |w, window, cx| w.press_notice(window, cx));
+    assert_eq!(text(&mut cx, window), "# Plan\n");
+    assert_eq!(rows(&mut cx, window).last().unwrap(), "  Plan");
+}

@@ -265,7 +265,7 @@ impl Workbench {
             .items_center()
             .gap(px(4.))
             .px(px(8.))
-            .pt(px(8.))
+            .pt(px(6.))
             .pb(px(1.))
             .child(account)
             .child(settings)
