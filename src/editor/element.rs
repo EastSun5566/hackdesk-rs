@@ -126,8 +126,9 @@ impl Element for EditorElement {
             let bounds = Bounds::from_corners(point(column.start, span.start), point(column.end, span.end));
             window.paint_quad(fill(bounds, color).corner_radii(corners));
         }
+        let tinted = focused || !editor.quiet;
         let cursor_line =
-            in_view.iter().find(|l| focused && l.source.start <= cursor && cursor <= l.source.end);
+            in_view.iter().find(|l| tinted && l.source.start <= cursor && cursor <= l.source.end);
         if let Some(line) = cursor_line
             && let Some(shaped) = &line.shaped
             && let Some(color) = shaped.style.active_fill(&line.info, colors)
@@ -145,6 +146,8 @@ impl Element for EditorElement {
                 window.paint_quad(fill(bounds, colors.selection()));
             }
         }
+
+        editor.paint_matches(layout, colors, window);
 
         let pointer = window.mouse_position();
         for line in &in_view {

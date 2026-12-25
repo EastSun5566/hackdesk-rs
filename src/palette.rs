@@ -14,6 +14,7 @@
 
 use crate::assets::Icon;
 use crate::keymap::Platform;
+use crate::scrollbar::{self, scrollbar};
 use crate::search::fuzzy::{FuzzySearch, SearchFields};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
@@ -383,7 +384,7 @@ impl Palette {
             .flex_none()
             .items_center()
             .gap(px(10.))
-            .h(px(32.))
+            .h(px(ROW_HEIGHT))
             .px(px(10.))
             .rounded(px(Theme::RADIUS_SMALL))
             .when(index == self.selected && !item.disabled, |d| d.bg(colors.element_bg_hover))
@@ -431,6 +432,11 @@ impl Palette {
     }
 }
 
+/// The heights of the list, of its rows, and of the names of its groups.
+const LIST_HEIGHT: f32 = 352.;
+const ROW_HEIGHT: f32 = 32.;
+const HEADING_HEIGHT: f32 = 28.;
+
 impl Focusable for Palette {
     /// The search box's, so typing goes to it.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -447,8 +453,12 @@ impl Render for Palette {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .h(px(352.))
+            .h(px(LIST_HEIGHT))
             .p(px(6.));
+        let groups = (0..self.items.len()).filter(|i| self.starts_group(*i)).count();
+        if self.items.len() as f32 * ROW_HEIGHT + groups as f32 * HEADING_HEIGHT + 12. > LIST_HEIGHT {
+            list = list.pr(px(6.) + scrollbar::gutter(cx));
+        }
         for index in 0..self.items.len() {
             if self.starts_group(index) {
                 list = list.child(
@@ -456,7 +466,7 @@ impl Render for Palette {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .h(px(28.))
+                        .h(px(HEADING_HEIGHT))
                         .px(px(10.))
                         .text_size(cx.theme().xs())
                         .font_weight(FontWeight::MEDIUM)
@@ -532,7 +542,7 @@ impl Render for Palette {
             .flex_col()
             .text_size(cx.theme().menu())
             .child(search)
-            .child(list)
+            .child(div().relative().child(list).child(scrollbar("palette-scrollbar", &self.scroll)))
             .child(footer)
     }
 }

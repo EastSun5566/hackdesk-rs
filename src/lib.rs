@@ -46,6 +46,7 @@ pub mod keymap;
 pub mod menu;
 pub mod palette;
 pub mod rich;
+pub mod scrollbar;
 pub mod settings;
 pub mod settings_dialog;
 pub mod text_field;

@@ -75,7 +75,7 @@ impl Workbench {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.show_folder(folder.as_deref(), window, cx)),
                 );
-            [crumb.into_any_element(), div().flex_none().opacity(0.6).child("/").into_any_element()]
+            [crumb.into_any_element(), div().flex_none().w(px(5.)).opacity(0.6).child("/").into_any_element()]
         });
         let crumbs: Vec<AnyElement> = crumbs.collect();
         let title = if tab.is_draft() { "Unsaved draft".into() } else { tab.title.clone() };

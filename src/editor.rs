@@ -15,17 +15,19 @@
 
 use crate::completion::Menu;
 use crate::document::Document;
-use crate::document::completions::{self, Host, LocalTime};
+use crate::document::completions::{Host, LocalTime};
 use crate::markdown::code::Highlighter;
 use crate::markdown::{self, Active, Analysis, Atom};
 use crate::rich::Pictures;
+use crate::scrollbar::{self, scrollbar};
 use crate::theme::ActiveTheme;
 use element::EditorElement;
+use find::{CloseFind, Find, FindNext, FindPrevious, FindState};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
     IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollHandle, SharedString, UTF16Selection, Window, actions, anchored, deferred, div, point,
-    prelude::*, px, size,
+    Render, ScrollHandle, UTF16Selection, UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    size,
 };
 pub use images::ImageLoader;
 use images::Images;
@@ -37,7 +39,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod atoms;
+mod completions;
 mod element;
+mod find;
 mod images;
 mod inline;
 mod layout;
@@ -148,6 +152,7 @@ pub(crate) fn bind_text_keys(context: &'static str, cx: &mut App) {
 /// The editor's key bindings.
 pub fn bind_keys(cx: &mut App) {
     bind_text_keys("Editor", cx);
+    find::bind_keys(cx);
     let editor = Some("Editor");
     let mac = cfg!(target_os = "macos");
     let pick = |mac_keys: &'static str, keys: &'static str| if mac { mac_keys } else { keys };
@@ -178,9 +183,11 @@ pub struct Editor {
     analysis: Analysis,
     /// The byte range of each line of the text.
     line_ranges: Vec<Range<usize>>,
-    /// Where the cursor is, for what shows its source. Nothing does before the editor first gets the
-    /// focus, and it stays put while the mouse selects, so text does not move under the pointer.
+    /// Where the cursor is, for what shows its source. It stays put while the mouse selects, so text
+    /// does not move under the pointer.
     revealed: Option<Active>,
+    /// Opened without the keyboard: nothing shows where the cursor is until the editor gets it.
+    pub quiet: bool,
     scroll: ScrollHandle,
     /// Bring the cursor into view in the next frame.
     follow_cursor: bool,
@@ -203,6 +210,8 @@ pub struct Editor {
     highlighter: RefCell<Highlighter>,
     /// The open completion menu.
     menu: Option<Menu>,
+    menu_scroll: UniformListScrollHandle,
+    find: FindState,
     /// What completions read from the app: notes, tags, the user's name, the time.
     host: Box<dyn Host>,
     /// HackMD's decorations of each line, kept between edits.
@@ -237,6 +246,7 @@ impl Editor {
             analysis: Analysis::default(),
             line_ranges: Vec::new(),
             revealed: None,
+            quiet: false,
             scroll: ScrollHandle::new(),
             follow_cursor: false,
             hovered: None,
@@ -250,6 +260,8 @@ impl Editor {
             heights: RefCell::default(),
             highlighter: RefCell::default(),
             menu: None,
+            menu_scroll: UniformListScrollHandle::new(),
+            find: FindState::default(),
             host: Box::new(LocalHost),
             lines: markdown::LineCache::default(),
         };
@@ -271,6 +283,7 @@ impl Editor {
         self.line_ranges = markdown::line_ranges(&self.doc.text);
         // Forget the code of blocks that are gone.
         self.highlighter.get_mut().keep(self.analysis.fences.len());
+        self.find.refresh(&self.doc.text);
         // Where the source shows must fit the new text, even while the mouse is down.
         if self.revealed.is_some() {
             self.reveal();
@@ -389,14 +402,14 @@ impl Editor {
     fn up(&mut self, _: &Up, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.menu {
             menu.select(-1);
-            return cx.notify();
+            return self.show_option(cx);
         }
         self.vertical(-1, false, w, cx);
     }
     fn down(&mut self, _: &Down, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.menu {
             menu.select(1);
-            return cx.notify();
+            return self.show_option(cx);
         }
         self.vertical(1, false, w, cx);
     }
@@ -479,88 +492,6 @@ impl Editor {
     pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
         self.dirty = false;
         cx.notify();
-    }
-
-    // Completions.
-
-    fn show_completions(&mut self, _: &ShowCompletions, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = Menu::open(&self.doc.text, self.doc.cursor(), true, &*self.host);
-        cx.notify();
-    }
-    fn close_completions(&mut self, _: &CloseCompletions, _: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
-            cx.notify();
-        } else {
-            cx.propagate();
-        }
-    }
-
-    /// Applies the picked option. Some options lead on to more, like `{%hackmd ` to notes.
-    fn accept(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.menu.take() else { return };
-        let applied = completions::apply(&mut self.doc, menu.chosen(), &*self.host);
-        self.changed(w, cx);
-        if applied.reopen {
-            self.menu = Menu::open(&self.doc.text, self.doc.cursor(), true, &*self.host);
-        }
-    }
-
-    fn click_option(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = &mut self.menu {
-            menu.selected = index;
-            self.accept(w, cx);
-        }
-    }
-
-    /// The menu, hung under the start of the word it completes. It shows a window of rows around
-    /// the pick.
-    fn render_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let colors = cx.colors().clone();
-        const ROWS: usize = 8;
-        let menu = self.menu.as_ref()?;
-        let (caret, row_height) = self.caret_position(menu.anchor())?;
-        let first = menu.selected.saturating_sub(ROWS - 1).min(menu.items.len().saturating_sub(ROWS));
-        let rows = menu.items.iter().enumerate().skip(first).take(ROWS).map(|(i, item)| {
-            let c = &item.completion;
-            div()
-                .id(i)
-                .flex()
-                .gap(px(16.))
-                .justify_between()
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .when(i == menu.selected, |row| row.bg(colors.element_bg_hover))
-                .child(SharedString::from(c.display_label.clone().unwrap_or_else(|| c.label.clone())))
-                .child(div().text_color(colors.text_subtle).child(SharedString::from(c.detail.clone())))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |editor, _, w, cx| {
-                        cx.stop_propagation();
-                        editor.click_option(i, w, cx);
-                    }),
-                )
-        });
-        Some(deferred(
-            anchored().position(point(caret.x, caret.y + row_height)).snap_to_window().child(
-                div()
-                    .id("completions")
-                    .occlude()
-                    .min_w(px(200.))
-                    .max_w(px(420.))
-                    .p(px(4.))
-                    .bg(colors.background_default)
-                    .border_1()
-                    .border_color(colors.border_default)
-                    .rounded(px(6.))
-                    .shadow_md()
-                    .font_family(cx.theme().ui_font.clone())
-                    .text_size(px(14.))
-                    .text_color(colors.text_default)
-                    .cursor(CursorStyle::Arrow)
-                    .children(rows),
-            ),
-        ))
     }
 
     /// Move the cursor one visual row up (-1) or down (1), keeping its x.
@@ -735,7 +666,8 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors().clone();
-        let started = self.revealed.is_some() || self.focus_handle.is_focused(window);
+        let focused = self.focus_handle.is_focused(window);
+        let started = self.revealed.is_some() || focused || !self.quiet;
         if started && !self.selecting && self.settling == 0 {
             self.reveal();
         }
@@ -743,14 +675,13 @@ impl Render for Editor {
         if self.path.is_some() {
             window.set_window_title(&self.title());
         }
-        div()
+        let text = div()
             .id("editor")
             .key_context("Editor")
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .bg(colors.background_default)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -809,8 +740,7 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(
-                // The scrollbar has a gutter of its own beside the column.
-                div().pr(px(12.)).child(
+                div().pr(scrollbar::gutter(cx)).child(
                     div()
                         // HackDesk's column: 690 px of text, or the pane less 30 px on each side.
                         .max_w(px(750.))
@@ -821,7 +751,19 @@ impl Render for Editor {
                         .child(EditorElement { editor: cx.entity() }),
                 ),
             )
-            .children(self.render_menu(cx))
+            .children(self.render_menu(cx));
+        div()
+            .key_context("NoteEditor")
+            .relative()
+            .size_full()
+            .bg(colors.background_default)
+            .on_action(cx.listener(|this, _: &Find, w, cx| this.find(w, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, w, cx| this.find_step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, w, cx| this.find_step(false, w, cx)))
+            .on_action(cx.listener(|this, _: &CloseFind, w, cx| this.close_find(w, cx)))
+            .child(text)
+            .child(scrollbar("editor-scrollbar", &self.scroll))
+            .children(self.render_find(window, cx))
     }
 }
 

@@ -173,6 +173,32 @@ fn walk(mode: &'static str) {
     shots.save("16-leader", AWAY);
 }
 
+/// Find in Note and the completion menu.
+fn write_and_find(mode: &'static str) {
+    const AWAY: (f32, f32) = (700., 890.);
+    let home = tempfile::tempdir().unwrap();
+    let mut shots = Shots::open(home.path(), mode, 900.);
+    shots.click((150., 216.), 2); // Projects/Project plan
+    shots.press("cmd-f t h e");
+    shots.save("find-0", AWAY);
+    shots.press("enter");
+    shots.save("find-1", AWAY);
+    shots.press("escape");
+    shots.save("find-2", AWAY);
+    shots.press(if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    shots.press("enter enter : : :");
+    shots.save("complete-0", AWAY);
+    shots.press("s");
+    shots.save("complete-1", AWAY);
+    shots.press("escape enter : s m");
+    shots.save("complete-2", AWAY);
+}
+
+#[test]
+fn draws_finding_and_completing() {
+    write_and_find("light");
+}
+
 /// The note HackDesk checks its editor with, in a tall window, one screen after the other.
 fn render_preview(mode: &'static str) {
     let home = tempfile::tempdir().unwrap();

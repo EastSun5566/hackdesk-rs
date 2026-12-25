@@ -662,9 +662,13 @@ impl Workbench {
         .detach();
     }
 
-    /// Whether the active tab's editor has the keyboard.
+    /// Whether the active tab's editor, or its Find panel, has the keyboard.
     pub(super) fn editor_is_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.active_editor().is_some_and(|e| e.focus_handle(cx).is_focused(window))
+        self.active_editor().is_some_and(|e| {
+            let find = e.read(cx).find_field();
+            e.focus_handle(cx).is_focused(window)
+                || find.is_some_and(|f| f.focus_handle(cx).is_focused(window))
+        })
     }
 }
 

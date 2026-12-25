@@ -167,6 +167,8 @@ pub enum Inline {
     /// `<span style="color: …">` and `background-color`, as 0xRRGGBB.
     Color(u32),
     Background(u32),
+    /// Text in a colour of code: `[x]`, `&amp;`, `\\*`.
+    Token(code::Token),
     /// HackMD's own marks, like `==mark==` or `<kbd>`.
     Hfm(MarkKind),
 }
@@ -599,13 +601,21 @@ pub fn analyze_cached(text: &str, cache: &mut LineCache) -> Analysis {
             }
             Event::TaskListMarker(checked) => {
                 let after = range.end..range.end + usize::from(text[range.end..].starts_with(' '));
+                out.spans.push(Span { range: range.clone(), style: Inline::Token(code::Token::Number) });
                 out.syntax.push(Syntax::replace(range, Replacement::Atom(Atom::Checkbox(checked))));
                 if !after.is_empty() {
                     out.syntax.push(Syntax::hide(after));
                 }
             }
             Event::Text(_) if escaped(text, range.start) => {
+                let end = range.start + text[range.start..].chars().next().map_or(0, char::len_utf8);
+                let style = Inline::Token(code::Token::Escape);
+                out.spans.push(Span { range: range.start - 1..end, style });
                 out.syntax.push(Syntax::hide(range.start - 1..range.start));
+            }
+            // `&amp;` is a text of its own that differs from its source.
+            Event::Text(shown) if text[range.clone()].starts_with('&') && *shown != text[range.clone()] => {
+                out.spans.push(Span { range, style: Inline::Token(code::Token::String) });
             }
             Event::Code(_) => {
                 // Inline code has no children: count the backticks on each side.

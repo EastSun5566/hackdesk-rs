@@ -89,6 +89,9 @@ colors! {
         /// Text on a primary button.
         primary_solid_foreground,
         focus_ring,
+        /// Selected text in a text box.
+        selection_background,
+        selection_foreground,
         success_default,
         success_soft,
         warning_default,

@@ -11,13 +11,14 @@ use super::{MenuPlace, Workbench, folder_name};
 use crate::assets::Icon;
 use crate::finder;
 use crate::menu::Menu;
+use crate::scrollbar::{self, edge_fades, scrollbar};
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Row, RowKind};
 use crate::ui;
 use gpui::{
-    AnyElement, App, Context, FontWeight, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, actions, div, prelude::*, px,
-    uniform_list,
+    AnyElement, App, Axis, Context, FontWeight, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, ScrollHandle, ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window,
+    actions, div, prelude::*, px, uniform_list,
 };
 use std::time::{Duration, Instant};
 
@@ -476,12 +477,15 @@ impl Workbench {
             }),
         )
         .track_scroll(&self.sidebar.scroll)
-        .flex_1()
-        .min_h_0()
+        .size_full()
         .pl(px(8.))
-        .pr(px(20.));
+        .pr(px(8.) + scrollbar::gutter(cx));
+        let handle = self.sidebar.scroll.0.borrow().base_handle.clone();
+        let fades = list_fades(&handle, cx);
+        let bar = scrollbar("tree-scrollbar", &handle);
         div()
             .id("tree")
+            .relative()
             .key_context(if mac { "Tree mac" } else { "Tree" })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &TreeNext, _, cx| this.step_cursor(1, cx)))
@@ -509,7 +513,8 @@ impl Workbench {
             .min_h_0()
             .child(self.render_root(window, cx))
             .when(empty, |d| d.child(ui::subtle(hint, cx).px(px(36.)).py(px(6.)).text_size(cx.theme().xs())))
-            .child(list)
+            .child(div().relative().flex_1().min_h_0().child(list).child(fades))
+            .child(bar)
             .into_any_element()
     }
 
@@ -568,7 +573,7 @@ impl Workbench {
             .h(px(36.))
             .mb(px(4.))
             .ml(px(8.))
-            .mr(px(20.))
+            .mr(px(8.) + scrollbar::gutter(cx))
             .pl(px(8.))
             .pr(px(8.))
             .rounded(px(Theme::RADIUS_SMALL))
@@ -807,8 +812,8 @@ impl Workbench {
                     && let Some(tab) = this.active_tab_id()
                 {
                     this.desk.tabs.keep(tab);
-                    this.focus_content(window, cx);
                 }
+                this.focus_content(window, cx);
             }))
     }
 
@@ -852,18 +857,25 @@ impl Workbench {
             .child(heading)
             .child(
                 div()
-                    .id("results")
-                    .track_scroll(&self.sidebar.results_scroll)
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .pl(px(8.))
-                    .pr(px(20.))
-                    .children(rows)
-                    .when(count == 0, |d| d.child(ui::subtle("No matching notes", cx).px(px(10.)))),
+                    .child(
+                        div()
+                            .id("results")
+                            .track_scroll(&self.sidebar.results_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .pl(px(8.))
+                            .pr(px(8.) + scrollbar::gutter(cx))
+                            .children(rows)
+                            .when(count == 0, |d| d.child(ui::subtle("No matching notes", cx).px(px(10.)))),
+                    )
+                    .child(list_fades(&self.sidebar.results_scroll, cx))
+                    .child(scrollbar("results-scrollbar", &self.sidebar.results_scroll)),
             )
             .into_any_element()
     }
@@ -1185,4 +1197,10 @@ fn ring(color: gpui::Hsla) -> Vec<gpui::BoxShadow> {
         spread_radius: px(2.),
         inset: false,
     }]
+}
+
+/// Fades the rows at the ends of a list in the sidebar, beside its scrollbar.
+fn list_fades(handle: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
+    let fades = edge_fades(handle, Axis::Vertical, 32., cx.colors().background_muted);
+    div().absolute().top_0().bottom_0().left_0().right(scrollbar::gutter(cx)).child(fades)
 }

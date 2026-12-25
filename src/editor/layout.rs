@@ -273,6 +273,32 @@ impl Layout {
         Some((shaped.origin + p, height))
     }
 
+    /// The boxes around the text of a range of the source, where it shows.
+    pub(super) fn spans(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
+        let first = self.line_at(range.start);
+        let lines = self.lines[first..].iter().take_while(|l| l.source.start < range.end);
+        lines
+            .filter_map(|line| {
+                let shaped = line.shaped.as_ref()?;
+                let place = |at: usize| {
+                    let within = at.clamp(line.source.start, line.source.end) - line.source.start;
+                    shaped.display.to_display(within)
+                };
+                Some((shaped, place(range.start)..place(range.end)))
+            })
+            .flat_map(|(shaped, shown)| {
+                shaped.text.spans(shown).map(|b| Bounds::new(shaped.origin + b.origin, b.size))
+            })
+            .collect()
+    }
+
+    /// The source of the lines in `view`.
+    pub(super) fn source_in_view(&self, view: Bounds<Pixels>) -> Option<Range<usize>> {
+        let mut lines = self.lines.iter().filter(|l| l.bottom() > view.top() && l.top < view.bottom());
+        let first = lines.next()?;
+        Some(first.source.start..lines.next_back().unwrap_or(first).source.end)
+    }
+
     /// The source offset nearest to a window position.
     pub(super) fn offset_at(&self, p: Point<Pixels>) -> usize {
         let n = self.lines.partition_point(|l| l.bottom() <= p.y).min(self.lines.len().saturating_sub(1));

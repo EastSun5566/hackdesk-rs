@@ -265,9 +265,10 @@ impl Element for Line {
         cx: &mut App,
     ) -> ShapedLine {
         let style = window.text_style();
-        let subtle = cx.colors().text_subtle;
+        let (subtle, selected_ink) = (cx.colors().text_subtle, cx.colors().selection_foreground);
         let field = self.field.read(cx);
         let doc = &field.doc;
+        let focused = field.focus_handle.is_focused(window);
         let run = |len, color| TextRun {
             len,
             font: style.font(),
@@ -280,13 +281,18 @@ impl Element for Line {
             (field.placeholder.clone(), vec![run(field.placeholder.len(), subtle)])
         } else {
             let marked = doc.marked.clone().unwrap_or(0..0);
-            let underline = UnderlineStyle { thickness: px(1.), color: Some(style.color), wavy: false };
-            let runs = [
-                run(marked.start, style.color),
-                TextRun { underline: Some(underline), ..run(marked.len(), style.color) },
-                run(doc.text.len() - marked.end, style.color),
-            ];
-            (doc.text.clone().into(), runs.into_iter().filter(|r| r.len > 0).collect())
+            let selected = if focused { doc.selection.clone() } else { 0..0 };
+            let mut ends = [marked.start, marked.end, selected.start, selected.end, doc.text.len()];
+            ends.sort_unstable();
+            let mut at = 0;
+            let runs = ends.into_iter().filter_map(|end| {
+                let start = std::mem::replace(&mut at, end);
+                let ink = if selected.contains(&start) { selected_ink } else { style.color };
+                let line = UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false };
+                let underline = marked.contains(&start).then_some(line);
+                (start < end).then(|| TextRun { underline, ..run(end - start, ink) })
+            });
+            (doc.text.clone().into(), runs.collect())
         };
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(text, font_size, &runs, None);
@@ -321,9 +327,9 @@ impl Element for Line {
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
 
         let height = bounds.size.height;
-        if !selection.is_empty() {
+        if !selection.is_empty() && focus.is_focused(window) {
             let selected = Bounds::new(point(start, origin.y), size(end - start, height));
-            window.paint_quad(fill(selected, colors.selection()));
+            window.paint_quad(fill(selected, colors.selection_background));
         }
         let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
         if focus.is_focused(window) && selection.is_empty() {

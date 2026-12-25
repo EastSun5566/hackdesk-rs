@@ -477,6 +477,8 @@ fn face(style: RunStyle, len: usize, token: Option<(Hsla, bool)>, line: &LineSty
         colors.alert(variant)
     } else if style.link {
         colors.link_text_default
+    } else if let Some(token) = style.token {
+        token_ink(token, colors).0
     } else if style.syntax || style.muted {
         colors.text_subtle
     } else if style.accent || style.math || style.code {

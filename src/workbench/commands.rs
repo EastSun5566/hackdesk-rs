@@ -68,6 +68,7 @@ const AVAILABLE: &[&str] = &[
     "focus-workspace",
     "focus-navigator",
     "focus-editor",
+    "find-in-note",
     "hackdesk.export.markdown",
     "hackdesk.palette.show",
     "use-theme-mode.light",
@@ -274,6 +275,11 @@ impl Workbench {
                 window.focus(&self.focus_handle, cx);
             }
             "focus-editor" => self.focus_content(window, cx),
+            "find-in-note" => {
+                if let Some(editor) = self.active_editor().cloned() {
+                    editor.update(cx, |editor, cx| editor.find(window, cx));
+                }
+            }
             "focus-next-tab" | "focus-previous-tab" => {
                 self.desk.tabs.step_tab(if id == "focus-next-tab" { 1 } else { -1 });
                 self.after_tab_change(window, cx);

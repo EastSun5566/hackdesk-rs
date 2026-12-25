@@ -91,10 +91,23 @@ pub fn icon_button(
     enabled: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    let ink = (cx.colors().text_subtle, cx.colors().text_emphasize);
+    icon_button_in(id, shows, size, icon_size, enabled, ink, cx)
+}
+
+/// An [`icon_button`] in colours of its own: `ink`, and under the pointer.
+pub fn icon_button_in(
+    id: impl Into<ElementId>,
+    shows: Icon,
+    size: f32,
+    icon_size: u32,
+    enabled: bool,
+    (ink, emphasized): (Hsla, Hsla),
+    cx: &App,
+) -> Stateful<Div> {
     let colors = cx.colors().clone();
     let id = id.into();
     let group: SharedString = format!("icon-button-{id}").into();
-    let emphasized = colors.text_emphasize;
     div()
         .id(id)
         .group(group.clone())
@@ -107,7 +120,7 @@ pub fn icon_button(
         .when(enabled, |b| b.hover(move |b| b.bg(colors.element_bg_hover)))
         .when(!enabled, |b| b.opacity(0.65))
         .child(
-            icon(shows, icon_size, colors.text_subtle)
+            icon(shows, icon_size, ink)
                 .when(enabled, |i| i.group_hover(group, move |i| i.text_color(emphasized))),
         )
 }

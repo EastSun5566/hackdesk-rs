@@ -13,6 +13,7 @@
 //!
 //! All offsets here are byte offsets relative to the start of the line.
 
+use crate::code::Token;
 use crate::hfm::MarkKind;
 use crate::{Active, Analysis, Atom, Inline, LineInfo, Math, Replacement};
 use std::ops::Range;
@@ -55,6 +56,8 @@ pub struct Style {
     pub alert: Option<&'static str>,
     /// Colours of a `<span style>`, as 0xRRGGBB.
     pub color: Option<u32>,
+    /// A colour of code.
+    pub token: Option<Token>,
     pub background: Option<u32>,
     pub atom: Option<Atom>,
 }
@@ -284,6 +287,7 @@ fn style_at(spans: &[(Range<usize>, Inline)], at: usize, active: bool) -> Style 
             Inline::FrontMatterComment => (s.muted, s.emphasis) = (true, true),
             Inline::Color(color) => s.color = Some(*color),
             Inline::Background(color) => s.background = Some(*color),
+            Inline::Token(token) => s.token = Some(*token),
             Inline::Hfm(kind) => apply_mark(&mut s, *kind, active),
         }
     }

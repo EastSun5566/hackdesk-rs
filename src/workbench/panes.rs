@@ -10,10 +10,11 @@
 use super::{MenuPlace, Workbench, tab_key};
 use crate::assets::Icon;
 use crate::menu::Menu;
+use crate::scrollbar::edge_fades;
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
 use gpui::{
-    AnyElement, App, Bounds, Context, DragMoveEvent, Entity, IntoElement, KeyBinding, MouseButton,
+    AnyElement, App, Axis, Bounds, Context, DragMoveEvent, Entity, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
     relative,
 };
@@ -537,8 +538,13 @@ impl Workbench {
                 this.drop_sidebar_note(&note.id, window, cx)
             }))
             .children(leading)
-            .child(strip)
-            .child(div().pl(px(6.)).child(new_tab))
+            .child(div().relative().flex().min_w_0().child(strip).child(edge_fades(
+                &scroll,
+                Axis::Horizontal,
+                40.,
+                cx.colors().background_muted,
+            )))
+            .child(div().flex_none().pl(px(10.)).pr(px(8.)).child(new_tab))
             .child(div().flex_1())
             .child(
                 div()

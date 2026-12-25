@@ -267,6 +267,16 @@ impl Lines {
         (point(row.x_of(offset), row.top + row.baseline - self.ascent), self.caret)
     }
 
+    /// The boxes around the text of `range`: one on each row it is on.
+    pub fn spans(&self, range: Range<usize>) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
+        self.rows.iter().filter_map(move |row| {
+            let part = range.start.max(row.range.start)..range.end.min(row.range.end);
+            let (from, to) = (row.x_of(part.start), row.x_before(part.end));
+            let top = row.top + row.baseline - self.ascent;
+            (!part.is_empty()).then(|| Bounds::new(point(from, top), size(to - from, self.caret)))
+        })
+    }
+
     /// The offset nearest to `p`.
     pub fn offset_at(&self, p: Point<Pixels>) -> usize {
         let row = self.rows.iter().position(|r| p.y < r.top + r.height);
