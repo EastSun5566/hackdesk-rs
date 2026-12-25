@@ -10,8 +10,11 @@
 mod brackets;
 pub mod completions;
 pub mod images;
+mod lines;
+mod markup;
 pub mod search;
 
+pub use brackets::matching_bracket;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 

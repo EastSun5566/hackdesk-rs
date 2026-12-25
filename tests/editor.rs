@@ -131,3 +131,61 @@ fn a_table_is_a_grid_until_the_cursor_enters_it() {
         assert!(editor.caret_position(path).is_some());
     });
 }
+
+/// The note's text with `|` at the cursor.
+fn shown(
+    cx: &mut gpui::HeadlessAppContext,
+    window: gpui::WindowHandle<hackdesk_rs::editor::Editor>,
+) -> String {
+    cx.update(|app| {
+        let doc = &window.read(app).unwrap().doc;
+        let mut text = doc.text.clone();
+        text.insert(doc.cursor(), '|');
+        text
+    })
+}
+
+#[test]
+fn enter_and_tab_edit_lists() {
+    let (mut cx, window) = common::open("- one", 5);
+    common::press(&mut cx, window, "enter tab");
+    assert_eq!(shown(&mut cx, window), "- one\n  - |");
+    common::press(&mut cx, window, "shift-tab backspace");
+    assert_eq!(shown(&mut cx, window), "- one\n  |");
+    common::press(&mut cx, window, "alt-up");
+    assert_eq!(shown(&mut cx, window), "  |\n- one");
+}
+
+#[test]
+fn pages_and_rows_move_the_cursor() {
+    let text: String = (0..500).map(|n| format!("line {n}\n")).collect();
+    let line = |cx: &mut gpui::HeadlessAppContext,
+                window: gpui::WindowHandle<hackdesk_rs::editor::Editor>| {
+        shown(cx, window).split('|').next().unwrap().matches('\n').count()
+    };
+    let (mut cx, window) = common::open(&text, 3);
+    common::press(&mut cx, window, "pagedown");
+    let page = line(&mut cx, window);
+    assert!((40..70).contains(&page), "{page}");
+    common::press(&mut cx, window, "pagedown pageup pageup");
+    assert_eq!(shown(&mut cx, window), format!("lin|{}", &text[3..]));
+
+    // A wrapped line has rows: Home goes to the row's start first, then to the line's.
+    let long = "  ".to_owned() + &"word ".repeat(80);
+    let (mut cx, window) = common::open(&long, 300);
+    common::press(&mut cx, window, "home");
+    let at = shown(&mut cx, window).find('|').unwrap();
+    assert!((3..300).contains(&at), "{at}");
+    common::press(&mut cx, window, "home home");
+    assert_eq!(shown(&mut cx, window).find('|'), Some(0));
+    common::press(&mut cx, window, "end home home");
+    assert_eq!(shown(&mut cx, window).find('|'), Some(0));
+}
+
+#[test]
+fn a_line_copied_without_a_selection_is_pasted_as_a_line() {
+    let (mut cx, window) = common::open("one\ntwo", 1);
+    let keys = if cfg!(target_os = "macos") { "cmd-c down cmd-v" } else { "ctrl-c down ctrl-v" };
+    common::press(&mut cx, window, keys);
+    assert_eq!(shown(&mut cx, window), "one\none\nt|wo");
+}

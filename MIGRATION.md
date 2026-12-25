@@ -120,8 +120,8 @@ light and dark mode (`tests/parity.rs`).
   - For HackMD notes: comments, note settings, sharing and versions. The service calls exist in
     `crates/hackmd`; the note details show only backlinks.
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
-  - Vim, Helix, Emacs and Kakoune modes, editing a table cell in place, and marking the matching
-    bracket. Settings keep the chosen mode, but the editor stays in the standard one.
+  - Vim, Helix, Emacs and Kakoune modes, editing a table cell in place. Settings
+    keep the chosen mode, but the editor stays in the standard one.
   - The tray, open at login, opening Markdown files from the file manager, and updates.
   - Settings with nothing behind them are left out: app icon, offline copies, quick capture,
     startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
@@ -226,5 +226,8 @@ Places where a ported crate does not do exactly what HackDesk does, and why.
   - Undo forgets which closers were added; CodeMirror maps them through the undo.
   - The GPUI editor's menu (`src/completion.rs`) uses CodeMirror's default keys: Ctrl-Space
     (and Alt-` on macOS) opens it, Up and Down move, Enter applies, Escape closes. Page Up and
-    Page Down are not bound. The menu shows eight rows around the pick instead of scrolling.
+    Page Down go through the note. The menu shows eight rows around the pick instead of scrolling.
+  - Enter and Backspace in lists and quotes (`markup.rs`) follow CodeMirror's Markdown mode, on
+    blocks from pulldown-cmark. The keys for whole lines (`lines.rs`) follow its default keys,
+    without the ones that select by syntax or add cursors.
   - Paste formats are not wired into the editor yet.

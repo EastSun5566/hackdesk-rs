@@ -255,6 +255,22 @@ fn draws_finding_and_completing() {
     write_and_find("light");
 }
 
+/// The marks on the bracket at the cursor and the one that belongs to it.
+#[test]
+fn draws_brackets() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        shots.click((150., 216.), 2); // Projects/Project plan
+        shots.press(if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+        shots.press("enter enter c a l l ( o n e ) space left");
+        shots.save("26-brackets", AWAY);
+        shots.press("right t w o ]");
+        shots.save("26-bracket-alone", AWAY);
+    }
+}
+
 /// Note details, which list the notes that link to a note.
 fn details(mode: &'static str) {
     let home = tempfile::tempdir().unwrap();

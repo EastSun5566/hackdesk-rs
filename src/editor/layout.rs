@@ -342,6 +342,13 @@ impl Layout {
         }
     }
 
+    /// The first or last offset of the row of a wrapped line that `offset` is on.
+    pub(super) fn row_edge(&self, offset: usize, start: bool) -> Option<usize> {
+        let (caret, height) = self.caret(offset)?;
+        let x = if start { self.bounds.left() } else { self.bounds.right() };
+        Some(self.offset_at(point(x, caret.y + height / 2.)))
+    }
+
     /// The atom under a window position, and the source it stands for.
     pub(super) fn atom_at(&self, p: Point<Pixels>) -> Option<(PlacedAtom, Range<usize>)> {
         let n = self.lines.partition_point(|l| l.bottom() <= p.y);

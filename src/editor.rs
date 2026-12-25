@@ -26,8 +26,8 @@ use find::{CloseFind, Find, FindNext, FindPrevious, FindState};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
     IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollHandle, UTF16Selection, UniformListScrollHandle, Window, actions, div, prelude::*, px,
-    size,
+    Render, ScrollHandle, UTF16Selection, UniformListScrollHandle, Window, actions, div, point, prelude::*,
+    px, size,
 };
 use images::Images;
 pub use images::{ImageLoader, decode_image};
@@ -56,7 +56,6 @@ actions!(
         Backspace,
         Delete,
         Enter,
-        Tab,
         Left,
         Right,
         Up,
@@ -89,6 +88,28 @@ actions!(
         Save,
         ShowCompletions,
         CloseCompletions,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        LineStart,
+        LineEnd,
+        SelectLineStart,
+        SelectLineEnd,
+        DeleteToLineEnd,
+        Indent,
+        Outdent,
+        NewLineBelow,
+        SplitLine,
+        MoveLinesUp,
+        MoveLinesDown,
+        CopyLinesUp,
+        CopyLinesDown,
+        DeleteLines,
+        SelectLines,
+        Transpose,
+        ToggleComment,
+        ToggleBlockComment,
     ]
 );
 
@@ -128,8 +149,19 @@ pub(crate) fn bind_text_keys(context: &'static str, cx: &mut App) {
             KeyBinding::new("cmd-right", End, editor),
             KeyBinding::new("cmd-shift-left", SelectHome, editor),
             KeyBinding::new("cmd-shift-right", SelectEnd, editor),
-            KeyBinding::new("ctrl-a", Home, editor),
-            KeyBinding::new("ctrl-e", End, editor),
+            KeyBinding::new("ctrl-a", LineStart, editor),
+            KeyBinding::new("ctrl-e", LineEnd, editor),
+            KeyBinding::new("ctrl-shift-a", SelectLineStart, editor),
+            KeyBinding::new("ctrl-shift-e", SelectLineEnd, editor),
+            KeyBinding::new("ctrl-b", Left, editor),
+            KeyBinding::new("ctrl-f", Right, editor),
+            KeyBinding::new("ctrl-shift-b", SelectLeft, editor),
+            KeyBinding::new("ctrl-shift-f", SelectRight, editor),
+            KeyBinding::new("ctrl-d", Delete, editor),
+            KeyBinding::new("ctrl-h", Backspace, editor),
+            KeyBinding::new("ctrl-k", DeleteToLineEnd, editor),
+            KeyBinding::new("ctrl-t", Transpose, editor),
+            KeyBinding::new("ctrl-alt-h", DeleteWordLeft, editor),
             KeyBinding::new("alt-left", WordLeft, editor),
             KeyBinding::new("alt-right", WordRight, editor),
             KeyBinding::new("alt-shift-left", SelectWordLeft, editor),
@@ -137,6 +169,7 @@ pub(crate) fn bind_text_keys(context: &'static str, cx: &mut App) {
             KeyBinding::new("alt-backspace", DeleteWordLeft, editor),
             KeyBinding::new("alt-delete", DeleteWordRight, editor),
             KeyBinding::new("cmd-backspace", DeleteToLineStart, editor),
+            KeyBinding::new("cmd-delete", DeleteToLineEnd, editor),
         ]);
     } else {
         cx.bind_keys([
@@ -160,7 +193,22 @@ pub fn bind_keys(cx: &mut App) {
     let pick = |mac_keys: &'static str, keys: &'static str| if mac { mac_keys } else { keys };
     cx.bind_keys([
         KeyBinding::new("enter", Enter, editor),
-        KeyBinding::new("tab", Tab, editor),
+        KeyBinding::new("shift-enter", Enter, editor),
+        KeyBinding::new(secondary!("enter"), NewLineBelow, editor),
+        KeyBinding::new("tab", Indent, editor),
+        KeyBinding::new("shift-tab", Outdent, editor),
+        KeyBinding::new("pageup", PageUp, editor),
+        KeyBinding::new("pagedown", PageDown, editor),
+        KeyBinding::new("shift-pageup", SelectPageUp, editor),
+        KeyBinding::new("shift-pagedown", SelectPageDown, editor),
+        KeyBinding::new("alt-up", MoveLinesUp, editor),
+        KeyBinding::new("alt-down", MoveLinesDown, editor),
+        KeyBinding::new("alt-shift-up", CopyLinesUp, editor),
+        KeyBinding::new("alt-shift-down", CopyLinesDown, editor),
+        KeyBinding::new(secondary!("shift-k"), DeleteLines, editor),
+        KeyBinding::new(pick("ctrl-l", "alt-l"), SelectLines, editor),
+        KeyBinding::new(secondary!("/"), ToggleComment, editor),
+        KeyBinding::new("alt-shift-a", ToggleBlockComment, editor),
         KeyBinding::new("up", Up, editor),
         KeyBinding::new("down", Down, editor),
         KeyBinding::new("shift-up", SelectUp, editor),
@@ -176,6 +224,22 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-`", ShowCompletions, editor),
         KeyBinding::new("escape", CloseCompletions, editor),
     ]);
+    if mac {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-up", PageUp, editor),
+            KeyBinding::new("ctrl-down", PageDown, editor),
+            KeyBinding::new("ctrl-shift-up", SelectPageUp, editor),
+            KeyBinding::new("ctrl-shift-down", SelectPageDown, editor),
+            KeyBinding::new("ctrl-v", PageDown, editor),
+            KeyBinding::new("ctrl-p", Up, editor),
+            KeyBinding::new("ctrl-n", Down, editor),
+            KeyBinding::new("ctrl-shift-p", SelectUp, editor),
+            KeyBinding::new("ctrl-shift-n", SelectDown, editor),
+            KeyBinding::new("ctrl-o", SplitLine, editor),
+            KeyBinding::new("cmd-home", DocumentStart, editor),
+            KeyBinding::new("cmd-end", DocumentEnd, editor),
+        ]);
+    }
 }
 
 pub struct Editor {
@@ -203,6 +267,8 @@ pub struct Editor {
     /// The x the cursor aims for when moving up and down through lines of different lengths.
     goal_x: Option<Pixels>,
     dirty: bool,
+    /// The line that was copied without a selection. Pasting it makes it a line again.
+    copied_line: Option<String>,
     /// The note's diagrams and formulas, kept between frames.
     pictures: RefCell<Pictures>,
     images: Images,
@@ -259,6 +325,7 @@ impl Editor {
             settling: 0,
             goal_x: None,
             dirty: false,
+            copied_line: None,
             pictures: RefCell::default(),
             images: Images::default(),
             heights: RefCell::default(),
@@ -381,7 +448,9 @@ impl Editor {
 
     fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
         let menu = self.menu.take();
-        self.doc.backspace();
+        if !self.doc.delete_markup() {
+            self.doc.backspace();
+        }
         self.changed(w, cx);
         // Deleting filters an open menu again, but does not open one.
         self.menu = menu.and_then(|m| m.refresh(&self.doc.text, self.doc.cursor(), &*self.host));
@@ -394,11 +463,14 @@ impl Editor {
         if self.menu.is_some() {
             return self.accept(w, cx);
         }
-        self.doc.insert("\n");
+        if !self.doc.continue_markup() {
+            self.doc.new_line();
+        }
         self.changed(w, cx);
     }
-    fn tab(&mut self, _: &Tab, w: &mut Window, cx: &mut Context<Self>) {
-        self.doc.insert("  ");
+    /// Edits whole lines.
+    fn edit_lines(&mut self, edit: impl FnOnce(&mut Document), w: &mut Window, cx: &mut Context<Self>) {
+        edit(&mut self.doc);
         self.changed(w, cx);
     }
     fn left(&mut self, _: &Left, w: &mut Window, cx: &mut Context<Self>) {
@@ -442,14 +514,56 @@ impl Editor {
         self.vertical(1, true, w, cx);
     }
     fn home(&mut self, _: &Home, w: &mut Window, cx: &mut Context<Self>) {
-        self.go_line_edge(true, false, w, cx);
+        self.go_row_edge(true, false, w, cx);
     }
     fn end(&mut self, _: &End, w: &mut Window, cx: &mut Context<Self>) {
-        self.go_line_edge(false, false, w, cx);
+        self.go_row_edge(false, false, w, cx);
+    }
+    /// To the edge of the row the cursor is on, or if it is there, of its line.
+    fn go_row_edge(&mut self, start: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.doc.cursor();
+        let line = self.doc.line_bounds(cursor);
+        let edge = if start { line.start } else { line.end };
+        let row = self.layout.as_ref().and_then(|layout| layout.row_edge(cursor, start));
+        let to = row.filter(|to| *to != cursor).unwrap_or(edge);
+        let text = &self.doc.text[line.clone()];
+        let text_start = line.start + text.len() - text.trim_start().len();
+        // The start of a line is where its text starts, unless the cursor is there already.
+        let to = if start && to == line.start && cursor != text_start { text_start } else { to };
+        self.go(to, extend, w, cx);
     }
     fn go_line_edge(&mut self, start: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
         let line = self.doc.line_bounds(self.doc.cursor());
         self.go(if start { line.start } else { line.end }, extend, w, cx);
+    }
+    /// Moves the cursor by the height of the view, which scrolls along.
+    fn go_page(&mut self, down: bool, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.clone() else { return };
+        let Some((caret, row)) = layout.caret(self.doc.cursor()) else { return };
+        if !extend && !self.doc.selection.is_empty() {
+            let Range { start, end } = self.doc.selection;
+            return self.go(if down { end } else { start }, false, w, cx);
+        }
+        let page = (self.scroll.bounds().size.height - px(5.)).max(row);
+        let by = if down { page } else { -page };
+        let x = *self.goal_x.get_or_insert(caret.x);
+        let to = point(x, caret.y + row / 2. + by);
+        let bounds = layout.bounds;
+        let theme = cx.theme().clone();
+        // What is there now is not laid out yet.
+        let there = Layout::new(self, bounds.origin, bounds.size.width, to.y..to.y + px(1.), &theme, w);
+        let offset = if to.y < bounds.top() {
+            0
+        } else if to.y > there.bounds.bottom() {
+            self.doc.text.len()
+        } else {
+            there.offset_at(to)
+        };
+        let scrolled = self.scroll.offset();
+        let y = (scrolled.y - by).clamp(-self.scroll.max_offset().y, px(0.));
+        self.scroll.set_offset(point(scrolled.x, y));
+        self.doc.move_to(offset, extend);
+        self.moved(w, cx);
     }
     /// Moves the cursor to `offset`; with `extend`, selects up to it.
     fn go(&mut self, offset: usize, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -465,23 +579,36 @@ impl Editor {
         self.doc.select_all();
         self.moved(w, cx);
     }
+    /// Without a selection, copies the cursor's line.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.doc.selection.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.doc.selected_text().to_string()));
+        let line = self.doc.selection.is_empty();
+        let range = if line { self.doc.selected_lines() } else { self.doc.selection.clone() };
+        let text = self.doc.text[range].to_string();
+        if !text.is_empty() {
+            self.copied_line = line.then(|| text.clone());
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
     fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.doc.selection.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.doc.selected_text().to_string()));
-            self.doc.replace(self.doc.selection.clone(), "", crate::document::EditKind::Other);
-            self.changed(w, cx);
+        self.copy(&Copy, w, cx);
+        if self.doc.selection.is_empty() {
+            self.doc.select_lines();
         }
+        self.doc.replace(self.doc.selection.clone(), "", crate::document::EditKind::Other);
+        self.changed(w, cx);
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        if self.doc.selection.is_empty() && self.copied_line.as_ref() == Some(&text) {
+            // A line that was copied whole goes over this one.
+            let start = self.doc.line_bounds(self.doc.cursor()).start;
+            let cursor = self.doc.cursor() + text.len() + 1;
+            self.doc.replace(start..start, &(text + "\n"), crate::document::EditKind::Other);
+            self.doc.move_to(cursor, false);
+        } else {
             self.doc.replace(self.doc.selection.clone(), &text, crate::document::EditKind::Other);
-            self.changed(w, cx);
         }
+        self.changed(w, cx);
     }
     fn undo(&mut self, _: &Undo, w: &mut Window, cx: &mut Context<Self>) {
         self.step_history(true, w, cx);
@@ -706,7 +833,6 @@ impl Render for Editor {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::enter))
-            .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::up))
@@ -717,8 +843,60 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_down))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(|this, _: &SelectHome, w, cx| this.go_line_edge(true, true, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectEnd, w, cx| this.go_line_edge(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectHome, w, cx| this.go_row_edge(true, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectEnd, w, cx| this.go_row_edge(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &LineStart, w, cx| this.go_line_edge(true, false, w, cx)))
+            .on_action(cx.listener(|this, _: &LineEnd, w, cx| this.go_line_edge(false, false, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectLineStart, w, cx| this.go_line_edge(true, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectLineEnd, w, cx| this.go_line_edge(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, w, cx| this.go_page(false, false, w, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, w, cx| this.go_page(true, false, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectPageUp, w, cx| this.go_page(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectPageDown, w, cx| this.go_page(true, true, w, cx)))
+            .on_action(cx.listener(|this, _: &Indent, w, cx| this.edit_lines(Document::indent, w, cx)))
+            .on_action(cx.listener(|this, _: &Outdent, w, cx| this.edit_lines(Document::outdent, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewLineBelow, w, cx| this.edit_lines(Document::new_line_below, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SplitLine, w, cx| this.edit_lines(Document::split_line, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &MoveLinesUp, w, cx| {
+                    this.edit_lines(|doc| doc.move_lines(false), w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MoveLinesDown, w, cx| {
+                this.edit_lines(|doc| doc.move_lines(true), w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &CopyLinesUp, w, cx| {
+                    this.edit_lines(|doc| doc.copy_lines(false), w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CopyLinesDown, w, cx| {
+                this.edit_lines(|doc| doc.copy_lines(true), w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &DeleteLines, w, cx| this.edit_lines(Document::delete_lines, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Transpose, w, cx| this.edit_lines(Document::transpose, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleComment, w, cx| {
+                    this.edit_lines(Document::toggle_comment, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleBlockComment, w, cx| {
+                this.edit_lines(Document::toggle_block_comment, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectLines, w, cx| {
+                this.doc.select_lines();
+                this.moved(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteToLineEnd, w, cx| {
+                let cursor = this.doc.cursor();
+                let end = this.doc.line_bounds(cursor).end;
+                let end = if end == cursor { this.doc.next_boundary(cursor) } else { end };
+                this.delete_to(end, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &WordLeft, w, cx| {
                 this.go(this.doc.word_left(this.doc.cursor()), false, w, cx)
             }))

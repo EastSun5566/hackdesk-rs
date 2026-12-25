@@ -7,7 +7,9 @@
 use super::Editor;
 use super::layout::Layout;
 use crate::assets::Icon;
+use crate::document::matching_bracket;
 use crate::document::search::Query;
+use crate::markdown::Inline;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Colors, Theme};
 use crate::ui;
@@ -271,6 +273,38 @@ impl Editor {
                 paint(layout, range, colors.primary_default.opacity(0.46), Some(line), window);
             } else {
                 paint(layout, range, colors.primary_default.opacity(0.26), None, window);
+            }
+        }
+    }
+}
+
+impl Editor {
+    /// Marks the bracket at the cursor and the one that belongs to it.
+    pub(super) fn paint_brackets(&self, layout: &Layout, colors: &Colors, window: &mut Window) {
+        if !self.doc.selection.is_empty() {
+            return;
+        }
+        let analysis = &self.analysis;
+        let sort = |at: usize| {
+            let line = self.line_of(at);
+            let code = analysis.lines.get(line).and_then(|l| l.code).map(|code| code.first as usize + 3);
+            let holds = |range: &Range<usize>| range.contains(&at);
+            let inline = || {
+                let code = analysis.spans_on(line).any(|s| s.style == Inline::Code && holds(&s.range));
+                let mark = analysis.syntax_on(line).any(|s| holds(&s.range));
+                if code { 2 } else { usize::from(mark) }
+            };
+            code.unwrap_or_else(inline)
+        };
+        let Some((at, other)) = matching_bracket(&self.doc.text, self.doc.cursor(), sort) else { return };
+        for at in [Some(at), other].into_iter().flatten() {
+            for bounds in layout.spans(&(at..at + 1)) {
+                let color = if other.is_some() { 0x328c8252 } else { 0xbb555544 };
+                window.paint_quad(fill(bounds, rgba(color)));
+                if other.is_some() {
+                    let around = bounds.dilate(px(1.));
+                    window.paint_quad(outline(around, colors.focus_ring, gpui::BorderStyle::Solid));
+                }
             }
         }
     }

@@ -29,6 +29,43 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// How far the bracket that belongs to another one is looked for.
+const REACH: usize = 10_000;
+
+/// The bracket next to `cursor`, and the one that belongs to it if there is one that fits.
+///
+/// Only brackets in the same sort of text count for each other; `sort` tells for an offset. So the
+/// `(` in a piece of code does not open what a `)` outside of it closes.
+pub fn matching_bracket(
+    text: &str,
+    cursor: usize,
+    sort: impl Fn(usize) -> usize,
+) -> Option<(usize, Option<usize>)> {
+    let bracket = |at: usize| text.as_bytes().get(at).and_then(|b| b"()[]{}".iter().position(|c| c == b));
+    let before = cursor.checked_sub(1);
+    // The one before the cursor first, as it was typed last.
+    let at = before.filter(|at| bracket(*at).is_some());
+    let at = at.or(Some(cursor).filter(|at| bracket(*at).is_some()))?;
+    let found = bracket(at)?;
+    let (opens, own) = (found % 2 == 0, sort(at));
+    let mut depth = 0;
+    let mut other = |to: usize| -> Option<Option<usize>> {
+        let kind = bracket(to).filter(|_| sort(to) == own)?;
+        if (kind % 2 == 0) == opens {
+            depth += 1;
+            return None;
+        }
+        depth -= 1;
+        (depth == 0).then(|| (kind / 2 == found / 2).then_some(to))
+    };
+    let other = if opens {
+        (at..text.len().min(at + REACH)).find_map(&mut other)
+    } else {
+        (at.saturating_sub(REACH)..=at).rev().find_map(&mut other)
+    };
+    Some((at, other.flatten()))
+}
+
 /// Moves tracked closers through an edit that replaced `range` with `inserted` bytes. A closer
 /// that was deleted is forgotten; text inserted right at a closer pushes it along.
 pub(crate) fn map_closers(closers: &mut Vec<usize>, range: &Range<usize>, inserted: usize) {

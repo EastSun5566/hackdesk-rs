@@ -289,9 +289,13 @@ impl Render for TextField {
         let field = moves!(
             div(),
             Home => |_| 0, false;
+            LineStart => |_| 0, false;
             End => |doc| doc.text.len(), false;
+            LineEnd => |doc| doc.text.len(), false;
             SelectHome => |_| 0, true;
+            SelectLineStart => |_| 0, true;
             SelectEnd => |doc| doc.text.len(), true;
+            SelectLineEnd => |doc| doc.text.len(), true;
             WordLeft => |doc| doc.word_left(doc.cursor()), false;
             WordRight => |doc| doc.word_right(doc.cursor()), false;
             SelectWordLeft => |doc| doc.word_left(doc.cursor()), true;
@@ -314,6 +318,8 @@ impl Render for TextField {
             DeleteWordLeft => |this, window, cx| this.delete_to(this.doc.word_left(this.doc.cursor()), window, cx);
             DeleteWordRight => |this, window, cx| this.delete_to(this.doc.word_right(this.doc.cursor()), window, cx);
             DeleteToLineStart => |this, window, cx| this.delete_to(0, window, cx);
+            DeleteToLineEnd => |this, window, cx| this.delete_to(this.doc.text.len(), window, cx);
+            Transpose => |this, window, cx| { this.doc.transpose(); this.changed(window, cx) };
             Copy => |this, _window, cx| this.copy(cx);
             Cut => |this, window, cx| if this.copy(cx) { this.insert("", window, cx) };
             Paste => |this, window, cx| {

@@ -163,6 +163,10 @@ impl Element for EditorElement {
         editor.paint_shown(layout, colors, window);
         editor.paint_matches(layout, colors, window);
 
+        if focused {
+            editor.paint_brackets(layout, colors, window);
+        }
+
         let pointer = window.mouse_position();
         for line in &in_view {
             if let Some(shaped) = &line.shaped {
