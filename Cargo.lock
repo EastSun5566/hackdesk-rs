@@ -2898,6 +2898,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hackdesk-commands"
+version = "0.1.0"
+dependencies = [
+ "hackdesk-search",
+ "hackdesk-settings",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hackdesk-document"
 version = "0.1.0"
 dependencies = [
@@ -2941,11 +2951,13 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_wgpu",
  "gtk",
+ "hackdesk-commands",
  "hackdesk-document",
  "hackdesk-hackmd",
  "hackdesk-markdown",
  "hackdesk-search",
  "hackdesk-settings",
+ "hackdesk-theme",
  "hackdesk-vault",
  "image",
  "jiff 0.2.46",
@@ -2982,6 +2994,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "hackdesk-theme"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -24,11 +24,13 @@ uuid = { version = "1", features = ["v4"] }
 gpui = "0.3.0"
 # `font-kit` is how macOS draws text; without it GPUI draws none there.
 gpui_platform = { version = "0.3.0", features = ["x11", "wayland", "font-kit"] }
+hackdesk-commands = { path = "crates/commands" }
 hackdesk-document = { path = "crates/document" }
 hackdesk-hackmd = { path = "crates/hackmd" }
 hackdesk-markdown = { path = "crates/markdown" }
 hackdesk-search = { path = "crates/search" }
 hackdesk-settings = { path = "crates/settings" }
+hackdesk-theme = { path = "crates/theme" }
 hackdesk-vault = { path = "crates/vault" }
 # The local time, for `[time=]` completions.
 jiff = "0.2"
