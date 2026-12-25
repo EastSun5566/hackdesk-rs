@@ -53,6 +53,7 @@ pub mod rich;
 pub mod scrollbar;
 pub mod settings;
 pub mod settings_dialog;
+pub mod shortcuts_dialog;
 pub mod text_field;
 pub mod theme;
 pub mod tree;
@@ -79,6 +80,5 @@ fn bind_view_keys(cx: &mut gpui::App) {
     menu::bind_keys(cx);
     palette::bind_keys(cx);
     outline::bind_keys(cx);
-    settings_dialog::bind_keys(cx);
     dialog::bind_keys(cx);
 }

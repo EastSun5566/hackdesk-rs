@@ -240,6 +240,11 @@ impl Theme {
         px(self.ui_size * 10. / 14.)
     }
 
+    /// The font of keys. The system's own draws ⌘ ⇧ ⌥ ⌃ as its menus do; Inter does not have them.
+    pub fn key_font(&self) -> SharedString {
+        if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { self.ui_font.clone() }
+    }
+
     /// Hints and metadata: 12 px.
     pub fn xs(&self) -> Pixels {
         px(self.ui_size * 12. / 14.)

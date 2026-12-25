@@ -221,6 +221,7 @@ impl Menu {
                         .pl(px(16.))
                         .text_size(cx.theme().xs())
                         .text_color(colors.text_subtler)
+                        .font_family(cx.theme().key_font())
                         .child(keys),
                 )
             })

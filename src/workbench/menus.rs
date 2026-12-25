@@ -129,7 +129,7 @@ impl Workbench {
                 cx,
                 Icon::FileText,
                 "New Note Inside",
-                on_folder(|this, id, window, cx| this.ask_new_note(id, window, cx)),
+                on_folder(|this, id, window, cx| this.new_note_in(id, window, cx)),
             )
             .into(),
             Self::item(
@@ -312,7 +312,7 @@ impl Workbench {
         entries.push(self.command_item("open-settings", Some("Settings…"), cx));
         if self.account.is_some() {
             let sign_out = Self::item(cx, Icon::LogOut, "Sign Out", |this, window, cx| {
-                let detail = "HackMD workspaces go away until you connect again. Open notes there close.";
+                let detail = "Removes the saved token from this computer. Your notes on HackMD and in your vault stay as they are.";
                 let dialog = cx.new(|cx| Dialog::confirm("Sign out of HackMD?", detail, "Sign Out", cx));
                 this.open_dialog(
                     dialog,

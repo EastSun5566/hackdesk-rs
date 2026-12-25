@@ -15,6 +15,7 @@ mod search;
 mod shortcuts;
 
 use crate::assets::Icon;
+use crate::dialog::{CloseDialog, NextControl, PreviousControl};
 use crate::hackmd::TokenOrigin;
 use crate::menu::Menu;
 use crate::preferences::Preferences;
@@ -26,23 +27,12 @@ use crate::ui::{self, ButtonKind};
 pub use appearance::FontOf;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyBinding, KeyDownEvent, PathPromptOptions, Render, ScrollHandle, SharedString,
-    Subscription, Window, actions, div, prelude::*, px,
+    IntoElement, KeyDownEvent, PathPromptOptions, Render, ScrollHandle, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 pub use pages::reset_question;
+pub(crate) use parts::field;
 use search::Found;
-
-actions!(settings_dialog, [CloseSettings, NextControl, PreviousControl]);
-
-/// The dialog's key bindings.
-pub fn bind_keys(cx: &mut App) {
-    let context = Some("SettingsDialog");
-    cx.bind_keys([
-        KeyBinding::new("escape", CloseSettings, context),
-        KeyBinding::new("tab", NextControl, context),
-        KeyBinding::new("shift-tab", PreviousControl, context),
-    ]);
-}
 
 /// A page of the dialog, in HackDesk's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +232,10 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
     /// The window title's text box.
     pub fn title_field(&self) -> &Entity<TextField> {
         &self.title
@@ -293,7 +287,7 @@ impl SettingsDialog {
         cx.emit(SettingsDialogEvent::Update(Box::new(update)));
     }
 
-    fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
+    fn close(&mut self, _: &CloseDialog, _: &mut Window, cx: &mut Context<Self>) {
         if self.search.read(cx).text().is_empty() {
             cx.emit(SettingsDialogEvent::Close);
         } else {
@@ -527,7 +521,7 @@ impl Render for SettingsDialog {
         let sections = self.sections(window, cx);
         let bar = gutter(cx);
         ui::panel("settings", cx)
-            .key_context("SettingsDialog")
+            .key_context("Dialog")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))

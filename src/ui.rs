@@ -8,13 +8,12 @@
 //! ```
 
 use crate::assets::Icon;
-use crate::text_field::TextField;
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::NoteKind;
 use gpui::{
-    AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, Render, SharedString, Stateful, StyleRefinement, Svg, Window, deferred, div,
-    prelude::*, px, svg,
+    AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, Render, SharedString, Stateful, StyleRefinement, Svg, Window, deferred, div, prelude::*,
+    px, svg,
 };
 
 /// An icon at `size` pixels, in the text colour around it unless given one.
@@ -29,6 +28,8 @@ pub enum ButtonKind {
     Default,
     /// Filled, for the action a dialog is for.
     Primary,
+    /// A primary one that cannot be used now.
+    PrimaryDisabled,
     /// Filled red, for an action that removes something.
     Danger,
     /// Outlined in red, for a button that asks before it removes something.
@@ -55,15 +56,70 @@ pub fn button_with_icon(
     kind: ButtonKind,
     cx: &App,
 ) -> Stateful<Div> {
+    button_box(id, kind, cx).child(icon(shows, 14, ink(kind, cx))).child(label.into())
+}
+
+/// A button of a dialog: 38 pixels high, with an icon before its text if given one.
+pub fn dialog_button(
+    id: impl Into<ElementId>,
+    shows: Option<Icon>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    cx: &App,
+) -> Stateful<Div> {
+    let shows = shows.map(|shows| icon(shows, 16, ink(kind, cx)));
+    button_box(id, kind, cx).h(px(38.)).px(px(10.)).children(shows).child(label.into())
+}
+
+/// The colour of a button's text and icon.
+fn ink(kind: ButtonKind, cx: &App) -> Hsla {
     let colors = cx.colors();
-    let ink = match kind {
+    match kind {
         ButtonKind::Default => colors.text_default,
         ButtonKind::Ghost => colors.text_subtle,
         ButtonKind::Primary => colors.primary_solid_foreground,
+        ButtonKind::PrimaryDisabled => dimmed(colors.primary_solid_foreground, cx),
         ButtonKind::Danger => colors.destructive_foreground,
         ButtonKind::DangerOutline => colors.destructive_default,
-    };
-    button_box(id, kind, cx).child(icon(shows, 14, ink)).child(label.into())
+    }
+}
+
+/// A colour mixed with the one behind dialogs' buttons. The button is not see-through itself: its border
+/// lies over its background and would show.
+fn dimmed(color: Hsla, cx: &App) -> Hsla {
+    cx.colors().background_raised.blend(color.opacity(0.65))
+}
+
+/// A button that stays pressed, for one of a few choices.
+pub fn toggle(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    pressed: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = cx.colors().clone();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(36.))
+        .px(px(12.))
+        .border_1()
+        .border_color(colors.border_default)
+        .rounded(px(Theme::RADIUS_SMALL))
+        .text_color(if pressed { colors.text_default } else { colors.text_subtle })
+        .when(pressed, |d| d.bg(colors.background_selected))
+        .when(!pressed, |d| {
+            d.hover(|d| {
+                d.bg(colors.element_bg_hover)
+                    .border_color(colors.element_border_hover)
+                    .text_color(colors.text_emphasize)
+            })
+        })
+        .tab_index(0)
+        .focus_visible(ringed(cx))
+        .child(label.into())
 }
 
 fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<Div> {
@@ -100,6 +156,10 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
             .border_color(colors.primary_solid)
             .text_color(colors.primary_solid_foreground)
             .hover(move |b| b.bg(colors.primary_solid_hover).border_color(colors.primary_solid_hover)),
+        ButtonKind::PrimaryDisabled => {
+            let fill = dimmed(colors.primary_solid, cx);
+            base.bg(fill).border_color(fill).text_color(ink(kind, cx))
+        }
         ButtonKind::Danger => base
             .bg(colors.destructive_default)
             .border_color(colors.destructive_default)
@@ -182,6 +242,7 @@ pub fn key_cap(keys: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(colors.text_default)
         .text_size(cx.theme().xxs())
         .line_height(px(16.))
+        .font_family(cx.theme().key_font())
         .child(keys.into())
 }
 
@@ -226,7 +287,9 @@ impl Render for Tooltip {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors.text_default)
                 .child(self.text.clone())
-                .children(self.keys.clone().map(|keys| div().text_color(colors.text_subtle).child(keys))),
+                .children(self.keys.clone().map(|keys| {
+                    div().font_family(cx.theme().key_font()).text_color(colors.text_subtle).child(keys)
+                })),
         )
     }
 }
@@ -241,32 +304,6 @@ pub fn raised_shadow() -> Vec<BoxShadow> {
         spread_radius: px(0.),
         inset: false,
     }]
-}
-
-/// A one-line text box with its frame.
-pub fn input(field: Entity<TextField>, cx: &App) -> Div {
-    div()
-        .px(px(10.))
-        .py(px(6.))
-        .border_1()
-        .border_color(cx.colors().border_default)
-        .rounded(px(Theme::RADIUS))
-        .bg(cx.colors().background_default)
-        .child(field)
-}
-
-/// A row in a list, a menu or the sidebar: padded, highlighted under the pointer, and marked when
-/// `selected`.
-pub fn list_item(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let colors = cx.colors();
-    let hover = colors.background_hover;
-    div()
-        .id(id)
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(4.))
-        .hover(move |d| d.bg(hover))
-        .when(selected, |d| d.bg(colors.background_selected_solid))
 }
 
 /// The dot of a radio button.

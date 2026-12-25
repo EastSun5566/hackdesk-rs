@@ -131,6 +131,11 @@ impl Default for Sidebar {
 }
 
 impl Sidebar {
+    /// How far the tree is scrolled.
+    pub fn scroll_handle(&self) -> ScrollHandle {
+        self.scroll.0.borrow().base_handle.clone()
+    }
+
     pub fn leave_search(&mut self) {
         self.searching = false;
     }
@@ -484,7 +489,7 @@ impl Workbench {
         .size_full()
         .pl(px(8.))
         .pr(px(8.) + scrollbar::gutter(cx));
-        let handle = self.sidebar.scroll.0.borrow().base_handle.clone();
+        let handle = self.sidebar.scroll_handle();
         let fades = list_fades(&handle, cx);
         let bar = scrollbar("tree-scrollbar", &handle);
         div()
@@ -737,15 +742,15 @@ impl Workbench {
                 let (note, folder, menu) = (id.to_owned(), id.to_owned(), id.to_owned());
                 d.child(
                     tree_button(("new-note-in", index), Icon::Plus, 24., cx)
-                        .tooltip(ui::tooltip("New Note Inside", None))
+                        .tooltip(ui::tooltip("New Note", None))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.ask_new_note(&note, window, cx);
+                            this.new_note_in(&note, window, cx);
                         })),
                 )
                 .child(
                     tree_button(("new-folder-in", index), Icon::FolderPlus, 24., cx)
-                        .tooltip(ui::tooltip("New Folder Inside", None))
+                        .tooltip(ui::tooltip("New Folder", None))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.ask_new_folder(Some(&folder), window, cx);

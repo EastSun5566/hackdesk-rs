@@ -6,6 +6,7 @@
 //! Moving to the trash asks first.
 
 use super::{ToastKind, Workbench};
+use crate::assets::Icon;
 use crate::dialog::Dialog;
 use crate::menu::Menu;
 use crate::text_field::TextField;
@@ -42,22 +43,10 @@ impl Workbench {
 
     // Notes.
 
-    /// Asks for the title of a new note in a folder.
-    pub(super) fn ask_new_note(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts a new note that will be saved in a folder.
+    pub(super) fn new_note_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.desk.selected_folder = Some(folder.to_owned());
-        let dialog =
-            cx.new(|cx| Dialog::prompt("New Note", "The first line of the note.", "", "Create Note", cx));
-        self.open_dialog(
-            dialog,
-            |this, title, window, cx| {
-                let title = title.trim();
-                if !title.is_empty() {
-                    this.create_note(title, &format!("# {title}\n\n"), window, cx);
-                }
-            },
-            window,
-            cx,
-        );
+        self.new_draft(window, cx);
     }
 
     /// Creates a note in the selected folder, and opens it.
@@ -128,7 +117,9 @@ impl Workbench {
         let Some(note) = self.tree.note(note_id) else { return };
         let (id, title) = (note_id.to_owned(), note.title.clone());
         let dialog = cx.new(|cx| {
-            Dialog::prompt("Rename Note", "The note's file takes the new name.", &title, "Rename", cx)
+            Dialog::prompt("Rename Note", "Title", &title, "Rename", cx)
+                .description("Renames the Markdown file.")
+                .width(448.)
         });
         self.open_dialog(dialog, move |this, text, _, cx| this.rename_note(&id, &text, cx), window, cx);
     }
@@ -164,10 +155,13 @@ impl Workbench {
     /// Asks before moving a note to the trash.
     pub fn ask_delete(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.tree.note(note_id) else { return };
-        let id = note_id.to_owned();
-        let message = format!("Move “{}” to Trash?", note.title);
-        let detail = "Its Markdown file goes to the system trash.";
-        let dialog = cx.new(|cx| Dialog::confirm(message, detail, "Move to Trash", cx));
+        let (id, title) = (note_id.to_owned(), note.title.clone());
+        let detail = "Moves the Markdown file to the system trash.";
+        let dialog = cx.new(|cx| {
+            Dialog::confirm("Move Note to Trash", detail, "Move to Trash", cx)
+                .about(title, "Local Vault")
+                .icon(Icon::Trash2)
+        });
         self.open_dialog(dialog, move |this, _, window, cx| this.delete_note(&id, window, cx), window, cx);
     }
 
@@ -223,11 +217,16 @@ impl Workbench {
     ) {
         let parent = parent.map(str::to_owned).or_else(|| self.desk.selected_folder.clone());
         let place = parent.as_deref().and_then(|id| self.tree.folder(id)).map(|f| f.name.clone());
-        let description = match place {
-            Some(name) => format!("In “{name}”."),
-            None => format!("In “{}”.", self.workspace_name()),
+        let location = match place {
+            Some(name) => format!("{} / {name}", self.workspace_name()),
+            None => self.workspace_name(),
         };
-        let dialog = cx.new(|cx| Dialog::prompt("New Folder", description, "", "Create Folder", cx));
+        let dialog = cx.new(|cx| {
+            Dialog::prompt("New Folder", "Name", "", "Create", cx)
+                .placeholder("Projects…", cx)
+                .location(location)
+                .icon(Icon::FolderPlus)
+        });
         self.open_dialog(
             dialog,
             move |this, name, _, cx| {
@@ -256,9 +255,8 @@ impl Workbench {
     pub(super) fn ask_rename_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.tree.folder(id) else { return };
         let (id, name) = (id.to_owned(), folder.name.clone());
-        let dialog = cx.new(|cx| {
-            Dialog::prompt("Rename Folder", "Notes and folders inside stay in it.", &name, "Rename", cx)
-        });
+        let dialog = cx
+            .new(|cx| Dialog::prompt("Edit Folder", "Name", &name, "Save Changes", cx).icon(Icon::FolderPen));
         self.open_dialog(dialog, move |this, text, _, cx| this.rename_folder(&id, &text, cx), window, cx);
     }
 
@@ -312,9 +310,10 @@ impl Workbench {
     pub(super) fn ask_delete_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.tree.folder(id) else { return };
         let id = id.to_owned();
-        let message = format!("Move “{}” to Trash?", folder.name);
-        let detail = "The folder and everything in it go to the system trash.";
-        let dialog = cx.new(|cx| Dialog::confirm(message, detail, "Move to Trash", cx));
+        let detail = format!("Move “{}” and everything inside to the system trash?", folder.name);
+        let dialog = cx.new(|cx| {
+            Dialog::confirm("Move Folder to Trash", detail, "Move to Trash", cx).icon(Icon::Trash2)
+        });
         self.open_dialog(dialog, move |this, _, _, cx| this.delete_folder(&id, cx), window, cx);
     }
 

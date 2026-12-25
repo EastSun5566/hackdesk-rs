@@ -143,6 +143,10 @@ fn delete_asks_then_moves_the_file_to_the_trash_and_closes_its_tab() {
 
     update(&mut cx, window, |w, window, cx| w.ask_delete(&id, window, cx));
     press(&mut cx, window, "enter");
+    assert!(dir.path().join("alpha.md").exists(), "Cancel has the keyboard first");
+
+    update(&mut cx, window, |w, window, cx| w.ask_delete(&id, window, cx));
+    press(&mut cx, window, "tab enter");
     assert_eq!(trashed.lock().unwrap().len(), 1);
     assert!(trashed.lock().unwrap()[0].ends_with("alpha.md"));
     assert_eq!(tabs(&mut cx, window), ["Ideas"], "the next note opens in its place");

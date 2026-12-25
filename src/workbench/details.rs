@@ -30,7 +30,7 @@ pub(super) fn bind_keys(cx: &mut gpui::App) {
 /// The open details of a pane.
 pub(super) struct Details {
     pub focus: FocusHandle,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     /// The links found last, and the note they are for.
     links: Option<(String, Links)>,
     /// Set while the card slides out.

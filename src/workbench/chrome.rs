@@ -285,8 +285,9 @@ impl Workbench {
     }
 
     /// Where the keyboard is, for the key hints.
-    fn place(&self, window: &Window, cx: &App) -> Place {
-        if self.editor_is_focused(window, cx) {
+    pub(super) fn place(&self, window: &Window, cx: &App) -> Place {
+        let shows_outline = self.content_focus(cx).is_some_and(|focus| focus.contains_focused(window, cx));
+        if self.editor_is_focused(window, cx) || shows_outline {
             Place::Editor
         } else if self.tabs_focus.is_focused(window) {
             Place::Tabs
@@ -447,6 +448,7 @@ impl Workbench {
                 (None, _) => Some(ui::icon(Icon::ChevronRight, 14, colors.text_subtle).into_any_element()),
                 (_, keys) => keys.map(|keys| {
                     div()
+                        .font_family(cx.theme().key_font())
                         .text_size(cx.theme().xxs())
                         .text_color(colors.text_subtle)
                         .child(keys)

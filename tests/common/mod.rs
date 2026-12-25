@@ -51,7 +51,11 @@ pub fn redraw<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>) 
 pub fn press<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, keys: &'static str) {
     for key in keys.split(' ') {
         let Ok(keystroke) = gpui::Keystroke::parse(key) else { panic!("not a key: {key}") };
+        let up = PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: keystroke.clone() });
         cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
+        redraw(cx, window);
+        // A focused button runs when the key goes up.
+        cx.update_window(window.into(), |_, window, cx| window.dispatch_event(up, cx)).unwrap();
         redraw(cx, window);
     }
 }

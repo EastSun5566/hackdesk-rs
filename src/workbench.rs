@@ -44,6 +44,7 @@ use crate::search::front_matter::has_slide_type;
 use crate::search::{NoteIndex, NoteIndexOptions, ReadNotes, Scope};
 use crate::settings::{AppSettings, Update};
 use crate::settings_dialog::{HackmdAccount, Page, SettingsDialog, SettingsDialogEvent, reset_question};
+use crate::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme};
 use crate::tree::{NoteKind, Row, Sort, Tree};
@@ -142,6 +143,7 @@ pub struct Workbench {
     /// Quick Open or the command palette, while it is open.
     palette: Option<(Entity<Palette>, Subscription)>,
     settings_dialog: Option<(Entity<SettingsDialog>, Subscription)>,
+    shortcuts_dialog: Option<(Entity<ShortcutsDialog>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     menu: Option<OpenMenu>,
     /// The workspace switcher is open.
@@ -234,6 +236,7 @@ impl Workbench {
             toast_count: 0,
             palette: None,
             settings_dialog: None,
+            shortcuts_dialog: None,
             dialog: None,
             menu: None,
             switcher: None,
@@ -524,6 +527,11 @@ impl Workbench {
         &self.tree
     }
 
+    /// How far the tree is scrolled down.
+    pub fn sidebar_scroll(&self) -> gpui::Pixels {
+        -self.sidebar.scroll_handle().offset().y
+    }
+
     /// The tree's rows, top to bottom.
     pub fn rows(&self) -> Vec<Row> {
         self.tree.rows(&self.desk.open_folders, self.sort)
@@ -755,6 +763,35 @@ impl Workbench {
         cx.notify();
     }
 
+    // Keyboard shortcuts.
+
+    /// The open Keyboard Shortcuts dialog, if any.
+    pub fn shortcuts_dialog(&self) -> Option<&Entity<ShortcutsDialog>> {
+        self.shortcuts_dialog.as_ref().map(|(d, _)| d)
+    }
+
+    /// Opens the Keyboard Shortcuts dialog, on the part of the window that has the keyboard.
+    fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place(window, cx);
+        let (overrides, navigation) = (self.shortcut_overrides(), self.keyboard_navigation());
+        let characters = navigation.character_shortcuts_enabled;
+        let before = window.focused(cx);
+        let dialog = cx.new(|cx| ShortcutsDialog::new(place, overrides, characters, cx));
+        let events = cx.subscribe_in(&dialog, window, move |this, _, event, window, cx| {
+            this.shortcuts_dialog = None;
+            cx.notify();
+            match (event, &before) {
+                (ShortcutsDialogEvent::Customize, _) => this.open_settings(Page::Shortcuts, window, cx),
+                (ShortcutsDialogEvent::Close, Some(before)) => window.focus(before, cx),
+                (ShortcutsDialogEvent::Close, None) => this.focus_content(window, cx),
+            }
+        });
+        self.close_popups();
+        window.focus(&dialog.focus_handle(cx), cx);
+        self.shortcuts_dialog = Some((dialog, events));
+        cx.notify();
+    }
+
     /// Tells the settings dialog how many notes the open folder has.
     fn count_notes(&self, dialog: &Entity<SettingsDialog>, cx: &mut Context<Self>) {
         let count = self.snapshot.as_ref().map(|snapshot| snapshot.notes.len());
@@ -968,6 +1005,15 @@ impl Render for Workbench {
                         this.focus_content(window, cx);
                         cx.notify();
                     }),
+                    cx,
+                ))
+            })
+            .when_some(self.shortcuts_dialog().cloned(), |d, dialog| {
+                let close = dialog.clone();
+                d.child(ui::overlay(
+                    dialog,
+                    false,
+                    move |_, _, cx| close.update(cx, |_, cx| cx.emit(ShortcutsDialogEvent::Close)),
                     cx,
                 ))
             })

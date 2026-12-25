@@ -1,23 +1,31 @@
-//! A small modal dialog: a title, a description, an optional text box, and Cancel beside one
-//! action button. The workbench uses it to rename a note and to confirm moving one to the trash.
+//! A small modal dialog: a title, what it is about, an optional text box, and Cancel beside one
+//! action button. The workbench uses it to name things and to ask before it removes something.
 //!
-//! Enter runs the action and Escape cancels, as in HackDesk's dialogs. The dialog only reports
-//! the choice ([`DialogEvent`]); the workbench does the work.
+//! Escape cancels and Tab goes through the controls. A dialog that asks for text starts in its text
+//! box, where Enter runs the action. One that only asks starts on Cancel, so Enter alone removes
+//! nothing. The dialog only reports the choice ([`DialogEvent`]); the workbench does the work.
 
-use crate::text_field::TextField;
-
+use crate::assets::Icon;
+use crate::settings_dialog::field;
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton, Render,
-    SharedString, Window, actions, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding, Render,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 
-actions!(dialog, [Confirm, Cancel]);
+actions!(dialog, [Confirm, CloseDialog, NextControl, PreviousControl]);
 
-/// The dialog's key bindings.
+/// The key bindings of every dialog, which has the key context `Dialog`.
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Dialog");
-    cx.bind_keys([KeyBinding::new("enter", Confirm, context), KeyBinding::new("escape", Cancel, context)]);
+    cx.bind_keys([
+        KeyBinding::new("enter", Confirm, Some("Dialog > TextField")),
+        KeyBinding::new("escape", CloseDialog, context),
+        KeyBinding::new("tab", NextControl, context),
+        KeyBinding::new("shift-tab", PreviousControl, context),
+    ]);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,16 +35,27 @@ pub enum DialogEvent {
     Cancelled,
 }
 
+/// A text box with its label.
+struct Prompt {
+    label: SharedString,
+    field: Entity<TextField>,
+    _changes: Subscription,
+}
+
 pub struct Dialog {
     focus_handle: FocusHandle,
+    cancel_focus: FocusHandle,
     title: SharedString,
-    description: SharedString,
-    /// The text box, for a dialog that asks for text.
-    field: Option<Entity<TextField>>,
+    description: Option<SharedString>,
+    /// The note the dialog is about: its name, and where it is.
+    about: Option<(SharedString, SharedString)>,
+    /// Where something new goes.
+    location: Option<SharedString>,
+    prompt: Option<Prompt>,
     action: SharedString,
+    icon: Option<Icon>,
     cancel: SharedString,
-    /// The action destroys something, so its button is red.
-    destructive: bool,
+    width: f32,
 }
 
 impl EventEmitter<DialogEvent> for Dialog {}
@@ -45,21 +64,19 @@ impl Dialog {
     /// A dialog that asks for text, starting from `text`.
     pub fn prompt(
         title: impl Into<SharedString>,
-        description: impl Into<SharedString>,
+        label: impl Into<SharedString>,
         text: &str,
         action: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| TextField::new(text, "", cx));
-        Self {
-            focus_handle: cx.focus_handle(),
-            title: title.into(),
-            description: description.into(),
-            field: Some(field),
-            action: action.into(),
-            cancel: "Cancel".into(),
-            destructive: false,
-        }
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(text, "", cx).form_field();
+            field.select_all(cx);
+            field
+        });
+        let _changes = cx.subscribe(&field, |_, _, TextFieldEvent::Changed, cx| cx.notify());
+        let prompt = Prompt { label: label.into(), field, _changes };
+        Self { prompt: Some(prompt), ..Self::new(title, action, cx) }
     }
 
     /// A dialog that asks before an action that loses something.
@@ -69,15 +86,53 @@ impl Dialog {
         action: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new(title, action, cx).description(description)
+    }
+
+    fn new(title: impl Into<SharedString>, action: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            cancel_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             title: title.into(),
-            description: description.into(),
-            field: None,
+            description: None,
+            about: None,
+            location: None,
+            prompt: None,
             action: action.into(),
+            icon: None,
             cancel: "Cancel".into(),
-            destructive: true,
+            width: 400.,
         }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Shows the note the dialog is about, and where it is.
+    pub fn about(mut self, name: impl Into<SharedString>, place: impl Into<SharedString>) -> Self {
+        self.about = Some((name.into(), place.into()));
+        self
+    }
+
+    /// Shows where something new goes.
+    pub fn location(mut self, location: impl Into<SharedString>) -> Self {
+        self.location = Some(location.into());
+        self
+    }
+
+    pub fn placeholder(self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        if let Some(prompt) = &self.prompt {
+            prompt.field.update(cx, |field, _| field.set_placeholder(placeholder));
+        }
+        self
+    }
+
+    /// The action button's icon.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Names the button that changes nothing, such as "Keep Editing".
@@ -86,56 +141,127 @@ impl Dialog {
         self
     }
 
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
     /// The text box's text; empty without one.
     pub fn text(&self, cx: &App) -> String {
-        self.field.as_ref().map(|f| f.read(cx).text().to_owned()).unwrap_or_default()
+        self.prompt.as_ref().map(|p| p.field.read(cx).text().to_owned()).unwrap_or_default()
+    }
+
+    /// A text box needs text.
+    fn is_ready(&self, cx: &App) -> bool {
+        self.prompt.is_none() || !self.text(cx).trim().is_empty()
     }
 
     pub fn confirm_now(&mut self, cx: &mut Context<Self>) {
-        let text = self.field.as_ref().map(|f| f.read(cx).text().to_owned()).unwrap_or_default();
-        cx.emit(DialogEvent::Confirmed(text));
+        if self.is_ready(cx) {
+            cx.emit(DialogEvent::Confirmed(self.text(cx)));
+        }
     }
 
-    fn on_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_now(cx);
-    }
-
-    fn on_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DialogEvent::Cancelled);
+    fn render_prompt(&self, prompt: &Prompt, window: &Window, cx: &App) -> impl IntoElement + use<> {
+        let label = div().font_weight(FontWeight::SEMIBOLD).child(prompt.label.clone());
+        div().flex().flex_col().gap(px(6.)).child(label).child(field(&prompt.field, None, window, cx))
     }
 }
 
 impl Focusable for Dialog {
-    /// The text box's, if there is one, so typing goes to it.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.field {
-            Some(field) => field.focus_handle(cx),
-            None => self.focus_handle.clone(),
+        match &self.prompt {
+            Some(prompt) => prompt.field.focus_handle(cx),
+            None => self.cancel_focus.clone(),
         }
     }
 }
 
 impl Render for Dialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let kind = if self.destructive { ButtonKind::Danger } else { ButtonKind::Primary };
-        let action = ui::button("dialog-action", self.action.clone(), kind, cx)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.confirm_now(cx)));
-        let cancel = ui::button("dialog-cancel", self.cancel.clone(), ButtonKind::Default, cx)
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancelled)));
-        let field = self.field.clone().map(|field| ui::input(field, cx));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.colors().clone();
+        let small = cx.theme().xs();
+        let ready = self.is_ready(cx);
+        let kind = match self.prompt {
+            Some(_) if ready => ButtonKind::Primary,
+            Some(_) => ButtonKind::PrimaryDisabled,
+            None => ButtonKind::Danger,
+        };
+        let action =
+            ui::dialog_button("dialog-action", self.icon, self.action.clone(), kind, cx).when(ready, |b| {
+                b.tab_index(0).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.confirm_now(cx);
+                }))
+            });
+        let cancel = ui::dialog_button("dialog-cancel", None, self.cancel.clone(), ButtonKind::Default, cx)
+            .track_focus(&self.cancel_focus)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancelled)));
+        let title = div()
+            .text_size(cx.theme().lg())
+            .line_height(px(24.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(colors.text_emphasize)
+            .child(self.title.clone());
+        let description = self.description.clone().map(|text| ui::subtle(text, cx));
+        let boxed = || {
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .border_1()
+                .border_color(colors.border_default)
+                .rounded(px(Theme::RADIUS_SMALL))
+                .bg(colors.background_muted)
+        };
+        let about = self.about.clone().map(|(name, place)| {
+            let place = ui::subtle(place, cx).mt(px(4.)).text_size(small).line_height(px(16.));
+            boxed().child(div().truncate().font_weight(FontWeight::MEDIUM).child(name)).child(place)
+        });
+        let location = self.location.clone().map(|location| {
+            let label = div().flex_none().font_weight(FontWeight::MEDIUM).child("Location");
+            let row = boxed().flex().gap(px(8.)).text_size(small).line_height(px(16.));
+            row.child(label).child(ui::subtle(location, cx).min_w_0().truncate())
+        });
+        let prompt = self.prompt.as_ref().map(|prompt| self.render_prompt(prompt, window, cx));
+        // A dialog that must be answered has no close button.
+        let close = self.prompt.is_some().then(|| {
+            ui::icon_button("dialog-close", Icon::X, 24., 16, true, cx)
+                .absolute()
+                .top(px(16.))
+                .right(px(16.))
+                .tab_index(0)
+                .focus_visible(ui::ringed(cx))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancelled)))
+        });
+        let spaced = self.about.is_some() || self.prompt.is_some();
         ui::panel("dialog", cx)
             .key_context("Dialog")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::on_confirm))
-            .on_action(cx.listener(Self::on_cancel))
-            .w(px(420.))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_now(cx)))
+            .on_action(cx.listener(|_, _: &CloseDialog, _, cx| cx.emit(DialogEvent::Cancelled)))
+            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .relative()
+            .w(px(self.width))
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(16.))
             .p(px(20.))
-            .child(div().text_size(px(17.)).child(self.title.clone()))
-            .child(ui::subtle(self.description.clone(), cx))
-            .children(field)
-            .child(div().flex().justify_end().gap(px(8.)).child(cancel).child(action))
+            .text_size(cx.theme().sm())
+            .line_height(px(20.))
+            .child(div().flex().flex_col().gap(px(6.)).child(title).children(description))
+            .children(about)
+            .children(location)
+            .children(prompt)
+            .child(
+                div()
+                    .when(spaced, |d| d.mt(px(4.)))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(cancel)
+                    .child(action),
+            )
+            .children(close)
     }
 }

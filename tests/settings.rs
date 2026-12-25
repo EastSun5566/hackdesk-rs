@@ -310,13 +310,13 @@ fn a_reset_asks_first_and_keeps_the_other_pages() {
     assert!(dialog_is_open(&mut cx, window), "back in the settings");
 
     with_dialog(&mut cx, window, |d, cx| d.ask_reset(Some(Page::Editor), cx));
-    press(&mut cx, window, "enter");
+    press(&mut cx, window, "tab enter");
     assert_eq!(saved(home.path()).editor.mode, EditorMode::Standard);
     assert_eq!(Preferences::load(home.path()).new_tab_opens, NewTabOpens::Empty);
     assert_eq!(saved(home.path()).appearance.theme, ThemeMode::Dark);
 
     with_dialog(&mut cx, window, |d, cx| d.ask_reset(None, cx));
-    press(&mut cx, window, "enter");
+    press(&mut cx, window, "tab enter");
     let settings = saved(home.path());
     assert_eq!(settings.appearance.theme, ThemeMode::System);
     assert_eq!(settings.local_vault.vaults.len(), 1, "folders stay");

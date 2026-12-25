@@ -119,6 +119,12 @@ struct Drop {
 
 impl EventEmitter<OutlineEvent> for Outline {}
 
+impl Outline {
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+}
+
 impl Focusable for Outline {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()

@@ -282,6 +282,46 @@ fn settings_pages() {
     settings("dark");
 }
 
+/// The keyboard shortcuts, and the dialogs that ask or take a name.
+fn dialogs(mode: &'static str) {
+    const AWAY: (f32, f32) = (700., 890.);
+    let home = tempfile::tempdir().unwrap();
+    let mut shots = Shots::open(home.path(), mode, 900.);
+    let run = |shots: &mut Shots, id: &'static str| {
+        let window = shots.window;
+        shots.cx.update(|app| window.update(app, |w, window, cx| w.run(id, window, cx)).unwrap());
+        redraw(&mut shots.cx, window);
+    };
+    shots.click((150., 148.), 1);
+    shots.click((150., 250.), 2);
+    run(&mut shots, "show-keyboard-shortcuts");
+    shots.save("19-shortcuts", AWAY);
+    shots.press("tab tab enter");
+    shots.click((500., 180.), 1);
+    shots.save("19-shortcuts-all", AWAY);
+    shots.scroll((720., 450.), 100_000.);
+    shots.save("19-shortcuts-scrolled", AWAY);
+    shots.press("escape");
+    shots.click((150., 250.), 1);
+    for (command, name) in [
+        ("delete-note", "20-delete-note"),
+        ("new-folder", "20-new-folder"),
+        ("delete-folder", "20-delete-folder"),
+        ("rename-folder", "20-edit-folder"),
+        ("rename-note", "20-rename-note"),
+    ] {
+        run(&mut shots, command);
+        shots.save(name, AWAY);
+        shots.press("escape");
+    }
+}
+
+#[test]
+fn asking_and_naming() {
+    dialogs("light");
+    dialogs("dark");
+}
+
 /// The note HackDesk checks its editor with, in a tall window, one screen after the other.
 fn render_preview(mode: &'static str) {
     let home = tempfile::tempdir().unwrap();

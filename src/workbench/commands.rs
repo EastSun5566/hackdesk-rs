@@ -11,6 +11,7 @@ use crate::preferences::NewTabOpens;
 use crate::settings::{EditorMode, KeyboardNavigation, ThemeMode, ThemePreset, Update};
 use crate::settings_dialog::Page;
 use gpui::{App, Context, Window};
+use hackdesk_commands::hints::Place;
 use hackdesk_commands::keys::{Overrides, shown};
 use hackdesk_commands::{Feature, VAULT_FEATURES};
 use hackdesk_workspace::Direction;
@@ -66,6 +67,9 @@ const AVAILABLE: &[&str] = &[
     "open-settings.dictation",
     "open-settings.plugins",
     "open-settings.advanced",
+    "show-keyboard-shortcuts",
+    "scroll-half-page-up",
+    "scroll-half-page-down",
     "toggle-theme",
     "open-quick-open",
     "toggle-navigator",
@@ -172,7 +176,7 @@ impl Workbench {
     /// Runs a command, or says why it cannot run now.
     pub fn run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Keys do not reach past an open dialog.
-        if self.dialog.is_some() || self.settings_dialog.is_some() {
+        if self.dialog.is_some() || self.settings_dialog.is_some() || self.shortcuts_dialog.is_some() {
             return;
         }
         if !is_available(id) {
@@ -187,6 +191,9 @@ impl Workbench {
         }
         let active = self.active_tab_id();
         match id {
+            "show-keyboard-shortcuts" => self.open_shortcuts(window, cx),
+            "scroll-half-page-up" => self.scroll_half_page(-1., window, cx),
+            "scroll-half-page-down" => self.scroll_half_page(1., window, cx),
             "open-leader-menu" => self.open_leader(window, cx),
             "focus-next-region" => self.focus_region(1, window, cx),
             "focus-previous-region" => self.focus_region(-1, window, cx),
@@ -394,6 +401,26 @@ impl Workbench {
     }
 
     /// Moves the keyboard between the sidebar, the tab bar and the note.
+    /// Scrolls the part of the window that has the keyboard by half its height.
+    fn scroll_half_page(&mut self, direction: f32, window: &Window, cx: &mut Context<Self>) {
+        let pane = self.desk.tabs.active_pane().id;
+        let handle = match self.place(window, cx) {
+            Place::Navigator => self.sidebar.scroll_handle(),
+            Place::Inspector => match self.details.get(&pane) {
+                Some(details) => details.scroll.clone(),
+                None => return,
+            },
+            _ => match self.desk.tabs.active_tab().and_then(|tab| self.desk.outline(tab)) {
+                Some(outline) => outline.read(cx).scroll_handle().clone(),
+                None => return,
+            },
+        };
+        let offset = handle.offset();
+        let by = handle.bounds().size.height / 2. * direction;
+        handle.set_offset(gpui::point(offset.x, (offset.y - by).clamp(-handle.max_offset().y, gpui::px(0.))));
+        cx.notify();
+    }
+
     fn focus_region(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let mut regions = Vec::new();
         if !self.sidebar.collapsed {

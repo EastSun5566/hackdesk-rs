@@ -219,7 +219,7 @@ pub fn field(field: &Entity<TextField>, icon: Option<Icon>, window: &Window, cx:
         .border_color(if focused { colors.border_primary_subtler } else { colors.border_default })
         .rounded(px(Theme::RADIUS_SMALL))
         // Drawn as a line of its own: a shadow would fill the box, which has no background.
-        .when(focused, |d| {
+        .when(focused && window.last_input_was_keyboard(), |d| {
             d.child(
                 div()
                     .absolute()

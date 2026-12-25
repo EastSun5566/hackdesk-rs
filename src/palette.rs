@@ -418,7 +418,12 @@ impl Palette {
                 )
             })
             .children(item.shortcut.clone().map(|keys| {
-                div().flex_none().text_size(cx.theme().xs()).text_color(colors.text_subtle).child(keys)
+                div()
+                    .flex_none()
+                    .font_family(cx.theme().key_font())
+                    .text_size(cx.theme().xs())
+                    .text_color(colors.text_subtle)
+                    .child(keys)
             }))
             .children(item.current.then(|| ui::icon(Icon::Check, 16, colors.primary_default)))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {

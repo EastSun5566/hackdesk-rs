@@ -174,7 +174,7 @@ impl Render for FontPicker {
             .text_size(cx.theme().menu())
             .line_height(px(20.))
             .text_color(colors.text_default)
-            .on_action(cx.listener(|_, _: &super::CloseSettings, _, cx| cx.emit(FontPickerEvent::Dismissed)))
+            .on_action(cx.listener(|_, _: &super::CloseDialog, _, cx| cx.emit(FontPickerEvent::Dismissed)))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(FontPickerEvent::Dismissed)))
             .child(

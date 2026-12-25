@@ -176,7 +176,7 @@ fn closing_a_tab_with_unsaved_text_asks_first() {
     assert_eq!(text(&mut cx, window), "xyalpha");
 
     press(&mut cx, window, CLOSE);
-    press(&mut cx, window, "enter");
+    press(&mut cx, window, "tab enter");
     assert!(tabs(&mut cx, window).is_empty());
     assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "alpha");
 }

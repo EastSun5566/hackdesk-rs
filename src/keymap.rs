@@ -39,7 +39,8 @@ pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, leader_space
     cx.clear_key_bindings();
     crate::bind_view_keys(cx);
     let everywhere = predicate("Workbench");
-    let outside_text = predicate("Workbench && !Editor && !TextField && !Menu && !Leader && !Switcher");
+    let outside_text =
+        predicate("Workbench && !Editor && !TextField && !Menu && !Leader && !Switcher && !Dialog");
     let characters = navigation.character_shortcuts_enabled;
     for command in hackdesk_commands::all() {
         let Some(keys) = resolve(command, overrides, characters) else { continue };
@@ -61,7 +62,7 @@ pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, leader_space
         cx.bind_keys([KeyBinding::new(
             "space",
             Run("open-leader-menu"),
-            Some("Workbench && !Editor && !TextField && !Menu && !Leader && !Switcher"),
+            Some("Workbench && !Editor && !TextField && !Menu && !Leader && !Switcher && !Dialog"),
         )]);
     }
 }
