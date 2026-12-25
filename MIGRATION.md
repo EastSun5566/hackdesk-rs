@@ -51,7 +51,7 @@ From HackDesk `cc9cf25`.
 | slides-and-books | 6 | 68 | 0 | 0 | 74 |
 | hackmd-account-and-api | 7 | 150 | 68 | 6 | 83 |
 | saving-and-recovery | 44 | 214 | 0 | 0 | 258 |
-| local-vault | 27 | 161 | 0 | 0 | 188 |
+| local-vault | 27 | 161 | 51 | 0 | 137 |
 | search | 2 | 42 | 39 | 0 | 5 |
 | note-actions | 2 | 138 | 0 | 0 | 140 |
 | trash-and-versions | 5 | 37 | 0 | 0 | 42 |
@@ -61,11 +61,11 @@ From HackDesk `cc9cf25`.
 | settings-and-appearance | 3 | 213 | 78 | 1 | 137 |
 | app-and-os | 30 | 179 | 0 | 0 | 209 |
 | navigation-and-shortcuts | 2 | 328 | 0 | 0 | 330 |
-| tabs-panes-windows | 55 | 887 | 0 | 0 | 942 |
+| tabs-panes-windows | 55 | 887 | 2 | 0 | 940 |
 | electron-plumbing | 1 | 99 | 0 | 100 | 0 |
 | react-primitives | 0 | 36 | 0 | 36 | 0 |
 | js-build-and-release | 0 | 68 | 0 | 68 | 0 |
-| **Total** | 228 | 3281 | 299 | 214 | 2996 |
+| **Total** | 228 | 3281 | 352 | 214 | 2943 |
 <!-- ledger:end -->
 
 The count is behind for the workbench. Its behaviour was ported by comparing both apps, and has
