@@ -13,3 +13,5 @@ hackdesk-markdown = { path = "../markdown" }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 emojis = "0.7"
+# Compares two texts.
+similar = { version = "2", features = ["unicode"] }

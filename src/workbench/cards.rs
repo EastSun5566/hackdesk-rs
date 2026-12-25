@@ -102,9 +102,10 @@ impl Workbench {
                     .child(SharedString::from(tag.clone()))
             }))
         });
-        let dates = dates.into_iter().filter(|(_, at)| at.is_some()).map(|(what, at)| {
-            small().child(SharedString::from(format!("{what} {}", super::details::date(at))))
-        });
+        let dates = dates
+            .into_iter()
+            .filter(|(_, at)| at.is_some())
+            .map(|(what, at)| small().child(SharedString::from(format!("{what} {}", ui::date(at)))));
         let card = div()
             .flex()
             .flex_col()

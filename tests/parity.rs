@@ -377,6 +377,26 @@ fn dialogs(mode: &'static str) {
     }
 }
 
+/// The comments on the weekly plan: two open threads and a resolved one.
+fn plan_comments(day: impl Fn(i64) -> i64) -> Value {
+    let comment = |id: &str, thread: &str, name: &str, body: &str, ago, reason: Option<&str>| {
+        let status = if reason.is_some() { "hidden" } else { "open" };
+        json!({"id": id, "threadId": thread, "actor": {"kind": "user", "displayName": name}, "body": body,
+            "commentState": {"status": "open"}, "isThreadHead": id == thread,
+            "threadState": {"status": status, "reason": reason}, "createdAt": day(ago)})
+    };
+    let about = "Is this only for this week, or for the whole sprint? It would help to say so.";
+    let mut first = comment("c1", "c1", "Grace Hopper", about, 2, None);
+    first["excerpt"] = json!("What to do this week.");
+    first["anchor"] = json!({"offset": 15, "length": 21});
+    json!([
+        first,
+        comment("c2", "c1", "Ada Lovelace", "Only this week.", 1, None),
+        comment("c3", "c3", "Alan Turing", "Looks good.", 1, None),
+        comment("c4", "c4", "Alan Turing", "Add a review step.", 3, Some("resolved")),
+    ])
+}
+
 /// Answers as HackMD with a few notes and teams.
 #[derive(Clone, Default)]
 struct FakeHackmd {
@@ -404,6 +424,7 @@ impl Transport for FakeHackmd {
         plan["content"] = json!("# Weekly plan\n\nWhat to do this week.\n\n- [x] Sketch\n- [ ] Review\n");
         plan["readPermission"] = json!("guest");
         plan["writePermission"] = json!("signed_in");
+        plan["createdAt"] = json!(1_700_000_000_000_i64);
         let mut reading = note("reading", "Reading list", &["books"], 9);
         reading["readPermission"] = json!("signed_in");
         let mut api = note("api", "API draft", &["work"], 5);
@@ -451,6 +472,9 @@ impl Transport for FakeHackmd {
             "/folders" => json!([]),
             "/folders/folder-order" => json!({}),
             "/notes" => notes.into(),
+            "/notes/plan/comments" => {
+                json!({"comments": plan_comments(day), "pagination": {"page": 1, "hasNext": false}})
+            }
             rest => {
                 let id = rest.strip_prefix("/notes/").expect("a note");
                 notes.into_iter().find(|n| n["id"] == id).unwrap_or_default()
@@ -577,6 +601,28 @@ fn hackmd_history_and_trash() {
         shots.click((177., 243.), 1);
         shots.click((360., 178.), 1);
         shots.save("25-restored", AWAY);
+    }
+}
+
+/// A HackMD note's details: its comments, and the dialogs its buttons open.
+#[test]
+fn hackmd_note_details() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let account = Account::new(Arc::new(FakeHackmd::default()), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+        common::workbench::open_note(&mut shots.cx, shots.window, "Weekly plan");
+        update(&mut shots.cx, shots.window, |w, window, cx| w.run("toggle-inspector", window, cx));
+        redraw(&mut shots.cx, shots.window);
+        shots.cx.advance_clock(Duration::from_millis(300));
+        shots.save("31-comments", AWAY);
+        shots.click((1322., 195.), 1);
+        shots.save("31-resolved", AWAY);
+        shots.click((1180., 256.), 1);
+        shots.save("31-reveal", AWAY);
     }
 }
 

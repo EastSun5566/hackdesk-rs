@@ -16,6 +16,7 @@ mod map;
 mod model;
 pub mod path;
 mod service;
+mod threads;
 
 pub use cache::{Durable, Fetched, Key};
 pub use error::{
@@ -27,3 +28,4 @@ pub use links::escape_link_text;
 pub use map::{parse_timestamp, to_millis};
 pub use model::*;
 pub use service::HackmdService;
+pub use threads::{Thread, Threads};

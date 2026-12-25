@@ -41,6 +41,7 @@ pub use hackdesk_search as search;
 pub use hackdesk_vault as vault;
 
 pub mod assets;
+pub mod comments;
 pub mod completion;
 pub mod dialog;
 pub mod editor;

@@ -30,11 +30,18 @@ pub fn icon(icon: Icon, size: u32, color: Hsla) -> Svg {
 }
 
 /// Turns for as long as something takes.
-pub fn spinner(id: impl Into<ElementId>, size: u32, color: Hsla) -> impl IntoElement {
+pub fn spinner(id: impl Into<ElementId>, size: u32, color: Hsla) -> AnyElement {
+    turning(id, Icon::LoaderCircle, size, color)
+}
+
+/// An icon that turns.
+pub fn turning(id: impl Into<ElementId>, shows: Icon, size: u32, color: Hsla) -> AnyElement {
     let turn = Animation::new(Duration::from_secs(1)).repeat();
-    icon(Icon::LoaderCircle, size, color).with_animation(id, turn, |icon, turned| {
-        icon.with_transformation(Transformation::rotate(percentage(turned)))
-    })
+    icon(shows, size, color)
+        .with_animation(id, turn, |icon, turned| {
+            icon.with_transformation(Transformation::rotate(percentage(turned)))
+        })
+        .into_any_element()
 }
 
 /// How much a button stands out.
@@ -42,6 +49,8 @@ pub fn spinner(id: impl Into<ElementId>, size: u32, color: Hsla) -> impl IntoEle
 pub enum ButtonKind {
     /// Outlined, for most actions.
     Default,
+    /// An outlined one that cannot be used now.
+    DefaultDisabled,
     /// Outlined, with quiet text.
     Quiet,
     /// Filled, for the action a dialog is for.
@@ -54,6 +63,21 @@ pub enum ButtonKind {
     DangerOutline,
     /// No box until the pointer is over it.
     Ghost,
+    /// A ghost one that cannot be used now.
+    GhostDisabled,
+}
+
+impl ButtonKind {
+    /// The kind for a button that can be used, or not.
+    pub fn when(self, enabled: bool) -> Self {
+        match self {
+            _ if enabled => self,
+            ButtonKind::Default => ButtonKind::DefaultDisabled,
+            ButtonKind::Primary => ButtonKind::PrimaryDisabled,
+            ButtonKind::Ghost => ButtonKind::GhostDisabled,
+            other => other,
+        }
+    }
 }
 
 /// A button with text, 32 pixels high.
@@ -77,6 +101,25 @@ pub fn button_with_icon(
     button_box(id, kind, cx).child(icon(shows, 14, ink(kind, cx))).child(label.into())
 }
 
+/// A smaller button in small text: 28 pixels high, or 24.
+pub fn small_button(
+    id: impl Into<ElementId>,
+    shows: Option<Icon>,
+    label: impl Into<SharedString>,
+    height: f32,
+    kind: ButtonKind,
+    cx: &App,
+) -> Stateful<Div> {
+    let (size, gap, padding) = if height < 28. { (12, 4., 6.) } else { (14, 6., 8.) };
+    button_box(id, kind, cx)
+        .h(px(height))
+        .gap(px(gap))
+        .px(px(padding))
+        .text_size(cx.theme().xs())
+        .children(shows.map(|shows| icon(shows, size, ink(kind, cx))))
+        .child(label.into())
+}
+
 /// A button of a dialog: 38 pixels high, with an icon before its text if given one.
 pub fn dialog_button(
     id: impl Into<ElementId>,
@@ -94,7 +137,9 @@ fn ink(kind: ButtonKind, cx: &App) -> Hsla {
     let colors = cx.colors();
     match kind {
         ButtonKind::Default => colors.text_default,
+        ButtonKind::DefaultDisabled => dimmed(colors.element_text_disabled, cx),
         ButtonKind::Quiet | ButtonKind::Ghost => colors.text_subtle,
+        ButtonKind::GhostDisabled => dimmed(colors.text_subtle, cx),
         ButtonKind::Primary => colors.primary_solid_foreground,
         ButtonKind::PrimaryDisabled => dimmed(colors.primary_solid_foreground, cx),
         ButtonKind::Danger => colors.destructive_foreground,
@@ -169,6 +214,10 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
                     .text_color(colors.text_emphasize)
             })
         }
+        ButtonKind::DefaultDisabled => base
+            .bg(dimmed(colors.element_bg_disabled, cx))
+            .border_color(dimmed(colors.element_border_disabled, cx))
+            .text_color(ink(kind, cx)),
         ButtonKind::Primary => base
             .bg(colors.primary_solid)
             .border_color(colors.primary_solid)
@@ -191,6 +240,7 @@ fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<
             .border_color(gpui::transparent_black())
             .text_color(colors.text_subtle)
             .hover(move |b| b.bg(colors.element_bg_hover).text_color(colors.text_emphasize)),
+        ButtonKind::GhostDisabled => base.border_color(gpui::transparent_black()).text_color(ink(kind, cx)),
     }
 }
 
@@ -464,6 +514,18 @@ pub fn ringed(cx: &App) -> impl FnOnce(StyleRefinement) -> StyleRefinement + use
 /// A [`focus_ring`] inside the edge, for a control that fills its box.
 pub fn inner_focus_ring(cx: &App) -> Vec<BoxShadow> {
     glow(cx.colors().focus_ring, 2., true)
+}
+
+/// A heading in small capitals over a list.
+pub fn small_heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    subtle(text, cx).font_weight(FontWeight::MEDIUM).whitespace_nowrap()
+}
+
+/// Such as `Nov 20, 12:00 PM`.
+pub fn date(millis: Option<i64>) -> String {
+    let time = millis.and_then(|m| jiff::Timestamp::from_millisecond(m).ok());
+    let shown = |t: jiff::Timestamp| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %-I:%M %p");
+    time.map_or("No date".into(), |t| shown(t).to_string())
 }
 
 /// Secondary text.

@@ -1,17 +1,18 @@
-//! Note details: a card over the right side of a note, with the notes that link to it, its length and
-//! when it changed. Each pane opens its own, and starts with it closed.
+//! Note details: a card over the right side of a note, with its comments on HackMD, the notes that link
+//! to it, its length and when it changed. Each pane opens its own, and starts with it closed.
 
-use super::Workbench;
+use super::{ToastKind, Workbench};
 use crate::assets::Icon;
-use crate::hackmd::Workspace;
+use crate::comments::{Comments, CommentsEvent};
+use crate::hackmd::{Comment, Permission};
 use crate::markdown::sections::count_words;
 use crate::scrollbar::{self, scrollbar};
 use crate::search::LinkTarget;
 use crate::theme::{ActiveTheme, Theme};
-use crate::ui;
+use crate::ui::{self, ButtonKind};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, FocusHandle, FontWeight, IntoElement, KeyBinding,
-    ScrollHandle, SharedString, Task, Window, actions, div, point, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, Entity, FocusHandle, FontWeight, IntoElement, KeyBinding,
+    ScrollHandle, SharedString, Subscription, Task, Window, actions, div, point, prelude::*, px,
 };
 use hackdesk_workspace::{PaneId, Tab};
 use std::time::Duration;
@@ -35,6 +36,10 @@ pub(super) struct Details {
     pub(super) scroll: ScrollHandle,
     /// The links found last, and the note they are for.
     links: Option<(String, Links)>,
+    /// The comments of the note shown last, and its id.
+    comments: Option<(String, Entity<Comments>, Subscription)>,
+    /// The section chosen in the header, from the top.
+    section: usize,
     /// Set while the card slides out.
     closing: Option<Task<()>>,
 }
@@ -58,8 +63,14 @@ impl Workbench {
 
     pub(super) fn toggle_details(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.shows_details(pane) {
-            let details =
-                Details { focus: cx.focus_handle(), scroll: ScrollHandle::new(), links: None, closing: None };
+            let details = Details {
+                focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
+                links: None,
+                comments: None,
+                section: 0,
+                closing: None,
+            };
             self.details.insert(pane, details);
         } else if let Some(details) = self.details.get_mut(&pane) {
             details.closing = Some(cx.spawn(async move |this, cx| {
@@ -93,6 +104,49 @@ impl Workbench {
         }
     }
 
+    /// The comments of the note that a pane shows, if it is on HackMD.
+    pub fn comments(&self, pane: PaneId) -> Option<&Entity<Comments>> {
+        self.details.get(&pane)?.comments.as_ref().map(|(_, comments, _)| comments)
+    }
+
+    /// Starts reading the comments of the note a pane shows now, unless they are there.
+    fn keep_comments(&mut self, pane: PaneId, note_id: &str, cx: &mut Context<Self>) {
+        let service = self.hackmd_place().map(|(service, _)| service);
+        let Some(details) = self.details.get_mut(&pane) else { return };
+        if details.comments.as_ref().is_some_and(|(id, ..)| id == note_id) {
+            return;
+        }
+        details.section = 0;
+        details.comments = service.map(|service| {
+            let comments = cx.new(|cx| Comments::new(service, note_id.to_owned(), cx));
+            let events = cx.subscribe(&comments, move |this, _, event, cx| match event {
+                CommentsEvent::Reveal(comment) => this.show_commented(pane, comment, cx),
+                CommentsEvent::Info(says) => this.notice(ToastKind::Info, *says, cx),
+                CommentsEvent::Error(says) => this.error(says.clone(), cx),
+            });
+            // Their number is in the header.
+            cx.observe(&comments, |_, _, cx| cx.notify()).detach();
+            (note_id.to_owned(), comments, events)
+        });
+    }
+
+    /// Shows the text that a comment is about in the note's editor.
+    fn show_commented(&mut self, pane: PaneId, comment: &Comment, cx: &mut Context<Self>) {
+        let panes = self.desk.tabs.panes();
+        let tab = panes.iter().find(|p| p.id == pane).and_then(|p| p.active);
+        let Some(tab) = tab.and_then(|id| self.desk.tabs.tab(id)).cloned() else { return };
+        let Some(editor) = self.desk.editor(&tab).cloned() else { return };
+        if tab.view.is_some() {
+            self.desk.tabs.show_view(tab.id, None);
+            self.settle(cx);
+        }
+        let at = comment.current_anchor.or(comment.anchor).map(|a| (a.offset as usize, a.length as usize));
+        let text = comment.excerpt.as_deref().unwrap_or_default();
+        if !editor.update(cx, |editor, cx| editor.show_excerpt(text, at, cx)) {
+            self.notice(ToastKind::Info, "Couldn't find the commented text in this note.", cx);
+        }
+    }
+
     pub(super) fn render_details(
         &mut self,
         pane: PaneId,
@@ -100,6 +154,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let note_id = tab.note()?.id.clone();
+        self.keep_comments(pane, &note_id, cx);
+        let on_hackmd = self.hackmd_note(&note_id).cloned();
+        let comments = self.comments(pane).cloned();
         let details = self.details.get(&pane)?;
         let links = match &details.links {
             Some((id, links)) if *id == note_id && *links != Links::Finding => links.clone(),
@@ -119,34 +176,81 @@ impl Workbench {
         let counted = |label: &str, count: Option<String>| -> SharedString {
             format!("{label}{}", count.unwrap_or_default()).into()
         };
-        let top = scroll.clone();
-        let section = div()
-            .id("details-backlinks")
-            .flex_none()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(Theme::RADIUS))
-            .bg(colors.background_selected)
-            .font_weight(FontWeight::MEDIUM)
-            .child(counted("Backlinks", count.map(|n| format!(" ({n})"))))
-            .on_click(move |_, window, _| {
-                top.set_offset(point(px(0.), px(0.)));
-                window.refresh();
-            });
+        let comment_count = comments.as_ref().map(|comments| comments.read(cx).open_count());
+        let mut sections = vec![counted("Backlinks", count.map(|n| format!(" ({n})")))];
+        if let Some(count) = comment_count {
+            sections.insert(0, counted("Comments", count.map(|n| format!(" ({n})"))));
+        }
+        let chosen = self.details.get(&pane)?.section;
+        let sections = sections.into_iter().enumerate().map(|(i, says)| {
+            let scroll = scroll.clone();
+            div()
+                .id(("details-section", i))
+                .flex_none()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(Theme::RADIUS))
+                .map(|d| match i == chosen {
+                    true => d.bg(colors.background_selected).font_weight(FontWeight::MEDIUM),
+                    false => d
+                        .text_color(colors.text_subtle)
+                        .hover(|d| d.bg(colors.element_bg_hover).text_color(colors.text_default)),
+                })
+                .tab_index(0)
+                .focus_visible(ui::ringed(cx))
+                .child(says)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(details) = this.details.get_mut(&pane) {
+                        details.section = i;
+                    }
+                    match i {
+                        0 => scroll.set_offset(point(px(0.), px(0.))),
+                        _ => scroll.scroll_to_top_of_item(i),
+                    }
+                    cx.notify();
+                }))
+        });
+        let actions = on_hackmd.is_some().then(|| {
+            let button = |id: &'static str, says: &'static str, command: &'static str| {
+                ui::small_button(id, None, says, 24., ButtonKind::Default, cx)
+                    .px(px(8.))
+                    .bg(colors.background_default)
+                    .font_weight(FontWeight::MEDIUM)
+                    .tab_index(0)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
+            };
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(4.))
+                .child(button("details-settings", "Settings", "note-settings"))
+                .child(button("details-share", "Share", "share-note"))
+                .child(
+                    ui::icon_button("details-versions", Icon::History, 24., 14, true, cx)
+                        .tab_index(0)
+                        .focus_visible(ui::ringed(cx))
+                        .tooltip(ui::tooltip("Version history", None))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.run("show-note-versions", window, cx)),
+                        ),
+                )
+        });
         let header = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
+            .justify_between()
+            .gap_x(px(8.))
+            .gap_y(px(6.))
             .px(px(12.))
             .py(px(10.))
             .border_b_1()
             .border_color(colors.border_subtle)
-            .child(section);
+            .child(div().flex().min_w_0().items_center().gap(px(4.)).children(sections))
+            .children(actions);
 
-        let heading = div()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(colors.text_subtle)
-            .child(counted("LINKED FROM", count.map(|n| format!(" · {n}"))));
+        let heading = ui::small_heading(counted("LINKED FROM", count.map(|n| format!(" · {n}"))), cx);
         let list = match links {
             Links::Finding => ui::subtle("Finding links…", cx).into_any_element(),
             Links::Failed => ui::subtle("Could not look for links.", cx).into_any_element(),
@@ -208,18 +312,25 @@ impl Workbench {
             .track_scroll(&scroll)
             .size_full()
             .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
             .pl(px(14.))
             .pr(px(14.) + scrollbar::gutter(cx))
             .py(px(12.))
-            .child(div().flex().flex_col().gap(px(8.)).child(heading).child(list));
+            .children(comments.map(|comments| div().flex_none().child(comments)))
+            .child(div().flex().flex_col().flex_none().gap(px(8.)).child(heading).child(list));
 
         let words = self.desk.editor(tab).map_or(0, |e| count_words(&e.read(cx).doc.text));
         let minutes = ((words as f64 / 200.).round() as usize).max(1);
         let length = format!("{words} {} · {minutes} min read", if words == 1 { "word" } else { "words" });
-        let changed = date(self.tree().note(&note_id).and_then(|n| n.updated_at));
-        let changed = match self.workspace {
-            Workspace::Local => format!("Local file · {changed}"),
-            _ => changed,
+        let changed = ui::date(self.tree().note(&note_id).and_then(|n| n.updated_at));
+        let changed = match on_hackmd.map(|note| note.read_permission) {
+            Some(Permission::Owner) => format!("Private · {changed}"),
+            Some(Permission::SignedIn) => format!("Signed-in read · {changed}"),
+            Some(Permission::Guest) => format!("Public · {changed}"),
+            None if self.workspace.is_hackmd() => changed,
+            None => format!("Local file · {changed}"),
         };
         let footer = div()
             .flex()
@@ -276,11 +387,4 @@ impl Workbench {
             .into_any_element(),
         )
     }
-}
-
-/// Such as `Nov 20, 12:00 PM`.
-pub(super) fn date(millis: Option<i64>) -> String {
-    let time = millis.and_then(|m| jiff::Timestamp::from_millisecond(m).ok());
-    let shown = |t: jiff::Timestamp| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %-I:%M %p");
-    time.map_or("No date".into(), |t| shown(t).to_string())
 }

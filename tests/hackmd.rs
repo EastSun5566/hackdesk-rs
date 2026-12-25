@@ -40,6 +40,8 @@ struct FakeHackmd {
     folders: Arc<Mutex<BTreeMap<String, Value>>>,
     /// The ids of the folders in each folder, in order.
     order: Arc<Mutex<Value>>,
+    /// The comments on the note `n1`.
+    comments: Arc<Mutex<Vec<Value>>>,
     requests: Arc<Mutex<Vec<String>>>,
     /// While set, changes are kept but their answers wait for [`FakeHackmd::release`].
     held: Arc<Mutex<Option<Vec<oneshot::Sender<()>>>>>,
@@ -118,6 +120,21 @@ impl FakeHackmd {
             (Method::Get, "me", "") => ok(json!({"id": "u1", "name": "Ada", "userPath": "ada"})),
             (Method::Get, "teams", "") => ok(json!([{"id": "lab-id", "path": "lab", "name": "Lab"}])),
             (_, "folders", id) => ok(self.answer_folders(request.method, team, id, body)),
+            (Method::Get, "notes", id) if id.ends_with("/comments") => {
+                let comments = self.comments.lock().unwrap();
+                ok(json!({"comments": *comments, "pagination": {"page": 1, "hasNext": false}}))
+            }
+            (method, "notes", id) if id.ends_with("/resolution") => {
+                let id = id.split('/').nth(2).unwrap();
+                let state = if method == Method::Put { "hidden" } else { "open" };
+                let mut comments = self.comments.lock().unwrap();
+                let thread = &mut comments.iter_mut().find(|c| c["id"] == id).unwrap()["threadState"];
+                if thread["status"] == state {
+                    return Response { status: 409, status_text: "Conflict".into(), ..Default::default() };
+                }
+                *thread = json!({"status": state, "reason": (state == "hidden").then_some("resolved")});
+                ok(Value::Null)
+            }
             (_, "notes", "") => ok(self.answer_notes(request.method, team, body)),
             (_, "notes", id) => self.answer_note(request, team, id, body),
             (Method::Get, "history", "") => {
@@ -306,6 +323,54 @@ fn choose_view(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, x: 
         press(cx, window, "down");
     }
     press(cx, window, "enter");
+}
+
+/// Opens the details of the active note.
+fn open_details(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) {
+    update(cx, window, |w, window, cx| w.run("toggle-inspector", window, cx));
+    cx.advance_clock(std::time::Duration::from_millis(300));
+    redraw(cx, window);
+}
+
+#[test]
+fn comments_are_resolved_and_lead_to_their_text() {
+    let comment = |id: &str, excerpt: &str| {
+        json!({"id": id, "threadId": id, "isThreadHead": true, "threadState": {"status": "open"},
+            "body": "Why?", "excerpt": excerpt, "actor": {"kind": "user", "displayName": "Grace"}})
+    };
+    let fake = FakeHackmd::new();
+    *fake.comments.lock().unwrap() = vec![comment("c1", "Plan"), comment("c2", "gone from here")];
+    let (_dir, fake, mut cx, window) = signed_in_to(fake);
+    open_plan(&mut cx, window);
+    open_details(&mut cx, window);
+    let open = |cx: &mut HeadlessAppContext| {
+        read(cx, window, |w, cx| {
+            let pane = w.desk.tabs.active_pane().id;
+            w.comments(pane).unwrap().read(cx).open_count()
+        })
+    };
+    assert_eq!(open(&mut cx), Some(2));
+
+    // The text of the first comment, then of one that was edited away.
+    click(&mut cx, window, (800., 256.), MouseButton::Left, 1);
+    let shown = read(&mut cx, window, |w, cx| w.active_editor().unwrap().read(cx).shown().map(str::to_owned));
+    assert_eq!(shown.as_deref(), Some("Plan"));
+    assert!(notices(&mut cx, window).is_empty());
+    click(&mut cx, window, (800., 354.), MouseButton::Left, 1);
+    assert_eq!(notices(&mut cx, window), ["Couldn't find the commented text in this note."]);
+
+    let resolve = (1015., 234.);
+    click(&mut cx, window, resolve, MouseButton::Left, 1);
+    assert_eq!(open(&mut cx), Some(1));
+    // Someone else has resolved the other one meanwhile.
+    fake.comments.lock().unwrap()[1]["threadState"] = json!({"status": "hidden", "reason": "resolved"});
+    click(&mut cx, window, resolve, MouseButton::Left, 1);
+    assert_eq!(open(&mut cx), Some(0));
+    assert_eq!(notices(&mut cx, window).last().unwrap(), "This thread was already updated on HackMD.");
+    // Both can be shown and opened again.
+    click(&mut cx, window, (960., 195.), MouseButton::Left, 1);
+    click(&mut cx, window, (1015., 258.), MouseButton::Left, 1);
+    assert_eq!(open(&mut cx), Some(1));
 }
 
 #[test]

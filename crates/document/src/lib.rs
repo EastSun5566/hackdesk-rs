@@ -8,7 +8,9 @@
 //! follows typing is merged into one undo step.
 
 mod brackets;
+pub mod comparison;
 pub mod completions;
+pub mod excerpt;
 pub mod images;
 mod lines;
 mod markup;
