@@ -42,6 +42,26 @@ pub enum EditKind {
     Other,
 }
 
+/// What a character is to word movement. CodeMirror's groups: runs of CJK count as one word.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    Line,
+    Space,
+    Word,
+    Other,
+}
+
+impl Category {
+    fn of(grapheme: &str) -> Self {
+        match grapheme.chars().next() {
+            Some('\n' | '\r') => Self::Line,
+            Some(c) if c.is_whitespace() => Self::Space,
+            Some(c) if c.is_alphanumeric() || c == '_' => Self::Word,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl Document {
     pub fn new(text: impl Into<String>) -> Self {
         Self { text: text.into(), ..Default::default() }
@@ -145,6 +165,75 @@ impl Document {
         let start = self.text[..offset].rfind('\n').map_or(0, |i| i + 1);
         let end = self.text[offset..].find('\n').map_or(self.text.len(), |i| offset + i);
         start..end
+    }
+
+    /// Where moving a word left from `offset` stops: past spaces, then a run of letters, or of
+    /// punctuation. A line's start is a stop of its own, as in CodeMirror.
+    pub fn word_left(&self, offset: usize) -> usize {
+        let mut graphemes = self.text[..offset].grapheme_indices(true).rev().peekable();
+        let Some(&(at, first)) = graphemes.peek() else { return 0 };
+        if first.contains('\n') {
+            return at;
+        }
+        let mut to = offset;
+        while let Some((i, _)) = graphemes.next_if(|(_, g)| Category::of(g) == Category::Space) {
+            to = i;
+        }
+        let Some(&(_, next)) = graphemes.peek() else { return to };
+        let category = Category::of(next);
+        while let Some((i, _)) =
+            graphemes.next_if(|(_, g)| Category::of(g) == category && category != Category::Line)
+        {
+            to = i;
+        }
+        to
+    }
+
+    /// Where moving a word right from `offset` stops.
+    pub fn word_right(&self, offset: usize) -> usize {
+        let mut graphemes = self.text[offset..].graphemes(true).peekable();
+        let mut to = offset;
+        let Some(first) = graphemes.peek() else { return to };
+        if first.contains('\n') {
+            return offset + first.len();
+        }
+        while let Some(g) = graphemes.next_if(|g| Category::of(g) == Category::Space) {
+            to += g.len();
+        }
+        let Some(next) = graphemes.peek() else { return to };
+        let category = Category::of(next);
+        while let Some(g) = graphemes.next_if(|g| Category::of(g) == category && category != Category::Line) {
+            to += g.len();
+        }
+        to
+    }
+
+    /// The word around `offset`, for a double click.
+    pub fn word_at(&self, offset: usize) -> Range<usize> {
+        let line = self.line_bounds(offset);
+        let after = self.text[offset..line.end].graphemes(true).next().map(Category::of);
+        let before = self.text[line.start..offset].graphemes(true).next_back().map(Category::of);
+        // At a word's end, that word rather than the space after it.
+        let category = match (before, after) {
+            (Some(Category::Word), _) => Category::Word,
+            (_, Some(c)) | (Some(c), None) => c,
+            (None, None) => return offset..offset,
+        };
+        let run = |g: &&str| Category::of(g) == category;
+        let start =
+            self.text[line.start..offset].graphemes(true).rev().take_while(run).map(str::len).sum::<usize>();
+        let end = self.text[offset..line.end].graphemes(true).take_while(run).map(str::len).sum::<usize>();
+        offset - start..offset + end
+    }
+
+    /// Selects from the cursor to `offset` and deletes it, or deletes the selection if there is
+    /// one.
+    pub fn delete_to(&mut self, offset: usize) {
+        if self.selection.is_empty() {
+            let cursor = self.cursor();
+            self.selection = cursor.min(offset)..cursor.max(offset);
+        }
+        self.replace(self.selection.clone(), "", EditKind::Other);
     }
 
     pub fn select_all(&mut self) {
@@ -261,6 +350,35 @@ mod tests {
         let d = Document::new("e🙂漢");
         assert_eq!(d.to_utf16(d.text.len()), 4);
         assert_eq!(d.from_utf16(3), "e🙂".len());
+    }
+
+    #[test]
+    fn words_stop_at_spaces_punctuation_and_lines() {
+        let d = Document::new("one, 二三 four\nfive");
+        let stops = |step: &dyn Fn(usize) -> usize, mut at: usize| {
+            let mut stops = Vec::new();
+            while step(at) != at {
+                at = step(at);
+                stops.push(at);
+            }
+            stops
+        };
+        assert_eq!(stops(&|o| d.word_right(o), 0), [3, 4, 11, 16, 17, 21]);
+        assert_eq!(stops(&|o| d.word_left(o), 21), [17, 16, 12, 5, 3, 0]);
+        assert_eq!(d.word_at(1), 0..3);
+        assert_eq!(d.word_at(3), 0..3, "just after a word");
+        assert_eq!(d.word_at(8), 5..11);
+    }
+
+    #[test]
+    fn deleting_a_word_deletes_the_selection_first() {
+        let mut d = Document::new("one two");
+        d.move_to(7, false);
+        d.delete_to(d.word_left(7));
+        assert_eq!(d.text, "one ");
+        d.select_all();
+        d.delete_to(0);
+        assert_eq!(d.text, "");
     }
 
     #[test]
