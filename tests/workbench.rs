@@ -122,6 +122,47 @@ fn a_note_changed_on_disk_is_not_overwritten() {
 }
 
 #[test]
+fn tabs_and_unsaved_text_are_there_after_a_restart() {
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "Plan");
+    open_note(&mut cx, window, "alpha");
+    press(&mut cx, window, "x");
+    drop(cx);
+
+    let (mut cx, window) = open_workbench(dir.path());
+    assert_eq!(tabs(&mut cx, window), ["Plan", "alpha"]);
+    assert_eq!(text(&mut cx, window), "xalpha");
+    assert!(is_dirty(&mut cx, window));
+    drop(cx);
+
+    // The file changed meanwhile, so saving does not replace it.
+    fs::write(dir.path().join("alpha.md"), "changed elsewhere").unwrap();
+    let (mut cx, window) = open_workbench(dir.path());
+    assert_eq!(text(&mut cx, window), "xalpha");
+    update(&mut cx, window, |w, window, cx| w.run("save-note", window, cx));
+    assert_eq!(fs::read_to_string(dir.path().join("alpha.md")).unwrap(), "changed elsewhere");
+    assert!(is_dirty(&mut cx, window));
+}
+
+#[test]
+fn a_change_from_another_app_shows_unless_the_note_has_unsaved_text() {
+    let (dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "Plan");
+    press(&mut cx, window, "x");
+    open_note(&mut cx, window, "alpha");
+    fs::write(dir.path().join("alpha.md"), "new alpha").unwrap();
+    fs::write(dir.path().join("Plan.md"), "new plan").unwrap();
+    fs::write(dir.path().join("Extra.md"), "extra").unwrap();
+    update(&mut cx, window, |w, _, cx| w.rescan(cx));
+    assert_eq!(text(&mut cx, window), "new alpha");
+    assert!(!is_dirty(&mut cx, window));
+    assert!(rows(&mut cx, window).contains(&"Extra".into()));
+    open_note(&mut cx, window, "Plan");
+    assert_eq!(text(&mut cx, window), "x# Plan\n");
+    assert!(is_dirty(&mut cx, window));
+}
+
+#[test]
 fn closing_a_tab_with_unsaved_text_asks_first() {
     let (dir, mut cx, window) = empty();
     open_note(&mut cx, window, "alpha");

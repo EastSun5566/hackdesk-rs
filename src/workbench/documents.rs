@@ -87,6 +87,10 @@ pub(super) enum Sync {
 }
 
 impl Desk {
+    pub(super) fn with_tabs(tabs: Tabs) -> Self {
+        Self { tabs, ..Default::default() }
+    }
+
     /// The editor of a tab, once it was shown.
     pub fn editor(&self, tab: &Tab) -> Option<&Entity<Editor>> {
         self.editors.get(&tab.editor_key()).map(|e| &e.editor)
@@ -108,6 +112,24 @@ impl Desk {
             Document::Open(saved) => Some(saved),
             _ => None,
         }
+    }
+
+    /// A note as it was just read, with its unsaved text taken into account. If that text was written
+    /// over another version of the note, a save must not replace this one: the note is in conflict.
+    fn under_draft(&self, key: &str, document: Document) -> Document {
+        let Document::Open(mut saved) = document else { return document };
+        if let Some(draft) = self.tabs.drafts().get(key)
+            && let Some(base) = &draft.base_revision
+            && draft.base_content.as_ref() != Some(&saved.text)
+            && draft.content != saved.text
+        {
+            match &mut saved.version {
+                Version::Local(revision) => revision.content_hash.clone_from(base),
+                Version::Hackmd(etag) => *etag = Some(base.clone()),
+            }
+            saved.sync = Sync::Conflict;
+        }
+        Document::Open(saved)
     }
 
     /// Whether a tab has text that is not saved.
@@ -232,6 +254,7 @@ impl Workbench {
             kept.contains(key) || matches!(document, Document::Open(Saved { sync: Sync::Saving(_), .. }))
         });
         self.follow_active_tab();
+        self.keep_soon(cx);
         cx.notify();
     }
 
@@ -271,7 +294,34 @@ impl Workbench {
         } else {
             self.read_hackmd(note, cx)
         };
+        let document = self.desk.under_draft(&key, document);
         self.desk.documents.insert(key, document);
+    }
+
+    /// Reads the open Local Vault notes again after their files changed. Text not saved yet stays, and
+    /// its note is then in conflict.
+    pub(super) fn refresh_documents(&mut self, cx: &mut Context<Self>) {
+        for tab in self.desk.tabs.tabs().to_vec() {
+            let (Some(note), Some(key)) = (tab.note(), tab.draft_key()) else { continue };
+            let Ok(read) = self.vault.read_note(&note.id) else { continue };
+            let Some(saved) = self.desk.saved_mut(&key) else { continue };
+            if saved.text == read.content {
+                continue;
+            }
+            let document = Document::Open(Saved {
+                text: read.content.clone(),
+                version: Version::Local(read.note.revision),
+                sync: Sync::Idle,
+            });
+            let document = self.desk.under_draft(&key, document);
+            self.desk.documents.insert(key, document);
+            if self.desk.tabs.draft(&tab).is_none()
+                && let Some(editor) = self.desk.editor(&tab).cloned()
+            {
+                editor.update(cx, |editor, cx| editor.set_text(&read.content, cx));
+            }
+        }
+        self.settle(cx);
     }
 
     /// Tries again to read a note that could not be read.
@@ -285,9 +335,10 @@ impl Workbench {
     /// Takes a note read in the background.
     pub(super) fn finish_read(&mut self, scope: &str, key: &str, document: Document, cx: &mut Context<Self>) {
         if let Some(desk) = self.desk_mut(scope)
-            && let Some(open) = desk.documents.get_mut(key)
+            && desk.documents.contains_key(key)
         {
-            *open = document;
+            let document = desk.under_draft(key, document);
+            desk.documents.insert(key.to_owned(), document);
         }
         self.settle(cx);
     }
@@ -344,6 +395,7 @@ impl Workbench {
         for other in others {
             other.update(cx, |editor, cx| editor.set_text(&content, cx));
         }
+        self.keep_soon(cx);
         cx.notify();
     }
 

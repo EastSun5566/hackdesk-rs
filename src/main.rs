@@ -7,8 +7,8 @@
 //! The modules are described in `lib.rs`.
 
 use gpui::{
-    App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
-    point, px, size,
+    App, AppContext, Bounds, Focusable, QuitMode, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, point, px, size,
 };
 use hackdesk_rs::Quit;
 use hackdesk_rs::assets::Assets;
@@ -39,37 +39,40 @@ fn main() {
         .or_else(std::env::home_dir)
         .expect("a home folder");
 
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
-        hackdesk_rs::init(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+    gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).with_assets(Assets).run(
+        move |cx: &mut App| {
+            hackdesk_rs::init(cx);
+            cx.on_action(|_: &Quit, cx| cx.quit());
 
-        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-        let options =
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        match path {
-            Some(note) if !note.is_dir() => {
-                let text = std::fs::read_to_string(&note).unwrap_or_default();
-                cx.open_window(options, |window, cx| {
-                    let editor = cx.new(|cx| Editor::new(text, Some(note), cx));
-                    window.focus(&editor.focus_handle(cx), cx);
-                    editor
-                })
-                .detach();
-            }
-            folder => {
-                cx.open_window(workbench_frame(options), move |window, cx| {
-                    let workbench = cx.new(|cx| {
-                        let mut workbench = Workbench::new(&home, folder, cx);
-                        workbench.set_account(Account::connect(&home), cx);
+            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            let options =
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            match path {
+                Some(note) if !note.is_dir() => {
+                    let text = std::fs::read_to_string(&note).unwrap_or_default();
+                    cx.open_window(options, |window, cx| {
+                        let editor = cx.new(|cx| Editor::new(text, Some(note), cx));
+                        window.focus(&editor.focus_handle(cx), cx);
+                        editor
+                    })
+                    .detach();
+                }
+                folder => {
+                    cx.open_window(workbench_frame(options), move |window, cx| {
+                        let workbench = cx.new(|cx| {
+                            let mut workbench = Workbench::new(&home, folder, cx);
+                            workbench.set_account(Account::connect(&home), cx);
+                            workbench.watch_folder(cx);
+                            workbench
+                        });
+                        workbench.update(cx, |workbench, cx| workbench.follow_appearance(window, cx));
+                        window.focus(&workbench.focus_handle(cx), cx);
                         workbench
-                    });
-                    workbench.update(cx, |workbench, cx| workbench.follow_appearance(window, cx));
-                    window.focus(&workbench.focus_handle(cx), cx);
-                    workbench
-                })
-                .detach();
+                    })
+                    .detach();
+                }
             }
-        }
-        cx.activate(true);
-    });
+            cx.activate(true);
+        },
+    );
 }

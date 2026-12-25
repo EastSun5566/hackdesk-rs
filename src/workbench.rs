@@ -41,7 +41,10 @@ use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme};
 use crate::tree::{Row, Sort, Tree};
 use crate::ui;
+use crate::unsaved::Unsaved;
+use crate::vault::watch::Watcher;
 use crate::vault::{Configured, Snapshot, VaultService};
+use futures::StreamExt;
 use gpui::{
     App, Context, CursorStyle, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
     Render, Subscription, Task, Window, div, prelude::*,
@@ -58,6 +61,10 @@ pub fn bind_keys(cx: &mut App) {
     panes::bind_keys(cx);
     chrome::bind_keys(cx);
 }
+
+/// What is typed is on disk this long after it was typed, at the latest.
+const KEEP_AFTER: Duration = Duration::from_millis(500);
+const NOT_KEPT: &str = "Unsaved text could not be backed up: ";
 
 type FolderSource = Box<dyn Fn() -> crate::vault::Result<Configured> + Send + Sync>;
 
@@ -94,7 +101,7 @@ pub struct Workbench {
     tabs_focus: FocusHandle,
     /// The tab that gets the keyboard once its note has been read.
     awaited: Option<TabId>,
-    vault: VaultService<FolderSource>,
+    vault: Arc<VaultService<FolderSource>>,
     /// The folders `vault` may open: the settings' folders, and the one the app started with.
     folders: Arc<RwLock<Configured>>,
     /// The folder the app was started with, until another one is opened.
@@ -150,6 +157,13 @@ pub struct Workbench {
     loading: Option<Task<()>>,
     /// Watches the OS's light or dark appearance, for the System theme mode.
     _appearance: Option<Subscription>,
+    unsaved: Unsaved,
+    /// Set while changes to tabs and unsaved text wait to be written.
+    keeping: Option<Task<()>>,
+    /// Whether to follow changes to the open folder.
+    watches: bool,
+    watcher: Option<(Watcher, Task<()>)>,
+    _quit: Subscription,
 }
 
 struct OpenMenu {
@@ -179,7 +193,7 @@ impl Workbench {
             focus_handle: cx.focus_handle(),
             tabs_focus: cx.focus_handle(),
             awaited: None,
-            vault: VaultService::new(source),
+            vault: Arc::new(VaultService::new(source)),
             folders,
             started_with: folder,
             root: None,
@@ -218,12 +232,22 @@ impl Workbench {
             account_task: None,
             loading: None,
             _appearance: None,
+            unsaved: Unsaved::new(home),
+            keeping: None,
+            watches: false,
+            watcher: None,
+            _quit: cx.on_app_quit(|this, cx| {
+                this.keep(cx);
+                async {}
+            }),
         };
+        cx.on_release(|this, _| this.keep_all().unwrap_or_else(|e| eprintln!("{NOT_KEPT}{e}"))).detach();
         if let Some(error) = error {
             workbench.error(error, cx);
         }
         workbench.apply_settings(cx);
         workbench.root = workbench.update_folders();
+        workbench.desk = workbench.load_desk();
         workbench.rescan(cx);
         workbench
     }
@@ -306,7 +330,7 @@ impl Workbench {
     }
 
     /// Reads the Local Vault folder again.
-    fn rescan(&mut self, cx: &mut Context<Self>) {
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
         self.snapshot = None;
         if let Some(root) = &self.root {
             match self.vault.scan(root) {
@@ -315,12 +339,48 @@ impl Workbench {
             }
         }
         self.show_snapshot(cx);
+        if !self.workspace.is_hackmd() {
+            self.refresh_documents(cx);
+        }
     }
 
     /// Takes the folder's new state after a change.
     fn take_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.snapshot = Some(snapshot);
         self.show_snapshot(cx);
+    }
+
+    /// Follows changes other apps make to the open folder, from now on.
+    pub fn watch_folder(&mut self, cx: &mut Context<Self>) {
+        self.watches = true;
+        self.watcher = None;
+        let Some(root) = self.root.clone() else { return };
+        let (sender, mut scans) = futures::channel::mpsc::unbounded();
+        let (vault, folder) = (self.vault.clone(), root.clone());
+        let on_scan = move |scan| drop(sender.unbounded_send(scan));
+        let watcher = Watcher::watch(&root, move || vault.scan(&folder), on_scan);
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(scan) = scans.next().await {
+                let taken = this.update(cx, |this, cx| {
+                    if let Ok(snapshot) = scan {
+                        this.take_outside_changes(snapshot, cx);
+                    }
+                });
+                if taken.is_err() {
+                    break;
+                }
+            }
+        });
+        self.watcher = Some((watcher, task));
+    }
+
+    /// Takes the folder's new state after another app changed it.
+    pub fn take_outside_changes(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        if self.snapshot.as_ref() == Some(&snapshot) || self.workspace.is_hackmd() {
+            return;
+        }
+        self.take_snapshot(snapshot, cx);
+        self.refresh_documents(cx);
     }
 
     fn show_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -360,13 +420,45 @@ impl Workbench {
         if after == before {
             return;
         }
-        let desk = self.other_desks.remove(&after).unwrap_or_default();
+        let desk = self.other_desks.remove(&after).unwrap_or_else(|| self.load_desk());
         self.other_desks.insert(before, std::mem::replace(&mut self.desk, desk));
         self.tree = Tree::default();
         self.sidebar.leave_search();
         self.finder.update(cx, |field, cx| field.set_text("", cx));
         self.refresh_finder(cx);
         cx.notify();
+    }
+
+    /// The shown workspace's tabs and unsaved text, as the last run left them.
+    fn load_desk(&mut self) -> Desk {
+        let scope = self.scope();
+        Desk::with_tabs(self.unsaved.load(&scope))
+    }
+
+    /// Writes tabs and unsaved text to disk soon, once for everything typed meanwhile.
+    fn keep_soon(&mut self, cx: &mut Context<Self>) {
+        if self.keeping.is_none() {
+            self.keeping = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KEEP_AFTER).await;
+                this.update(cx, |this, cx| this.keep(cx)).ok();
+            }));
+        }
+    }
+
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        self.keeping = None;
+        if let Err(error) = self.keep_all() {
+            let message = format!("{NOT_KEPT}{error}");
+            if !self.notices().contains(&&*message) {
+                self.error(message, cx);
+            }
+        }
+    }
+
+    fn keep_all(&mut self) -> std::io::Result<()> {
+        let scope = self.scope();
+        self.unsaved.save(&scope, &self.desk.tabs)?;
+        self.other_desks.iter().try_for_each(|(scope, desk)| self.unsaved.save(scope, &desk.tabs))
     }
 
     /// The desk of a workspace, shown or not.
@@ -652,6 +744,9 @@ impl Workbench {
         );
         self.loading = None;
         self.rescan(cx);
+        if self.watches {
+            self.watch_folder(cx);
+        }
     }
 
     // Focus.
