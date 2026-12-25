@@ -20,6 +20,9 @@ fn empty() -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Workbench>) {
     fs::write(dir.path().join("alpha.md"), "alpha").unwrap();
     fs::create_dir(dir.path().join("Projects")).unwrap();
     fs::write(dir.path().join("Projects/Ideas.md"), "ideas").unwrap();
+    // The latest note opens by itself, and its folder gets the new notes: `alpha` lies in none.
+    let ideas = fs::File::options().write(true).open(dir.path().join("Projects/Ideas.md")).unwrap();
+    ideas.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
     let (mut cx, window) = open_workbench(dir.path());
     close_tabs(&mut cx, window);
     (dir, cx, window)
