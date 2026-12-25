@@ -5,8 +5,9 @@ mod common;
 use common::workbench::{close_tabs, is_dirty, notices, open_note, tabs, text};
 use common::{open_workbench_with, press, redraw};
 use gpui::{Focusable, HeadlessAppContext, WindowHandle};
+use hackdesk_rs::preferences::{NewTabOpens, Preferences};
 use hackdesk_rs::settings::{AppSettings, EditorMode, ThemeMode};
-use hackdesk_rs::settings_dialog::{Page, SettingsDialog};
+use hackdesk_rs::settings_dialog::{FontOf, Page, SettingsDialog};
 use hackdesk_rs::theme::ActiveTheme;
 use hackdesk_rs::workbench::Workbench;
 use std::fs;
@@ -64,13 +65,13 @@ fn the_window_title_saves_as_it_is_typed_but_never_empty() {
     press(&mut cx, window, "backspace backspace backspace backspace backspace backspace backspace backspace");
     assert_eq!(saved(home.path()).title, "H", "an empty title is not saved");
     assert!(notices(&mut cx, window).is_empty());
-    press(&mut cx, window, "N o t e s");
-    assert_eq!(saved(home.path()).title, "Notes");
+    press(&mut cx, window, "M y space N o t e s");
+    assert_eq!(saved(home.path()).title, "My Notes");
 
     press(&mut cx, window, "escape");
     assert!(!dialog_is_open(&mut cx, window));
     let title = cx.update(|app| window.read(app).unwrap().title());
-    assert_eq!(title, "Notes");
+    assert_eq!(title, "My Notes");
 }
 
 #[test]
@@ -185,4 +186,170 @@ fn a_folder_given_at_start_is_not_added_to_the_settings() {
     let b_path = b.path().to_str().unwrap().to_owned();
     with_dialog(&mut cx, window, |d, cx| d.choose_folder(&b_path, cx));
     assert_eq!(note_titles(&mut cx, window), ["Beta"]);
+}
+
+/// Reads something from the open dialog.
+fn read<T>(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<Workbench>,
+    f: impl FnOnce(&SettingsDialog) -> T,
+) -> T {
+    cx.update(|app| f(window.read(app).unwrap().settings_dialog().expect("the dialog is open").read(app)))
+}
+
+fn asked(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>) -> bool {
+    cx.update(|app| window.read(app).unwrap().dialog().is_some())
+}
+
+#[test]
+fn search_finds_a_setting_and_enter_goes_to_its_page() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut cx, window) = open_workbench_with(home.path(), None);
+    press(&mut cx, window, SETTINGS);
+    // The search box has the keyboard from the start.
+    press(&mut cx, window, "i n d e n t");
+    let found = read(&mut cx, window, |d| d.found().to_vec());
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].page, found[0].label.as_str()), (Page::Appearance, "Indent guides"));
+    press(&mut cx, window, "enter");
+    assert_eq!(read(&mut cx, window, |d| d.page), Page::Appearance);
+    assert!(read(&mut cx, window, |d| d.found().is_empty()), "the search is over");
+
+    press(&mut cx, window, "z z z");
+    assert!(read(&mut cx, window, |d| d.found().is_empty()));
+    press(&mut cx, window, "escape");
+    assert!(dialog_is_open(&mut cx, window), "Escape clears the search first");
+    press(&mut cx, window, "escape");
+    assert!(!dialog_is_open(&mut cx, window));
+}
+
+#[test]
+fn search_finds_the_keys_of_a_command() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut cx, window) = open_workbench_with(home.path(), None);
+    press(&mut cx, window, SETTINGS);
+    press(&mut cx, window, "s e t space s h o r t c u t space s a v e");
+    let found = read(&mut cx, window, |d| d.found().to_vec());
+    assert_eq!(found[0].label, "Set shortcut for Save Note");
+    assert_eq!(found[0].page, Page::Shortcuts);
+}
+
+#[test]
+fn a_recorded_shortcut_saves_and_works() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut cx, window) = open_workbench_with(home.path(), None);
+    let record = |cx: &mut HeadlessAppContext, id, keys| {
+        with_dialog(cx, window, |d, cx| d.record_shortcut(id, cx));
+        press(cx, window, keys);
+        saved(home.path()).shortcuts.get(id).cloned()
+    };
+    press(&mut cx, window, SETTINGS);
+    with_dialog(&mut cx, window, |d, cx| d.show(Page::Shortcuts, cx));
+
+    let (keys, written) = if cfg!(target_os = "macos") {
+        ("cmd-shift-y", "mod+shift+y")
+    } else {
+        ("ctrl-shift-y", "mod+shift+y")
+    };
+    assert_eq!(record(&mut cx, "new-tab", keys).as_deref(), Some(written));
+    assert_eq!(record(&mut cx, "save-note", keys), None, "taken by another command");
+    let problem = read(&mut cx, window, |d| d.shortcut_problem().unwrap().to_owned());
+    assert!(problem.contains("is already assigned to New Tab"), "{problem}");
+    assert_eq!(record(&mut cx, "save-note", "x"), None);
+    let problem = read(&mut cx, window, |d| d.shortcut_problem().unwrap().to_owned());
+    assert_eq!(problem, "Use a shortcut with a modifier key.");
+    // Escape stops recording and leaves the dialog open.
+    press(&mut cx, window, "escape");
+    assert!(dialog_is_open(&mut cx, window));
+    assert_eq!(record(&mut cx, "save-note", "backspace").as_deref(), Some("none"));
+
+    press(&mut cx, window, "escape");
+    assert!(!dialog_is_open(&mut cx, window));
+    let before = tabs(&mut cx, window).len();
+    press(&mut cx, window, keys);
+    assert_eq!(tabs(&mut cx, window).len(), before + 1, "the new keys open a tab");
+}
+
+#[test]
+fn choices_kept_on_this_computer_save_and_apply() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = folder(&["Alpha"]);
+    let (mut cx, window) = open_workbench_with(home.path(), Some(notes.path()));
+    press(&mut cx, window, SETTINGS);
+    with_dialog(&mut cx, window, |d, cx| {
+        d.prefer(|p| p.new_tab_opens = NewTabOpens::Duplicate, cx);
+        d.prefer(|p| p.leader_space = false, cx);
+    });
+    let kept = Preferences::load(home.path());
+    assert_eq!(kept.new_tab_opens, NewTabOpens::Duplicate);
+    assert!(!kept.leader_space);
+    press(&mut cx, window, "escape");
+    press(&mut cx, window, if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" });
+    assert_eq!(tabs(&mut cx, window), ["Alpha", "Alpha"]);
+}
+
+#[test]
+fn a_reset_asks_first_and_keeps_the_other_pages() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = folder(&["Alpha"]);
+    let (mut cx, window) = open_workbench_with(home.path(), None);
+    press(&mut cx, window, SETTINGS);
+    let path = notes.path().to_str().unwrap().to_owned();
+    with_dialog(&mut cx, window, |d, cx| {
+        d.choose_folder(&path, cx);
+        d.set_editor_mode(EditorMode::Vim, cx);
+    });
+    with_dialog(&mut cx, window, |d, cx| {
+        d.set_theme_mode(ThemeMode::Dark, cx);
+        d.prefer(|p| p.new_tab_opens = NewTabOpens::Duplicate, cx);
+        d.ask_reset(Some(Page::Editor), cx);
+    });
+    assert!(asked(&mut cx, window));
+    press(&mut cx, window, "escape");
+    assert_eq!(saved(home.path()).editor.mode, EditorMode::Vim, "not without a yes");
+    assert!(dialog_is_open(&mut cx, window), "back in the settings");
+
+    with_dialog(&mut cx, window, |d, cx| d.ask_reset(Some(Page::Editor), cx));
+    press(&mut cx, window, "enter");
+    assert_eq!(saved(home.path()).editor.mode, EditorMode::Standard);
+    assert_eq!(Preferences::load(home.path()).new_tab_opens, NewTabOpens::Empty);
+    assert_eq!(saved(home.path()).appearance.theme, ThemeMode::Dark);
+
+    with_dialog(&mut cx, window, |d, cx| d.ask_reset(None, cx));
+    press(&mut cx, window, "enter");
+    let settings = saved(home.path());
+    assert_eq!(settings.appearance.theme, ThemeMode::System);
+    assert_eq!(settings.local_vault.vaults.len(), 1, "folders stay");
+}
+
+#[test]
+fn font_sizes_stay_within_their_limits() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut cx, window) = open_workbench_with(home.path(), None);
+    press(&mut cx, window, SETTINGS);
+    with_dialog(&mut cx, window, |d, cx| d.show(Page::Appearance, cx));
+    for _ in 0..6 {
+        with_dialog(&mut cx, window, |d, cx| d.step_font_size(FontOf::Ui, 1, cx));
+    }
+    assert_eq!(saved(home.path()).appearance.typography.ui_font_size, 18);
+    with_dialog(&mut cx, window, |d, cx| d.step_font_size(FontOf::Editor, -1, cx));
+    assert_eq!(saved(home.path()).appearance.typography.editor_font_size, 14);
+}
+
+#[test]
+fn tab_walks_through_the_dialog_and_stays_in_it() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut cx, window) = open_workbench_with(home.path(), None);
+    press(&mut cx, window, SETTINGS);
+    // From the search box to the pages, where Down shows the next one.
+    press(&mut cx, window, "tab down");
+    assert_eq!(read(&mut cx, window, |d| d.page), Page::Editor);
+    press(&mut cx, window, "shift-tab a");
+    assert!(!read(&mut cx, window, |d| d.found().is_empty()), "back in the search box");
+    // Around once more: no other part of the window takes the keyboard.
+    for _ in 0..40 {
+        press(&mut cx, window, "tab");
+    }
+    press(&mut cx, window, "escape escape");
+    assert!(!dialog_is_open(&mut cx, window));
 }

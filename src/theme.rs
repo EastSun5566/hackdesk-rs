@@ -19,6 +19,7 @@
 use crate::settings::{Appearance, ThemeMode, ThemePreset};
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px};
 use hackdesk_theme::{Color, CustomSeed};
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 fn hsla(color: Color) -> Hsla {
@@ -142,6 +143,10 @@ colors! {
         text_emphasize: 0x27272a / 0xf4f4f5,
         /// Text that steps back: shortcuts in menus.
         text_subtler: 0xa1a1aa / 0x71717a,
+        /// The chosen page in the settings.
+        background_primary_subtler: 0xecebfe / 0x2c2a4a,
+        /// The edge of a text box that has the keyboard.
+        border_primary_subtler: 0x766df8 / 0x766df8,
         icon_subtlest: 0xe4e4e7 / 0x52525b,
         element_bg_disabled: 0xe4e4e7 / 0x303036,
         element_text_disabled: 0xa1a1aa / 0x71717a,
@@ -261,6 +266,101 @@ impl Theme {
     }
 }
 
+/// The colours of code in notes, apart from the app's theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodeTheme {
+    /// The colours of the app's theme.
+    #[default]
+    Theme,
+    Github,
+    One,
+    HackmdNeo,
+    Solarized,
+    Catppuccin,
+    Dracula,
+    Gruvbox,
+    Noctis,
+}
+
+impl CodeTheme {
+    /// Each one with its name, in HackDesk's order.
+    pub const ALL: [(CodeTheme, &str); 9] = [
+        (CodeTheme::Theme, "Match app theme"),
+        (CodeTheme::Github, "GitHub"),
+        (CodeTheme::One, "One"),
+        (CodeTheme::HackmdNeo, "HackMD Neo"),
+        (CodeTheme::Solarized, "Solarized"),
+        (CodeTheme::Catppuccin, "Catppuccin"),
+        (CodeTheme::Dracula, "Dracula"),
+        (CodeTheme::Gruvbox, "Gruvbox"),
+        (CodeTheme::Noctis, "Noctis"),
+    ];
+
+    /// Its colours: keyword, string, number, comment, type, function, property, regexp, escape,
+    /// operator, variable, invalid. `None` for the app's own.
+    fn colors(self, dark: bool) -> Option<[Hsla; 12]> {
+        let hex = |colors: [u32; 12]| colors.map(|c| hsla(Color::hex(c)));
+        let preset = match self {
+            CodeTheme::Theme => return None,
+            // GitHub's Primer colours.
+            CodeTheme::Github if dark => {
+                return Some(hex([
+                    0xFF7B72, 0xA5D6FF, 0x79C0FF, 0x8B949E, 0xFFA657, 0xD2A8FF, 0x79C0FF, 0x7EE787, 0x7EE787,
+                    0xFF7B72, 0xC9D1D9, 0xFFA198,
+                ]));
+            }
+            CodeTheme::Github => {
+                return Some(hex([
+                    0xCF222E, 0x0A3069, 0x0550AE, 0x6E7781, 0x953800, 0x8250DF, 0x0550AE, 0x116329, 0x116329,
+                    0xCF222E, 0x24292F, 0x82071E,
+                ]));
+            }
+            // Atom's One Dark and One Light.
+            CodeTheme::One if dark => {
+                return Some(hex([
+                    0xC678DD, 0x98C379, 0xD19A66, 0x7F848E, 0xE5C07B, 0x61AFEF, 0xE06C75, 0x56B6C2, 0x56B6C2,
+                    0x56B6C2, 0xABB2BF, 0xF44747,
+                ]));
+            }
+            CodeTheme::One => {
+                return Some(hex([
+                    0xA626A4, 0x50A14F, 0x986801, 0xA0A1A7, 0xC18401, 0x4078F2, 0xE45649, 0x0184BC, 0x0184BC,
+                    0x0184BC, 0x383A42, 0xCA1243,
+                ]));
+            }
+            CodeTheme::HackmdNeo => ThemePreset::HackmdNeo,
+            CodeTheme::Solarized => ThemePreset::Solarized,
+            CodeTheme::Catppuccin => ThemePreset::Catppuccin,
+            CodeTheme::Dracula => ThemePreset::Dracula,
+            CodeTheme::Gruvbox => ThemePreset::Gruvbox,
+            CodeTheme::Noctis => ThemePreset::Noctis,
+        };
+        let mut theme = Theme::new(&Appearance { preset_id: preset, ..Appearance::default() }, dark);
+        Some(theme.colors.code().map(|c| *c))
+    }
+}
+
+impl Colors {
+    /// The colours of code, in the order of [`CodeTheme::colors`].
+    fn code(&mut self) -> [&mut Hsla; 12] {
+        [
+            &mut self.code_keyword,
+            &mut self.code_string,
+            &mut self.code_number,
+            &mut self.code_comment,
+            &mut self.code_type,
+            &mut self.code_function,
+            &mut self.code_property,
+            &mut self.code_regexp,
+            &mut self.code_escape,
+            &mut self.code_operator,
+            &mut self.code_variable,
+            &mut self.code_invalid,
+        ]
+    }
+}
+
 /// A preset's id, as settings write it.
 pub fn preset_id(preset: ThemePreset) -> &'static str {
     match preset {
@@ -294,10 +394,14 @@ pub fn is_dark(mode: ThemeMode, system: WindowAppearance) -> bool {
     }
 }
 
-/// Uses the theme `appearance` describes and redraws every window, if anything changed. Call it
-/// when the setting or the OS's appearance changes.
-pub fn apply(appearance: &Appearance, cx: &mut App) {
-    let theme = Theme::new(appearance, is_dark(appearance.theme, cx.window_appearance()));
+/// Uses the theme `appearance` describes, with code in the colours of `code`, and redraws every window
+/// if anything changed. Call it when a setting or the OS's appearance changes.
+pub fn apply(appearance: &Appearance, code: CodeTheme, cx: &mut App) {
+    let dark = is_dark(appearance.theme, cx.window_appearance());
+    let mut theme = Theme::new(appearance, dark);
+    if let Some(colors) = code.colors(dark) {
+        theme.colors.code().into_iter().zip(colors).for_each(|(of, color)| *of = color);
+    }
     if cx.try_global::<Theme>() != Some(&theme) {
         cx.set_global(theme);
         cx.refresh_windows();

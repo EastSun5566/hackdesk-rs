@@ -7,6 +7,7 @@ use common::{open_workbench, press, redraw};
 use futures::channel::oneshot;
 use gpui::{HeadlessAppContext, WindowHandle};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
+use hackdesk_rs::settings_dialog::Page;
 use hackdesk_rs::workbench::Workbench;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -259,7 +260,7 @@ fn a_new_note_is_created_on_hackmd_when_it_is_saved() {
 #[test]
 fn settings_show_where_the_token_came_from_and_who_it_signs_in() {
     let (_dir, _fake, mut cx, window) = signed_in();
-    update(&mut cx, window, |w, window, cx| w.open_settings(window, cx));
+    update(&mut cx, window, |w, window, cx| w.open_settings(Page::Hackmd, window, cx));
     let account = read(&mut cx, window, |w, app| w.settings_dialog().unwrap().read(app).hackmd().cloned());
     let account = account.unwrap();
     assert_eq!(account.origin, TokenOrigin::Env);
@@ -295,10 +296,10 @@ fn hackmd_screenshots() {
         image.save(dir.join(format!("{name}.png"))).unwrap();
     };
     shoot(&mut cx, "hackmd-workspace");
-    update(&mut cx, window, |w, window, cx| w.open_settings(window, cx));
+    update(&mut cx, window, |w, window, cx| w.open_settings(Page::Hackmd, window, cx));
     cx.update(|app| {
         let dialog = window.read(app).unwrap().settings_dialog().unwrap().clone();
-        dialog.update(app, |d, cx| d.show(hackdesk_rs::settings_dialog::Page::Hackmd, cx));
+        dialog.update(app, |d, cx| d.show(Page::Hackmd, cx));
     });
     redraw(&mut cx, window);
     shoot(&mut cx, "settings-hackmd");

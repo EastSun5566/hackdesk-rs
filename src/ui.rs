@@ -13,8 +13,8 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::tree::NoteKind;
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, Render, SharedString, Stateful, Svg, Window, deferred, div, prelude::*, px,
-    svg,
+    MouseButton, MouseDownEvent, Render, SharedString, Stateful, StyleRefinement, Svg, Window, deferred, div,
+    prelude::*, px, svg,
 };
 
 /// An icon at `size` pixels, in the text colour around it unless given one.
@@ -31,6 +31,8 @@ pub enum ButtonKind {
     Primary,
     /// Filled red, for an action that removes something.
     Danger,
+    /// Outlined in red, for a button that asks before it removes something.
+    DangerOutline,
     /// No box until the pointer is over it.
     Ghost,
 }
@@ -42,6 +44,29 @@ pub fn button(
     kind: ButtonKind,
     cx: &App,
 ) -> Stateful<Div> {
+    button_box(id, kind, cx).child(label.into())
+}
+
+/// A [`button`] with an icon before its text.
+pub fn button_with_icon(
+    id: impl Into<ElementId>,
+    shows: Icon,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = cx.colors();
+    let ink = match kind {
+        ButtonKind::Default => colors.text_default,
+        ButtonKind::Ghost => colors.text_subtle,
+        ButtonKind::Primary => colors.primary_solid_foreground,
+        ButtonKind::Danger => colors.destructive_foreground,
+        ButtonKind::DangerOutline => colors.destructive_default,
+    };
+    button_box(id, kind, cx).child(icon(shows, 14, ink)).child(label.into())
+}
+
+fn button_box(id: impl Into<ElementId>, kind: ButtonKind, cx: &App) -> Stateful<Div> {
     let colors = cx.colors().clone();
     let base = div()
         .id(id)
@@ -56,7 +81,12 @@ pub fn button(
         .rounded(px(Theme::RADIUS_SMALL))
         .text_size(cx.theme().sm())
         .line_height(px(20.))
-        .child(label.into());
+        .focus_visible({
+            let filled = matches!(kind, ButtonKind::Primary | ButtonKind::Danger);
+            let ring = ringed(cx);
+            let shadow = focus_ring(cx);
+            move |b| if filled { b.shadow(shadow) } else { ring(b) }
+        });
     match kind {
         ButtonKind::Default => {
             base.border_color(colors.border_default).text_color(colors.text_default).hover(move |b| {
@@ -75,6 +105,10 @@ pub fn button(
             .border_color(colors.destructive_default)
             .text_color(colors.destructive_foreground)
             .hover(move |b| b.bg(colors.destructive_hover).border_color(colors.destructive_hover)),
+        ButtonKind::DangerOutline => base
+            .border_color(colors.destructive_default)
+            .text_color(colors.destructive_default)
+            .hover(move |b| b.bg(colors.destructive_soft)),
         ButtonKind::Ghost => base
             .border_color(gpui::transparent_black())
             .text_color(colors.text_subtle)
@@ -235,31 +269,72 @@ pub fn list_item(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful
         .when(selected, |d| d.bg(colors.background_selected_solid))
 }
 
-/// A choice among several, drawn as a radio button and its label.
-pub fn radio(id: impl Into<ElementId>, label: &'static str, checked: bool, cx: &App) -> Stateful<Div> {
-    list_item(id, false, cx)
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .px(px(10.))
-        .py(px(5.))
-        .rounded(px(Theme::RADIUS))
-        .child(div().w(px(16.)).child(if checked { "●" } else { "○" }))
-        .child(label)
-}
-
-/// A titled group of settings or fields.
-pub fn section(title: &'static str, cx: &App) -> Div {
+/// The dot of a radio button.
+pub fn radio_dot(checked: bool, cx: &App) -> Div {
+    let colors = cx.colors();
     div()
+        .size(px(16.))
         .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(div().pb(px(4.)).text_size(px(13.)).text_color(cx.colors().text_subtle).child(title))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(if checked { colors.primary_default } else { colors.border_default })
+        .bg(colors.background_default)
+        .when(checked, |d| d.child(div().size(px(8.)).rounded_full().bg(colors.primary_default)))
 }
 
-/// A label on the left and its control on the right.
-pub fn row(label: &'static str, control: impl IntoElement) -> Div {
-    div().flex().items_center().gap(px(16.)).child(div().w(px(120.)).child(label)).child(control)
+/// An on/off switch.
+pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.colors();
+    div()
+        .id(id)
+        .w(px(36.))
+        .h(px(20.))
+        .flex_none()
+        .p(px(1.))
+        .rounded_full()
+        .border_1()
+        .border_color(if on { colors.primary_solid } else { colors.border_default })
+        .bg(if on { colors.primary_solid } else { colors.background_selected })
+        .focus_visible(|d| d.shadow(focus_ring(cx)))
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(colors.background_default)
+                .shadow_sm()
+                .when(on, |d| d.ml(px(16.))),
+        )
+}
+
+/// A line of `color` around a box, `width` pixels wide: outside its edge, or inside.
+pub fn glow(color: Hsla, width: f32, inside: bool) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color,
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(width),
+        inset: inside,
+    }]
+}
+
+/// The ring around a control that has the keyboard.
+pub fn focus_ring(cx: &App) -> Vec<BoxShadow> {
+    glow(cx.colors().focus_ring, 2., false)
+}
+
+/// The style of a control without a background of its own while it has the keyboard. It gets one: the
+/// ring is a shadow, which would show through.
+pub fn ringed(cx: &App) -> impl FnOnce(StyleRefinement) -> StyleRefinement + use<> {
+    let (ring, behind) = (focus_ring(cx), cx.colors().background_raised);
+    move |style| style.bg(behind).shadow(ring)
+}
+
+/// A [`focus_ring`] inside the edge, for a control that fills its box.
+pub fn inner_focus_ring(cx: &App) -> Vec<BoxShadow> {
+    glow(cx.colors().focus_ring, 2., true)
 }
 
 /// Secondary text.
@@ -273,7 +348,7 @@ pub fn panel(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let colors = cx.colors();
     div()
         .id(id)
-        .bg(colors.background_default)
+        .bg(colors.background_raised)
         .border_1()
         .border_color(colors.border_default)
         .rounded(px(Theme::RADIUS_LARGE))

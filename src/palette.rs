@@ -531,6 +531,7 @@ impl Render for Palette {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed))),
             );
         ui::panel("palette", cx)
+            .bg(colors.background_default)
             .key_context(if self.source.mac { "Palette mac" } else { "Palette" })
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))

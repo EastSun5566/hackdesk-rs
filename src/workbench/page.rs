@@ -304,7 +304,7 @@ impl Workbench {
                     if let Some(note) = this.note(&id) {
                         this.desk.tabs.open_in_place(&note, None, None);
                         this.settle(cx);
-                        this.focus_content(window, cx);
+                        this.focus_opened(window, cx);
                     }
                 },
             ))

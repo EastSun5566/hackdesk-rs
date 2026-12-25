@@ -12,6 +12,7 @@ use crate::assets::Icon;
 use crate::finder;
 use crate::menu::Menu;
 use crate::scrollbar::{self, edge_fades, scrollbar};
+use crate::settings_dialog::Page;
 use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Row, RowKind};
 use crate::ui;
@@ -252,7 +253,7 @@ impl Workbench {
             }
             Item::Note(id) => {
                 self.preview_note(&id, cx);
-                self.focus_content(window, cx);
+                self.focus_opened(window, cx);
             }
         }
         cx.notify();
@@ -708,7 +709,7 @@ impl Workbench {
             .relative()
             .h(px(ROW))
             .w_full()
-            .children(guides)
+            .when(self.preferences.tree_guides, |d| d.children(guides))
             .child(pill.children(self.cursor_ring(&item, window).then(|| cursor_ring(cx))))
             .into_any_element()
     }
@@ -816,7 +817,7 @@ impl Workbench {
                 {
                     this.desk.tabs.keep(tab);
                 }
-                this.focus_content(window, cx);
+                this.focus_opened(window, cx);
             }))
     }
 
@@ -933,7 +934,7 @@ impl Workbench {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.finder_selected = index;
                 this.preview_note(&open, cx);
-                this.focus_content(window, cx);
+                this.focus_opened(window, cx);
             }))
             .into_any_element()
     }
@@ -1014,7 +1015,7 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_switcher(window, cx);
                         if no_account {
-                            this.open_settings(window, cx);
+                            this.open_settings(Page::Hackmd, window, cx);
                         } else {
                             this.switch_workspace(workspace.clone(), cx);
                         }
@@ -1026,7 +1027,7 @@ impl Workbench {
             .tooltip(ui::tooltip("Manage local folders", None))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_switcher(window, cx);
-                this.open_settings(window, cx);
+                this.open_settings(Page::Vault, window, cx);
             }));
         let add = ui::icon_button("add-folder", Icon::FolderPlus, 24., 14, true, cx)
             .tooltip(ui::tooltip("Add local folder", None))

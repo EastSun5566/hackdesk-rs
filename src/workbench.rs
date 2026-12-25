@@ -39,10 +39,11 @@ use crate::hackmd::{Account, Team, User, Workspace};
 use crate::keymap::{self, Platform, Run};
 use crate::menu::Menu;
 use crate::palette::{Palette, PaletteEvent, Source, Target};
+use crate::preferences::Preferences;
 use crate::search::front_matter::has_slide_type;
 use crate::search::{NoteIndex, NoteIndexOptions, ReadNotes, Scope};
 use crate::settings::{AppSettings, Update};
-use crate::settings_dialog::{HackmdAccount, SettingsDialog, SettingsDialogEvent};
+use crate::settings_dialog::{HackmdAccount, Page, SettingsDialog, SettingsDialogEvent, reset_question};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, ActiveTheme};
 use crate::tree::{NoteKind, Row, Sort, Tree};
@@ -120,6 +121,9 @@ pub struct Workbench {
     /// The Local Vault folder shown, or last shown, if any.
     root: Option<PathBuf>,
     settings: Option<AppSettings>,
+    /// The home folder, where the app keeps its files.
+    home: PathBuf,
+    preferences: Preferences,
     snapshot: Option<Snapshot>,
     workspace: Workspace,
     /// The folders and notes of the workspace shown.
@@ -215,6 +219,8 @@ impl Workbench {
             started_with: folder,
             root: None,
             settings,
+            home: home.to_owned(),
+            preferences: Preferences::load(home),
             snapshot: None,
             workspace: Workspace::Local,
             tree: Tree::default(),
@@ -648,7 +654,10 @@ impl Workbench {
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
-        self.focus_content(window, cx);
+        match self.settings_dialog() {
+            Some(settings) => window.focus(&settings.focus_handle(cx), cx),
+            None => self.focus_content(window, cx),
+        }
         cx.notify();
     }
 
@@ -703,18 +712,36 @@ impl Workbench {
         self.settings_dialog.as_ref().map(|(d, _)| d)
     }
 
-    /// Opens the settings dialog.
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the settings dialog on a page.
+    pub fn open_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = &self.settings else { return };
         let saved = settings.saved().clone();
-        let dialog = cx.new(|cx| SettingsDialog::new(saved, cx));
+        let preferences = self.preferences.clone();
+        let dialog = cx.new(|cx| SettingsDialog::new(saved, preferences, cx));
+        dialog.update(cx, |dialog, cx| dialog.show(page, cx));
+        self.count_notes(&dialog, cx);
         let hackmd = self.hackmd_account();
         dialog.update(cx, |dialog, cx| dialog.set_hackmd(hackmd, cx));
         let events = cx.subscribe_in(&dialog, window, |this, dialog, event, window, cx| match event {
             SettingsDialogEvent::Update(update) => {
                 if let Some(saved) = this.save_settings((**update).clone(), cx) {
                     dialog.update(cx, |dialog, cx| dialog.set_settings(saved, cx));
+                    this.count_notes(dialog, cx);
                 }
+            }
+            SettingsDialogEvent::Prefer(preferences) => this.prefer((**preferences).clone(), cx),
+            SettingsDialogEvent::AskReset(reset) => {
+                let (reset, dialog) = (*reset, dialog.clone());
+                let (title, detail, action) = reset_question(reset);
+                let question = cx.new(|cx| Dialog::confirm(title, detail, action, cx));
+                let confirmed = move |_: &mut Self, _: String, _: &mut Window, cx: &mut Context<Self>| {
+                    dialog.update(cx, |dialog, cx| dialog.reset(reset, cx));
+                };
+                this.open_dialog(question, confirmed, window, cx);
+            }
+            SettingsDialogEvent::Refresh => {
+                this.rescan(cx);
+                this.count_notes(dialog, cx);
             }
             SettingsDialogEvent::Close => {
                 this.settings_dialog = None;
@@ -728,18 +755,38 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Tells the settings dialog how many notes the open folder has.
+    fn count_notes(&self, dialog: &Entity<SettingsDialog>, cx: &mut Context<Self>) {
+        let count = self.snapshot.as_ref().map(|snapshot| snapshot.notes.len());
+        dialog.update(cx, |dialog, cx| dialog.set_note_count(count, cx));
+    }
+
+    /// Takes and saves choices kept on this computer.
+    fn prefer(&mut self, preferences: Preferences, cx: &mut Context<Self>) {
+        if let Err(error) = preferences.save(&self.home) {
+            self.error(format!("Settings not saved: {error}"), cx);
+        }
+        self.preferences = preferences;
+        self.apply_settings(cx);
+        for editor in self.editors() {
+            editor.update(cx, |editor, _| editor.quiet = !self.preferences.focus_editor_on_open);
+        }
+        cx.notify();
+    }
+
     /// Follows the settings: theme, fonts, sizes and shortcuts.
     fn apply_settings(&self, cx: &mut App) {
         let appearance = self.settings.as_ref().map(|s| s.saved().appearance.clone());
-        theme::apply(&appearance.unwrap_or_default(), cx);
-        keymap::bind(&self.shortcut_overrides(), &self.keyboard_navigation(), cx);
+        theme::apply(&appearance.unwrap_or_default(), self.preferences.code_theme, cx);
+        let leader = self.preferences.leader_space;
+        keymap::bind(&self.shortcut_overrides(), &self.keyboard_navigation(), leader, cx);
     }
 
     /// Follows the OS's appearance in `window` while the theme mode is System.
     pub fn follow_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self._appearance = Some(cx.observe_window_appearance(window, |this, _, cx| {
             let settings = this.settings.as_ref().map(|s| s.saved().appearance.clone());
-            theme::apply(&settings.unwrap_or_default(), cx);
+            theme::apply(&settings.unwrap_or_default(), this.preferences.code_theme, cx);
         }));
     }
 
@@ -800,6 +847,13 @@ impl Workbench {
                 window.focus(&self.tabs_focus, cx);
             }
             _ => window.focus(&self.focus_handle, cx),
+        }
+    }
+
+    /// After a note was opened: gives it the keyboard, unless the user wants that to stay where it is.
+    fn focus_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences.focus_editor_on_open {
+            self.focus_content(window, cx);
         }
     }
 
@@ -894,7 +948,7 @@ impl Render for Workbench {
                     .children(sidebar)
                     .child(self.render_panes(window, cx)),
             )
-            .child(self.render_key_hints(window, cx))
+            .children(self.preferences.status_line.then(|| self.render_key_hints(window, cx)))
             .children(self.render_floating_menu())
             .children(self.render_leader(cx))
             .when_some(self.palette().cloned(), |d, palette| {

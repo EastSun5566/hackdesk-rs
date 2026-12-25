@@ -22,6 +22,7 @@
 //! - `palette`: Quick Open and the command palette.
 //! - `rich`: Mermaid diagrams and math drawn as pictures.
 //! - `settings`: HackDesk's settings file, through `hackdesk-settings`.
+//! - `preferences`: choices kept on this computer, beside the settings.
 //! - `settings_dialog`: the settings dialog.
 //! - `text_field`: a one-line text box.
 //! - `theme`: the colours, fonts and sizes every view draws with, from the settings.
@@ -47,6 +48,7 @@ pub mod keymap;
 pub mod menu;
 pub mod outline;
 pub mod palette;
+pub mod preferences;
 pub mod rich;
 pub mod scrollbar;
 pub mod settings;
@@ -64,7 +66,7 @@ gpui::actions!(app, [Quit]);
 /// also need [`assets::Assets`] as the app's asset source.
 pub fn init(cx: &mut gpui::App) {
     assets::load_fonts(cx);
-    keymap::bind(&Default::default(), &Default::default(), cx);
+    keymap::bind(&Default::default(), &Default::default(), true, cx);
 }
 
 /// The keys each view handles itself.

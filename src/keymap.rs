@@ -33,7 +33,8 @@ pub fn set_platform(platform: Platform, cx: &mut App) {
 }
 
 /// Binds every key: each view's own, then the commands'. Bindings made before go away.
-pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, cx: &mut App) {
+/// `leader_space` is whether Space opens the leader menu.
+pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, leader_space: bool, cx: &mut App) {
     let platform = platform(cx);
     cx.clear_key_bindings();
     crate::bind_view_keys(cx);
@@ -56,7 +57,7 @@ pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, cx: &mut App
             }
         }
     }
-    if characters {
+    if characters && leader_space {
         cx.bind_keys([KeyBinding::new(
             "space",
             Run("open-leader-menu"),

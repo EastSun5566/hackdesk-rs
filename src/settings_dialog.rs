@@ -1,31 +1,47 @@
-//! The settings dialog (Cmd-,): a list of pages on the left, the chosen page on the right.
-//!
-//! An outline of HackDesk's `SettingsDialog`. It lists all of HackDesk's pages; these work so far:
-//! - General: the window title.
-//! - Editor: the editor mode. It is saved, but the editor has only the standard mode yet.
-//! - Appearance: the theme mode. It is saved, but the app has only the light theme yet.
-//! - Vault: the Local Vault folders. Clicking one opens it; a folder can be added or forgotten.
-//! - HackMD: where the API token came from and who it signs in (see [`crate::hackmd`]).
+//! The settings dialog (Cmd-,): a search box and a list of pages on the left, the chosen page on the
+//! right. A port of HackDesk's `SettingsDialog`; each page is a module below, built from [`parts`].
 //!
 //! As in HackDesk, each change saves at once; there is no Save button. The dialog does not save
-//! itself: it emits [`SettingsDialogEvent::Update`], the workbench saves the change and hands the
-//! saved settings back with [`SettingsDialog::set_settings`].
+//! itself: it emits a [`SettingsDialogEvent`], and the workbench saves the change and hands the saved
+//! settings back with [`SettingsDialog::set_settings`].
+//!
+//! Tab moves between the controls, and Up and Down between the pages and the choices of a list.
 
+mod appearance;
+mod fonts;
+mod pages;
+mod parts;
+mod search;
+mod shortcuts;
+
+use crate::assets::Icon;
 use crate::hackmd::TokenOrigin;
+use crate::menu::Menu;
+use crate::preferences::Preferences;
+use crate::scrollbar::{gutter, scrollbar};
 use crate::settings::{EditorMode, SafeSettings, ThemeMode, Update, VaultChange};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
+pub use appearance::FontOf;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
-    PathPromptOptions, Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    IntoElement, KeyBinding, KeyDownEvent, PathPromptOptions, Render, ScrollHandle, SharedString,
+    Subscription, Window, actions, div, prelude::*, px,
 };
+pub use pages::reset_question;
+use search::Found;
 
-actions!(settings_dialog, [CloseSettings]);
+actions!(settings_dialog, [CloseSettings, NextControl, PreviousControl]);
 
 /// The dialog's key bindings.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("SettingsDialog"))]);
+    let context = Some("SettingsDialog");
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseSettings, context),
+        KeyBinding::new("tab", NextControl, context),
+        KeyBinding::new("shift-tab", PreviousControl, context),
+    ]);
 }
 
 /// A page of the dialog, in HackDesk's order.
@@ -39,11 +55,12 @@ pub enum Page {
     Hackmd,
     Ai,
     Dictation,
+    Plugins,
     Advanced,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::General,
         Page::Editor,
         Page::Shortcuts,
@@ -52,6 +69,7 @@ impl Page {
         Page::Hackmd,
         Page::Ai,
         Page::Dictation,
+        Page::Plugins,
         Page::Advanced,
     ];
 
@@ -66,6 +84,7 @@ impl Page {
             Page::Hackmd => "HackMD",
             Page::Ai => "AI (Experimental)",
             Page::Dictation => "Dictation (Experimental)",
+            Page::Plugins => "Plugins",
             Page::Advanced => "Advanced",
         }
     }
@@ -77,34 +96,76 @@ impl Page {
             page => page.label(),
         }
     }
+
+    fn icon(self) -> Icon {
+        match self {
+            Page::General => Icon::Settings,
+            Page::Editor => Icon::Keyboard,
+            Page::Shortcuts => Icon::Command,
+            Page::Appearance => Icon::Monitor,
+            Page::Vault => Icon::FolderOpen,
+            Page::Hackmd => Icon::Shield,
+            Page::Ai => Icon::Sparkles,
+            Page::Dictation => Icon::Mic,
+            Page::Plugins => Icon::Blocks,
+            Page::Advanced => Icon::Zap,
+        }
+    }
+
+    /// The page a command such as `open-settings.editor` names.
+    pub fn from_id(id: &str) -> Option<Page> {
+        let ids = [
+            "general",
+            "editor",
+            "shortcuts",
+            "appearance",
+            "vault",
+            "hackmd",
+            "ai",
+            "dictation",
+            "plugins",
+            "advanced",
+        ];
+        ids.iter().position(|known| *known == id).map(|i| Page::ALL[i])
+    }
 }
-
-const EDITOR_MODES: [(EditorMode, &str); 5] = [
-    (EditorMode::Standard, "Standard"),
-    (EditorMode::Emacs, "Emacs"),
-    (EditorMode::Vim, "Vim"),
-    (EditorMode::Helix, "Helix"),
-    (EditorMode::Kakoune, "Kakoune (Experimental)"),
-];
-
-const THEME_MODES: [(ThemeMode, &str); 3] =
-    [(ThemeMode::System, "System"), (ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")];
 
 /// What the dialog asks of the workbench.
 #[derive(Clone, Debug)]
 pub enum SettingsDialogEvent {
     /// Save this change.
     Update(Box<Update>),
+    Prefer(Box<Preferences>),
+    /// Ask first, then call [`SettingsDialog::reset`].
+    AskReset(Reset),
+    /// Read the open folder again.
+    Refresh,
     Close,
 }
+
+/// Which settings go back to their defaults: one page's, or all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reset(pub Option<Page>);
 
 pub struct SettingsDialog {
     focus_handle: FocusHandle,
     pub page: Page,
     settings: SafeSettings,
+    preferences: Preferences,
+    scroll: ScrollHandle,
+    search: Entity<TextField>,
+    /// What the search found, and which of it Enter opens.
+    found: Vec<Found>,
+    found_selected: usize,
     title: Entity<TextField>,
-    _title_events: Subscription,
+    shortcuts: shortcuts::Shortcuts,
+    appearance: appearance::Fields,
+    /// The open list to choose from, by the name of its box.
+    menu: Option<(&'static str, Entity<Menu>, Subscription)>,
     hackmd: Option<HackmdAccount>,
+    /// How many notes the open folder has.
+    note_count: Option<usize>,
+    _events: Vec<Subscription>,
 }
 
 /// What Settings › HackMD shows about the account.
@@ -118,22 +179,38 @@ pub struct HackmdAccount {
 impl EventEmitter<SettingsDialogEvent> for SettingsDialog {}
 
 impl SettingsDialog {
-    pub fn new(settings: SafeSettings, cx: &mut Context<Self>) -> Self {
-        let title = cx.new(|cx| TextField::new(settings.title.clone(), "HackDesk", cx));
-        let title_events = cx.subscribe(&title, |this, title, TextFieldEvent::Changed, cx| {
-            // An empty title is not saved, as in HackDesk; the saved one stays.
-            let text = title.read(cx).text().trim().to_owned();
-            if !text.is_empty() {
-                this.save(Update { title: Some(text), ..Update::default() }, cx);
-            }
-        });
+    pub fn new(settings: SafeSettings, preferences: Preferences, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::new("", "Search settings", cx).form_field());
+        let title = cx.new(|cx| TextField::new(settings.title.clone(), "", cx).form_field());
+        let mut events = vec![
+            cx.subscribe(&search, |this, _, TextFieldEvent::Changed, cx| this.look_for(cx)),
+            cx.subscribe(&title, |this, title, TextFieldEvent::Changed, cx| {
+                // An empty title is not saved, as in HackDesk; the saved one stays.
+                let text = title.read(cx).text().trim().to_owned();
+                if !text.is_empty() {
+                    this.save(Update { title: Some(text), ..Update::default() }, cx);
+                }
+                cx.notify();
+            }),
+        ];
+        let shortcuts = shortcuts::Shortcuts::new(&mut events, cx);
+        let appearance = appearance::Fields::new(&settings.appearance, &mut events, cx);
         Self {
             focus_handle: cx.focus_handle(),
             page: Page::General,
             settings,
+            preferences,
+            scroll: ScrollHandle::new(),
+            search,
+            found: Vec::new(),
+            found_selected: 0,
             title,
-            _title_events: title_events,
+            shortcuts,
+            appearance,
+            menu: None,
             hackmd: None,
+            note_count: None,
+            _events: events,
         }
     }
 
@@ -153,8 +230,15 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    pub fn set_note_count(&mut self, count: Option<usize>, cx: &mut Context<Self>) {
+        self.note_count = count;
+        cx.notify();
+    }
+
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.scroll = ScrollHandle::new();
+        self.stop_recording(cx);
         cx.notify();
     }
 
@@ -163,13 +247,28 @@ impl SettingsDialog {
         &self.title
     }
 
+    /// The box that searches the settings.
+    pub fn search_field(&self) -> &Entity<TextField> {
+        &self.search
+    }
+
+    pub fn preferences(&self) -> &Preferences {
+        &self.preferences
+    }
+
+    /// Changes choices kept on this computer.
+    pub fn prefer(&mut self, change: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
+        change(&mut self.preferences);
+        cx.emit(SettingsDialogEvent::Prefer(Box::new(self.preferences.clone())));
+        cx.notify();
+    }
+
     pub fn set_editor_mode(&mut self, mode: EditorMode, cx: &mut Context<Self>) {
         self.save(Update { editor: Some(crate::settings::Editor { mode }), ..Update::default() }, cx);
     }
 
     pub fn set_theme_mode(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
-        let appearance = crate::settings::Appearance { theme, ..self.settings.appearance.clone() };
-        self.save(Update { appearance: Some(appearance), ..Update::default() }, cx);
+        self.change_appearance(|appearance| appearance.theme = theme, cx);
     }
 
     /// Adds a folder to the Local Vault list and opens it; a known folder is only opened.
@@ -185,12 +284,21 @@ impl SettingsDialog {
         self.save(Update { vault: Some(VaultChange::Remove(id.to_owned())), ..Update::default() }, cx);
     }
 
+    /// Asks before settings go back to their defaults: a page's, or all.
+    pub fn ask_reset(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+        cx.emit(SettingsDialogEvent::AskReset(Reset(page)));
+    }
+
     fn save(&mut self, update: Update, cx: &mut Context<Self>) {
         cx.emit(SettingsDialogEvent::Update(Box::new(update)));
     }
 
     fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(SettingsDialogEvent::Close);
+        if self.search.read(cx).text().is_empty() {
+            cx.emit(SettingsDialogEvent::Close);
+        } else {
+            self.leave_search(cx);
+        }
     }
 
     /// Asks the system for a folder to add.
@@ -209,149 +317,250 @@ impl SettingsDialog {
         .detach();
     }
 
-    fn render_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Opens the list of the box named `name`.
+    fn open_list(
+        &mut self,
+        name: &'static str,
+        entries: Vec<crate::menu::Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = window.focused(cx);
+        let menu = Menu::open(entries, window, cx);
+        let closed = cx.subscribe_in(&menu, window, move |this, _, _: &DismissEvent, window, cx| {
+            this.menu = None;
+            window.focus(before.as_ref().unwrap_or(&this.focus_handle), cx);
+            cx.notify();
+        });
+        self.menu = Some((name, menu, closed));
+        cx.notify();
+    }
+
+    /// The open list of the box named `name`, under it.
+    fn list_of(&self, name: &str) -> Option<AnyElement> {
+        let (open, menu, _) = self.menu.as_ref()?;
+        (*open == name).then(|| Menu::below(menu, false))
+    }
+
+    /// The page's sections, top to bottom.
+    fn sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.page {
-            Page::General => ui::section("Window", cx)
-                .child(ui::row("Window title", ui::input(self.title.clone(), cx).flex_1()))
-                .into_any_element(),
-            Page::Editor => {
-                let current = self.settings.editor.mode;
-                let options = EDITOR_MODES.iter().enumerate().map(|(i, &(mode, label))| {
-                    ui::radio(("editor-mode", i), label, mode == current, cx).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| this.set_editor_mode(mode, cx)),
-                    )
-                });
-                ui::section("Mode", cx).children(options).into_any_element()
-            }
-            Page::Appearance => {
-                let current = self.settings.appearance.theme;
-                let options = THEME_MODES.iter().enumerate().map(|(i, &(mode, label))| {
-                    ui::radio(("theme-mode", i), label, mode == current, cx).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| this.set_theme_mode(mode, cx)),
-                    )
-                });
-                ui::section("Theme", cx).children(options).into_any_element()
-            }
-            Page::Vault => self.render_vaults(cx),
-            Page::Hackmd => self.render_hackmd(cx),
-            _ => ui::subtle("Not ported yet.", cx).into_any_element(),
+            Page::General => self.general(window, cx),
+            Page::Editor => self.editor(window, cx),
+            Page::Shortcuts => self.shortcuts(window, cx),
+            Page::Appearance => self.appearance(window, cx),
+            Page::Vault => self.vault(cx),
+            Page::Hackmd => self.hackmd_page(cx),
+            Page::Ai => self.not_ported("Providers", "AI is not in this version yet.", cx),
+            Page::Dictation => self.not_ported("Speech to text", "Dictation is not in this version yet.", cx),
+            Page::Plugins => self.plugins(cx),
+            Page::Advanced => self.advanced(cx),
         }
     }
 
-    fn render_vaults(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let vaults = &self.settings.local_vault;
-        let active = vaults.active_vault_id.as_deref();
-        let rows = vaults.vaults.iter().enumerate().map(|(i, vault)| {
-            let open = active == Some(vault.id.as_str());
-            let (open_id, forget_id) = (vault.id.clone(), vault.id.clone());
-            ui::list_item(("vault", i), open, cx)
+    /// Steps through the search results, or through the pages from the list of pages.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, control) = (event.keystroke.key.as_str(), event.keystroke.modifiers.control);
+        let step = match key {
+            "down" => 1,
+            "up" => -1,
+            "n" if control => 1,
+            "p" if control => -1,
+            "enter" => 0,
+            _ => return,
+        };
+        if !self.search.focus_handle(cx).is_focused(window) || self.found.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        match step {
+            0 => self.go_to(self.found_selected, window, cx),
+            _ => {
+                let count = self.found.len() as isize;
+                self.found_selected = (self.found_selected as isize + step).rem_euclid(count) as usize;
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = cx.colors().clone();
+        let searching = !self.search.read(cx).text().trim().is_empty();
+        let list = if searching { self.render_found(cx) } else { self.render_pages(window, cx) };
+        div()
+            .w(px(224.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(12.))
+            .bg(colors.background_muted)
+            .border_r_1()
+            .border_color(colors.border_default)
+            .rounded_l(px(Theme::RADIUS))
+            .child(parts::field(&self.search, Some(Icon::Search), window, cx))
+            .child(list)
+    }
+
+    fn render_pages(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors().clone();
+        let focus =
+            window.use_keyed_state("pages", cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true));
+        let focus = focus.read(cx).clone();
+        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
+        let pages = Page::ALL.iter().enumerate().map(|(i, &page)| {
+            let current = page == self.page;
+            let ink = if current { colors.text_emphasize } else { colors.text_subtle };
+            let group = SharedString::from(page.label());
+            div()
+                .id(("page", i))
+                .group(group.clone())
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(px(8.))
-                .px(px(10.))
+                .gap(px(6.))
+                .px(px(8.))
                 .py(px(6.))
-                .rounded(px(Theme::RADIUS))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(vault.path.clone())))
-                .when(open, |d| d.child(ui::subtle("Open", cx).text_size(cx.theme().xs())))
-                .child(ui::button(("forget", i), "Forget", ButtonKind::Default, cx).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.forget_vault(&forget_id, cx);
-                    }),
-                ))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| this.open_vault(&open_id, cx)),
+                .line_height(px(19.25))
+                .rounded(px(Theme::RADIUS_SMALL))
+                .text_color(ink)
+                .when(current, |d| d.bg(colors.background_primary_subtler))
+                .when(!current, |d| {
+                    d.hover(|d| d.bg(colors.background_hover).text_color(colors.text_default))
+                })
+                .when(current && ringed, |d| d.shadow(ui::focus_ring(cx)))
+                .child(
+                    ui::icon(page.icon(), 16, ink)
+                        .when(!current, |i| i.group_hover(group, |i| i.text_color(colors.text_default))),
                 )
+                .child(page.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
         });
-        let empty = vaults.vaults.is_empty();
-        ui::section("Folders", cx)
-            .when(empty, |d| d.child(ui::subtle("No folders yet.", cx)))
-            .children(rows)
-            .child(
-                div().pt(px(8.)).flex().child(
-                    ui::button("add-folder", "Add Folder…", ButtonKind::Default, cx)
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.pick_folder(cx))),
-                ),
-            )
+        let pages: Vec<_> = pages.collect();
+        let at = Page::ALL.iter().position(|page| *page == self.page).unwrap_or(0);
+        div()
+            .id("pages")
+            .track_focus(&focus)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(pages)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let count = Page::ALL.len();
+                let next = match event.keystroke.key.as_str() {
+                    "down" => (at + 1) % count,
+                    "up" => (at + count - 1) % count,
+                    "home" => 0,
+                    "end" => count - 1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.show(Page::ALL[next], cx);
+            }))
             .into_any_element()
     }
-}
 
-impl SettingsDialog {
-    /// Where the token came from and who it signs in, or how to give one. Tokens are read, never
-    /// saved, while HackDesk's own token needs the system keyring.
-    fn render_hackmd(&self, cx: &App) -> gpui::AnyElement {
-        let muted = |text: &'static str| ui::subtle(text, cx).text_size(px(13.));
-        let account = match &self.hackmd {
-            Some(account) => {
-                let user = match &account.user {
-                    Some((name, username)) => format!("{name} (@{username})"),
-                    None => "Not signed in yet".into(),
-                };
-                ui::section("Account", cx)
-                    .child(ui::row("Token from", SharedString::from(account.origin.label())))
-                    .child(ui::row("Signed in as", SharedString::from(user)))
-            }
-            None => ui::section("Account", cx)
-                .child("No HackMD API token found.")
-                .child(muted("Set HACKMD_API_TOKEN, or sign in with hackmd-cli, then restart.")),
-        };
-        account.child(muted("This preview reads a token but does not save one.")).into_any_element()
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = cx.colors().clone();
+        let page = self.page;
+        // Pages with nothing to reset yet have no button for it.
+        let resets =
+            !matches!(page, Page::Plugins | Page::Ai | Page::Dictation | Page::Hackmd | Page::Advanced);
+        let reset = resets.then(|| {
+            ui::button_with_icon("reset-page", Icon::RotateCcw, "Reset", ButtonKind::Ghost, cx)
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, _, cx| this.ask_reset(Some(page), cx)))
+        });
+        // The line under the header shows once the page has scrolled under it.
+        let scrolled = (f32::from(-self.scroll.offset().y) / 16.).clamp(0., 1.);
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .h(px(56.))
+            .pl(px(32.))
+            .pr(px(16.))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(cx.theme().lg())
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.text_emphasize)
+                    .child(page.heading()),
+            )
+            .child(
+                div().flex().flex_none().items_center().gap(px(4.)).children(reset).child(
+                    ui::icon_button("close-settings", Icon::X, 24., 16, true, cx)
+                        .tab_index(0)
+                        .focus_visible(ui::ringed(cx))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::Close))),
+                ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(colors.border_subtle)
+                    .opacity(scrolled),
+            )
     }
 }
 
 impl Focusable for SettingsDialog {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    /// The search box, so typing looks for a setting.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
     }
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pages = Page::ALL.iter().enumerate().map(|(i, &page)| {
-            ui::list_item(("page", i), page == self.page, cx)
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(Theme::RADIUS))
-                .child(page.label())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.show(page, cx)))
-        });
-        let colors = cx.colors().clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_title(window, cx);
+        let room = window.viewport_size();
+        let sections = self.sections(window, cx);
+        let bar = gutter(cx);
         ui::panel("settings", cx)
             .key_context("SettingsDialog")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
-            .w(px(760.))
-            .h(px(520.))
+            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .on_key_down(cx.listener(Self::key_down))
+            .w(px(960.).min(room.width - px(48.)))
+            .h(px(640.).min(room.height - px(64.)))
+            .line_height(px(20.))
             .flex()
+            .child(self.render_sidebar(window, cx))
             .child(
-                div()
-                    .w(px(200.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .p(px(8.))
-                    .bg(colors.background_muted)
-                    .border_r_1()
-                    .border_color(colors.border_default)
-                    .rounded_l(px(Theme::RADIUS_LARGE))
-                    .children(pages),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .p(px(24.))
-                    .child(div().text_size(px(20.)).child(self.page.heading()))
-                    .child(self.render_page(cx)),
+                div().flex_1().min_w_0().flex().flex_col().child(self.render_header(cx)).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("page")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll)
+                                .flex()
+                                .flex_col()
+                                .gap(px(28.))
+                                .pt(px(4.))
+                                .pb(px(32.))
+                                .pl(px(32.))
+                                .pr(px(32.) + bar)
+                                .children(sections),
+                        )
+                        .child(scrollbar("settings-scrollbar", &self.scroll)),
+                ),
             )
     }
 }

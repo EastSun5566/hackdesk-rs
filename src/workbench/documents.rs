@@ -169,6 +169,12 @@ impl Desk {
 }
 
 impl Workbench {
+    /// Every editor, of every workspace.
+    pub(super) fn editors(&self) -> Vec<Entity<Editor>> {
+        let desks = std::iter::once(&self.desk).chain(self.other_desks.values());
+        desks.flat_map(|desk| desk.editors.values().map(|open| open.editor.clone())).collect()
+    }
+
     /// The active tab's editor.
     pub fn active_editor(&self) -> Option<&Entity<Editor>> {
         self.desk.editor(self.desk.tabs.active_tab()?)
@@ -200,12 +206,13 @@ impl Workbench {
         Some(found)
     }
 
-    /// Opens a note in a tab of its own, or shows the tab that has it, and gives it the keyboard.
+    /// Opens a note in a tab of its own, or shows the tab that has it, and gives it the keyboard
+    /// unless the user wants that to stay where it is.
     pub fn open_note(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.note(note_id) else { return };
         self.desk.tabs.open_note(&note, None);
         self.settle(cx);
-        self.focus_content(window, cx);
+        self.focus_opened(window, cx);
     }
 
     /// Opens a note in the pane's preview tab, which the next note takes over. The keyboard stays
@@ -362,9 +369,11 @@ impl Workbench {
             self.learn_kind(&note.id, &text);
         }
         let (id, scope) = (tab.id, self.scope());
+        let quiet = !self.preferences.focus_editor_on_open;
         let workbench = cx.weak_entity();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, None, cx);
+            editor.quiet = quiet;
             editor.load_images_with(Rc::new(move |src, cx| workbench.upgrade()?.read(cx).image(id, src)));
             editor
         });

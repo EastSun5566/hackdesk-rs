@@ -13,6 +13,7 @@ use gpui::{
 };
 use hackdesk_rs::assets::Assets;
 use hackdesk_rs::keymap::{Platform, set_platform};
+use hackdesk_rs::settings_dialog::Page;
 use hackdesk_rs::workbench::Workbench;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -256,6 +257,29 @@ fn details(mode: &'static str) {
 fn note_details() {
     details("light");
     details("dark");
+}
+
+/// Every page of the settings.
+fn settings(mode: &'static str) {
+    let home = tempfile::tempdir().unwrap();
+    let mut shots = Shots::open(home.path(), mode, 900.);
+    shots.press("cmd-,");
+    shots.save("17-settings", (700., 890.));
+    for page in Page::ALL.into_iter().skip(1) {
+        shots.cx.update(|app| {
+            let dialog = shots.window.read(app).unwrap().settings_dialog().unwrap().clone();
+            dialog.update(app, |dialog, cx| dialog.show(page, cx));
+        });
+        redraw(&mut shots.cx, shots.window);
+        let name = page.label().split(' ').next().unwrap().to_lowercase();
+        shots.save(&format!("18-settings-{name}"), (700., 890.));
+    }
+}
+
+#[test]
+fn settings_pages() {
+    settings("light");
+    settings("dark");
 }
 
 /// The note HackDesk checks its editor with, in a tall window, one screen after the other.

@@ -8,6 +8,7 @@ use super::{MenuPlace, ToastKind, Workbench};
 use crate::assets::Icon;
 use crate::keymap;
 use crate::menu::Menu;
+use crate::settings_dialog::Page;
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
 use gpui::{
@@ -268,7 +269,7 @@ impl Workbench {
             .on_click(cx.listener(|this, _, window, cx| this.open_account_menu(window, cx)));
         let settings = ui::icon_button("settings", Icon::Settings2, 32., 16, true, cx)
             .tooltip(ui::tooltip("Settings", self.keys("open-settings", cx).map(Into::into)))
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::General, window, cx)));
         div()
             .relative()
             .flex()
@@ -315,7 +316,7 @@ impl Workbench {
             overrides: &self.shortcut_overrides(),
             platform: keymap::platform(cx),
             character_keys: self.keyboard_navigation().character_shortcuts_enabled,
-            leader_space: true,
+            leader_space: self.preferences.leader_space,
         };
         let hints = hints(self.place(window, cx), &options);
         hints.into_iter().map(|hint| (hint.keys, hint.label.into())).collect()

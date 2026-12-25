@@ -7,7 +7,9 @@ use super::{ToastKind, Workbench};
 use crate::hackmd::Workspace;
 use crate::keymap;
 use crate::palette::Mode;
+use crate::preferences::NewTabOpens;
 use crate::settings::{EditorMode, KeyboardNavigation, ThemeMode, ThemePreset, Update};
+use crate::settings_dialog::Page;
 use gpui::{App, Context, Window};
 use hackdesk_commands::keys::{Overrides, shown};
 use hackdesk_commands::{Feature, VAULT_FEATURES};
@@ -54,6 +56,16 @@ const AVAILABLE: &[&str] = &[
     "focus-pane-up",
     "focus-pane-right",
     "open-settings",
+    "open-settings.general",
+    "open-settings.editor",
+    "open-settings.shortcuts",
+    "open-settings.appearance",
+    "open-settings.vault",
+    "open-settings.hackmd",
+    "open-settings.ai",
+    "open-settings.dictation",
+    "open-settings.plugins",
+    "open-settings.advanced",
     "toggle-theme",
     "open-quick-open",
     "toggle-navigator",
@@ -179,6 +191,10 @@ impl Workbench {
             "focus-next-region" => self.focus_region(1, window, cx),
             "focus-previous-region" => self.focus_region(-1, window, cx),
             "new-tab" => {
+                if self.preferences.new_tab_opens == NewTabOpens::Duplicate {
+                    self.desk.tabs.duplicate_tab(None);
+                    return self.after_tab_change(window, cx);
+                }
                 self.desk.tabs.open_blank(None);
                 self.settle(cx);
                 window.focus(&self.tabs_focus, cx);
@@ -224,7 +240,7 @@ impl Workbench {
                     self.ask_delete(&id, window, cx);
                 }
             }
-            "open-settings" => self.open_settings(window, cx),
+            "open-settings" => self.open_settings(Page::General, window, cx),
             "toggle-theme" => {
                 let mode = if cx.global::<crate::theme::Theme>().colors.dark {
                     ThemeMode::Light
@@ -336,6 +352,9 @@ impl Workbench {
             "use-theme.gruvbox" => self.use_theme(ThemePreset::Gruvbox, cx),
             "use-theme.noctis" => self.use_theme(ThemePreset::Noctis, cx),
             _ => {
+                if let Some(page) = id.strip_prefix("open-settings.").and_then(Page::from_id) {
+                    return self.open_settings(page, window, cx);
+                }
                 let Some(tab) = active else { return };
                 match id {
                     "save-note" => self.save(tab, cx),

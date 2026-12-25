@@ -20,7 +20,7 @@ fn the_app_draws_in_the_default_light_theme_until_one_is_applied() {
     let mut cx = app();
     cx.update(|cx| {
         assert_eq!(cx.colors(), &Colors::standard(false));
-        theme::apply(&Appearance { theme: ThemeMode::Dark, ..Appearance::default() }, cx);
+        theme::apply(&Appearance { theme: ThemeMode::Dark, ..Appearance::default() }, Default::default(), cx);
         assert_eq!(cx.colors(), &Colors::standard(true));
     });
 }

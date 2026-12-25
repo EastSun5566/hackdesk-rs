@@ -6,6 +6,7 @@ use crate::assets::Icon;
 use crate::dialog::Dialog;
 use crate::menu::{Entry, Item};
 use crate::palette::Mode;
+use crate::settings_dialog::Page;
 use crate::tree::Sort;
 use gpui::{App, AppContext, Context, Pixels, Point, SharedString, Window};
 use hackdesk_workspace::{PaneId, TabId};
@@ -302,7 +303,7 @@ impl Workbench {
             }
             None => entries.push(
                 Self::item(cx, Icon::LogIn, "Connect HackMD…", |this, window, cx| {
-                    this.open_settings(window, cx)
+                    this.open_settings(Page::Hackmd, window, cx)
                 })
                 .into(),
             ),
