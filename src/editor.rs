@@ -706,6 +706,10 @@ impl Editor {
         if self.cell.is_some() {
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             self.replace_in_cell(self.doc.selection.clone(), &text, EditKind::Other, w, cx);
+        } else if self.paste_in_mode(&text, w, cx) {
+            if self.types() && !self.mode_asks() {
+                self.offer_paste_formats(&text, cx);
+            }
         } else if self.doc.selection.is_empty() && self.copied_line.as_ref() == Some(&text) {
             // A line that was copied whole goes over this one.
             let start = self.doc.line_bounds(self.doc.cursor()).start;
@@ -1173,7 +1177,8 @@ impl Render for Editor {
                     .flex_1()
                     .min_h_0()
                     .child(text)
-                    .child(scrollbar("editor-scrollbar", &self.scroll)),
+                    .child(scrollbar("editor-scrollbar", &self.scroll))
+                    .children(self.render_mode_help(cx)),
             )
             .children(self.render_mode(window, cx))
             .children(self.render_find(window, cx))
@@ -1218,10 +1223,18 @@ impl EntityInputHandler for Editor {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.doc.marked.as_ref().map(|r| self.doc.to_utf16(r.start)..self.doc.to_utf16(r.end))
+        let marked = self.doc.marked.as_ref();
+        marked.map(|r| self.doc.to_utf16(r.start)..self.doc.to_utf16(r.end)).or_else(|| {
+            // What is composed for a mode is not in the note. Only its length matters.
+            let start = self.doc.to_utf16(self.doc.cursor());
+            Some(start..start + self.composed_in_mode()?.encode_utf16().count())
+        })
     }
 
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.composed_in_mode() {
+            self.type_in_mode(&(0..0), &text, window, cx);
+        }
         self.doc.marked = None;
         cx.notify();
     }
@@ -1239,6 +1252,16 @@ impl EntityInputHandler for Editor {
             self.replace_in_cell(range, text, EditKind::Typing, w, cx);
             return;
         }
+        let menu = self.menu.take();
+        if self.type_in_mode(&range, text, w, cx) {
+            if self.mode_asks() {
+                return;
+            }
+            return match menu {
+                Some(menu) => self.refresh_completions(menu, cx),
+                None => self.ask_completions(false, cx),
+            };
+        }
         self.doc.selection = range.clone();
         self.before_typing(text);
         let range = self.doc.selection.clone();
@@ -1250,7 +1273,6 @@ impl EntityInputHandler for Editor {
         } else {
             self.doc.insert(text)
         }
-        let menu = self.menu.take();
         self.changed(w, cx);
         match menu {
             Some(menu) => self.refresh_completions(menu, cx),
@@ -1267,6 +1289,9 @@ impl EntityInputHandler for Editor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.compose_in_mode(text, cx) {
+            return;
+        }
         let mut range = self.input_range(range);
         if self.cell.is_some() {
             let Some(new) = self.replace_in_cell(range, text, EditKind::Typing, w, cx) else { return };
@@ -1296,6 +1321,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.mode_asks() {
+            return Some(self.mode_caret());
+        }
         let layout = self.layout.as_ref()?;
         let (p, line_height) = layout.caret(self.doc.from_utf16(range.start))?;
         Some(Bounds::new(p, size(px(2.), line_height)))

@@ -9,12 +9,14 @@ use crate::settings::EditorMode;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Colors, Theme};
 use gpui::{
-    App, Bounds, BoxShadow, ClipboardItem, Context, Entity, Focusable, IntoElement, KeyBinding, Keystroke,
-    Pixels, ScrollHandle, SharedString, Subscription, Window, actions, div, fill, outline, point, prelude::*,
-    px, rgb, size,
+    App, Bounds, BoxShadow, ClipboardItem, Context, Entity, Focusable, Hsla, IntoElement, KeyBinding,
+    Keystroke, Pixels, ScrollHandle, SharedString, Subscription, Task, Window, actions, canvas, div, fill,
+    outline, point, prelude::*, px, relative, rgb, size,
 };
 use hackdesk_document::Document;
-use hackdesk_modes::{CursorShape, Mode, Screen, text, vim::Vim};
+use hackdesk_modes::{CursorShape, Line, Mode, Panel, Screen, kakoune::Kakoune, text, vim::Vim};
+use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -22,8 +24,8 @@ actions!(mode_prompt, [Submit, Cancel, Older, Newer]);
 
 /// How long a message stays.
 const MESSAGE: Duration = Duration::from_secs(15);
-/// The width of a block cursor where there is no character.
-const NO_CHARACTER: Pixels = px(4.);
+/// The rows of a mode's menu that show at once.
+const MENU_ROWS: usize = 10;
 
 pub(super) fn bind_keys(cx: &mut App) {
     let prompt = Some("ModePrompt > TextField");
@@ -49,6 +51,9 @@ pub(super) struct Modes {
     align: Option<f32>,
     /// What to scroll to in the next frame, in place of the cursor: a match, while it is searched for.
     reveal: Option<usize>,
+    /// Where the cursor of the mode's own line was drawn.
+    caret: Rc<Cell<Bounds<Pixels>>>,
+    _wake: Option<Task<()>>,
     _keys: Option<Subscription>,
 }
 
@@ -207,6 +212,7 @@ impl Editor {
         }
         let mode: Option<Box<dyn Mode>> = match kind {
             EditorMode::Vim => Some(Box::new(Vim::default())),
+            EditorMode::Kakoune => Some(Box::new(Kakoune::default())),
             _ => None,
         };
         let keys = mode.is_some().then(|| {
@@ -273,7 +279,83 @@ impl Editor {
             return false;
         }
         let Some(key) = key_name(keystroke) else { return false };
-        self.with_mode(window, cx, |mode, doc, view| mode.key(doc, view, &key))
+        // The keys of the completion menu.
+        if self.menu.is_some() && matches!(key.as_str(), "<Up>" | "<Down>" | "<CR>" | "<Tab>") {
+            return false;
+        }
+        let menu = if key == "<BS>" { self.menu.take() } else { None };
+        let done = self.with_mode(window, cx, |mode, doc, view| mode.key(doc, view, &key));
+        match menu {
+            Some(menu) if done => self.refresh_completions(menu, cx),
+            Some(menu) => self.menu = Some(menu),
+            None => {}
+        }
+        done
+    }
+
+    /// Gives text typed at `range` to the mode. `false`: it does not want it.
+    pub(super) fn type_in_mode(
+        &mut self,
+        range: &Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // The system can also put text elsewhere, such as a corrected word.
+        let here = *range == self.doc.selection || Some(range) == self.doc.marked.as_ref();
+        (here || self.mode_asks())
+            && self.with_mode(window, cx, |mode, doc, view| mode.typed(doc, view, text))
+    }
+
+    /// Gives text that is still composed to the mode. `false`: it is for the note.
+    pub(super) fn compose_in_mode(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let taken = self.cell.is_none() && self.modes.mode.as_mut().is_some_and(|mode| mode.composing(text));
+        if taken {
+            cx.notify();
+        }
+        taken
+    }
+
+    /// The line that the mode has the user type, unless it uses a text box.
+    fn mode_input(&self) -> Option<Line> {
+        self.modes.mode.as_ref()?.panel().line
+    }
+
+    pub(super) fn mode_asks(&self) -> bool {
+        self.cell.is_none() && self.mode_input().is_some()
+    }
+
+    /// Gives pasted text to the mode. `false`: it does not want it.
+    pub(super) fn paste_in_mode(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.with_mode(window, cx, |mode, doc, view| mode.pasted(doc, view, text))
+    }
+
+    pub(super) fn composed_in_mode(&self) -> Option<String> {
+        self.mode_input().map(|line| line.composed).filter(|text| !text.is_empty())
+    }
+
+    /// Where the cursor of that line is.
+    pub(super) fn mode_caret(&self) -> Bounds<Pixels> {
+        self.modes.caret.get()
+    }
+
+    /// Lets the mode go on after a moment, if it has to.
+    fn wake_mode_later(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let wait = self.modes.mode.as_ref().and_then(|mode| mode.wait());
+        self.modes._wake = wait.map(|wait| {
+            cx.spawn_in(window, async move |editor, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = editor.update_in(cx, |editor, window, cx| {
+                    // Nothing moved, so the view stays as it is.
+                    let (follow, align) = (editor.follow_cursor, editor.modes.align);
+                    editor.with_mode(window, cx, |mode, doc, view| {
+                        mode.wake(doc, view);
+                        true
+                    });
+                    (editor.follow_cursor, editor.modes.align) = (follow, align);
+                });
+            })
+        });
     }
 
     /// Lets the mode do something, and then what the editor has to do after it. `false`: it did
@@ -309,6 +391,7 @@ impl Editor {
         }
         self.modes.align = align;
         self.follow_cursor = !scrolled;
+        self.wake_mode_later(window, cx);
         if let Some(error) = error {
             self.show_message(error, cx);
         }
@@ -411,10 +494,19 @@ impl Editor {
         }
     }
 
+    /// What a mode shows besides the note.
+    pub fn mode_panel(&self) -> Option<Panel> {
+        Some(self.modes.mode.as_ref()?.panel())
+    }
+
     /// What the line at the bottom of the note says first.
     pub fn mode_line(&self) -> Option<String> {
         let mode = self.modes.mode.as_ref()?;
+        if let Some(line) = mode.panel().line {
+            return Some(line.label + &line.text);
+        }
         let message = self.modes.message.as_ref().map(|(message, _)| message.clone());
+        let message = message.or(mode.status().message.map(|(message, _)| message));
         Some(match mode.prompt() {
             Some(prompt) => prompt.label.clone(),
             None => message.unwrap_or(mode.status().state),
@@ -449,7 +541,18 @@ impl Editor {
                 Some(message) => div().text_color(rgb(0xff0000)).child(message),
                 None => div().child(SharedString::from(status.state)),
             };
-            return Some(panel.px(px(16.)).justify_between().child(state).child(pending));
+            let row = || panel_row().px(px(16.)).justify_between();
+            let state = row().child(state).child(pending);
+            let shown = mode.panel();
+            let message = status.message.map(|(message, error)| {
+                row().when(error, |row| row.text_color(rgb(0xff0000))).child(SharedString::from(message))
+            });
+            let line = shown.line.map(|line| self.render_line(line, &colors)).or(message);
+            let menu = (!shown.menu.is_empty()).then(|| {
+                let menu = render_menu(&shown.menu, shown.selected, &colors);
+                div().px(px(16.)).py(px(6.)).border_b_1().border_color(colors.border_subtle).child(menu)
+            });
+            return Some(panel.flex_col().items_stretch().children(menu).child(state).children(line));
         };
         let focused = prompt.field.focus_handle(cx).is_focused(window);
         let field = div()
@@ -482,25 +585,119 @@ impl Editor {
         Some(panel)
     }
 
+    /// The line that the user types for the mode, such as Kakoune's `:`. The mode has its text.
+    fn render_line(&self, line: Line, colors: &Colors) -> gpui::Div {
+        let caret = self.modes.caret.clone();
+        let color = colors.primary_default;
+        let caret = canvas(
+            move |bounds, _, _| caret.set(bounds),
+            move |bounds, _, window, _| window.paint_quad(fill(bounds, color)),
+        );
+        let (before, after) = line.text.split_at(line.cursor);
+        let part = |text: &str| div().child(SharedString::from(text.replace(' ', "\u{a0}")));
+        let field = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .border_1()
+            .border_color(colors.focus_ring)
+            .rounded(px(Theme::RADIUS))
+            .bg(colors.background_default)
+            .text_color(colors.text_default)
+            .shadow(vec![ring(colors)])
+            .child(part(before))
+            .child(part(&line.composed).underline())
+            .child(div().flex_none().w(px(1.2)).h(px(16.)).child(caret.size_full()))
+            .child(part(after))
+            .when(line.text.is_empty() && line.composed.is_empty(), |field| {
+                field.child(part(&line.hint).text_color(colors.text_subtler))
+            });
+        panel_row().px(px(16.)).pb(px(3.)).gap(px(6.)).child(part(&line.label)).child(field)
+    }
+
+    /// Help that a mode shows, such as the keys that can follow: over the end of the note.
+    pub(super) fn render_mode_help(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (title, lines) = self.modes.mode.as_ref()?.panel().help?;
+        let (colors, theme) = (cx.colors().clone(), cx.theme());
+        let line = |text: &str| div().child(SharedString::from(text.replace(' ', "\u{a0}")));
+        let help = div()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(8.))
+            .max_w_full()
+            .occlude()
+            .px(px(12.))
+            .py(px(8.))
+            .bg(colors.background_raised)
+            .border_1()
+            .border_color(colors.border_default)
+            .rounded(px(Theme::RADIUS_SMALL))
+            .shadow(crate::ui::raised_shadow())
+            .font_family(theme.code_font.clone())
+            .text_size(px(f32::from(theme.sm()) - 2.))
+            .line_height(px(18.))
+            .text_color(colors.text_default)
+            .when(!title.is_empty(), |help| {
+                help.child(line(&title).text_color(colors.text_subtle).pb(px(4.)))
+            })
+            .children(lines.lines().map(line));
+        Some(help)
+    }
+
+    /// The width of a block cursor where there is no character, and how strong cursors are. Both as in
+    /// HackDesk, whose modes differ.
+    fn cursor_look(&self) -> (Pixels, f32) {
+        if self.modes.kind == EditorMode::Vim { (px(4.), 0.55) } else { (px(8.4), 0.7) }
+    }
+
     /// Draws a cursor that is over a character, and what else a mode marks.
     pub(super) fn paint_mode(&self, layout: &Layout, focused: bool, colors: &Colors, window: &mut Window) {
         let Some(mode) = self.modes.mode.as_ref().filter(|_| self.cell.is_none()) else { return };
         let (at, shape) = mode.cursor(&self.doc);
-        if shape == CursorShape::Bar {
-            return;
+        let strength = self.cursor_look().1;
+        for other in mode.cursors(&self.doc) {
+            self.paint_cursor(
+                layout,
+                other,
+                shape,
+                focused,
+                colors.primary_default.opacity(strength / 2.),
+                window,
+            );
         }
+        // A bar is drawn like the cursor without a mode.
+        if shape != CursorShape::Bar {
+            self.paint_cursor(layout, at, shape, focused, colors.primary_default.opacity(strength), window);
+        }
+    }
+
+    fn paint_cursor(
+        &self,
+        layout: &Layout,
+        at: usize,
+        shape: CursorShape,
+        focused: bool,
+        color: Hsla,
+        window: &mut Window,
+    ) {
         let Some((corner, height)) = layout.caret(at) else { return };
         let over = layout.spans(&(at..text::after(&self.doc.text, at)));
-        let width = over.first().map(|b| b.size.width).filter(|w| *w > px(0.)).unwrap_or(NO_CHARACTER);
+        let width =
+            over.first().map(|b| b.size.width).filter(|w| *w > px(0.)).unwrap_or(self.cursor_look().0);
+        let width = if shape == CursorShape::Bar { px(1.2) } else { width };
         let mut bounds = Bounds::new(corner, size(width, height));
         if shape == CursorShape::HalfBlock {
             bounds.origin.y += height / 2.;
             bounds.size.height = height / 2.;
         }
         if focused {
-            window.paint_quad(fill(bounds, colors.primary_default.opacity(0.55)));
+            window.paint_quad(fill(bounds, color));
         } else {
-            window.paint_quad(outline(bounds, colors.primary_default, gpui::BorderStyle::Solid));
+            window.paint_quad(outline(bounds, color.opacity(1.), gpui::BorderStyle::Solid));
         }
     }
 
@@ -520,6 +717,36 @@ impl Editor {
             }
         }
     }
+}
+
+/// A row of the lines at the bottom of the note.
+fn panel_row() -> gpui::Div {
+    div().h(px(31.)).flex().items_center()
+}
+
+/// What a line can become, in columns.
+fn render_menu(items: &[String], selected: Option<usize>, colors: &Colors) -> impl IntoElement + use<> {
+    let longest = items.iter().map(|item| item.chars().count()).max().unwrap_or(0);
+    // As many columns as fit in a narrow pane.
+    let columns = (72 / (longest + 2)).clamp(1, 4);
+    let row = selected.unwrap_or(0) / columns;
+    let first = (row + 1).saturating_sub(MENU_ROWS) * columns;
+    let shown = items.iter().enumerate().skip(first).take(MENU_ROWS * columns);
+    let cells = shown.map(|(i, item)| {
+        let cell = div().w(relative(1. / columns as f32)).truncate();
+        let cell = cell.when(selected == Some(i), |cell| cell.bg(colors.element_bg_hover));
+        cell.child(SharedString::from(item.clone()))
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .line_height(px(17.))
+        .text_color(colors.text_default)
+        .border_1()
+        .border_color(colors.border_default)
+        .rounded(px(Theme::RADIUS))
+        .overflow_hidden()
+        .children(cells)
 }
 
 fn ring(colors: &Colors) -> BoxShadow {

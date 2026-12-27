@@ -87,3 +87,98 @@ fn leaving_a_mode_gives_the_keys_back() {
     press(&mut cx, window, "x");
     assert_eq!(read(&mut cx, window, |e| e.doc.text.len()), 4);
 }
+
+#[test]
+fn kakoune_types_at_all_its_cursors() {
+    let (mut cx, window) = in_mode(EditorMode::Kakoune, "a1\na2");
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("SEL".into()));
+    press(&mut cx, window, "% s a enter");
+    press(&mut cx, window, "i x space backspace");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "xa1\nxa2");
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("INS".into()));
+    press(&mut cx, window, "escape u");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "a1\na2");
+}
+
+#[test]
+fn kakoune_asks_in_a_line_of_its_own() {
+    let (mut cx, window) = in_mode(EditorMode::Kakoune, "one 二 two");
+    press(&mut cx, window, "/ t w");
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("search:tw".into()));
+    press(&mut cx, window, "enter d");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "one 二 o");
+    press(&mut cx, window, ": z z enter");
+    let line = read(&mut cx, window, |e| e.mode_line()).unwrap();
+    assert!(line.contains("no such command"), "{line}");
+    press(&mut cx, window, "h");
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("SEL".into()));
+}
+
+#[test]
+fn kakoune_takes_what_an_input_method_composes() {
+    use gpui::EntityInputHandler;
+    let (mut cx, window) = in_mode(EditorMode::Kakoune, "a1\na2");
+    let input = |cx: &mut HeadlessAppContext, text: &str, done: bool| {
+        let text = text.to_owned();
+        cx.update(|cx| {
+            let change = |e: &mut Editor, w: &mut gpui::Window, cx: &mut gpui::Context<Editor>| {
+                if done {
+                    e.replace_text_in_range(None, &text, w, cx)
+                } else {
+                    e.replace_and_mark_text_in_range(None, &text, None, w, cx)
+                }
+            };
+            window.update(cx, change).unwrap()
+        });
+        redraw(cx, window);
+    };
+    press(&mut cx, window, "% s a enter i");
+    input(&mut cx, "zh", false);
+    input(&mut cx, "zhong", false);
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "a1\nzhonga2");
+    input(&mut cx, "中", true);
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "中a1\n中a2");
+    press(&mut cx, window, "escape /");
+    input(&mut cx, "zhong", false);
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "中a1\n中a2");
+    input(&mut cx, "中", true);
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("search:中".into()));
+}
+
+#[test]
+fn kakoune_shows_help_after_a_moment() {
+    let (mut cx, window) = in_mode(EditorMode::Kakoune, "one\ntwo");
+    press(&mut cx, window, "g");
+    let help = |cx: &mut HeadlessAppContext| read(cx, window, |e| e.mode_panel().unwrap().help);
+    for _ in 0..20 {
+        // Kakoune's clock is the real one.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.advance_clock(std::time::Duration::from_millis(60));
+        redraw(&mut cx, window);
+        if help(&mut cx).is_some() {
+            break;
+        }
+    }
+    assert_eq!(help(&mut cx).unwrap().0, "goto");
+    press(&mut cx, window, "j");
+    assert_eq!(help(&mut cx), None);
+    assert_eq!(read(&mut cx, window, |e| e.doc.cursor()), 4);
+}
+
+#[test]
+fn kakoune_leaves_lists_to_the_editor() {
+    let (mut cx, window) = in_mode(EditorMode::Kakoune, "- one");
+    press(&mut cx, window, "shift-a enter t w o escape");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "- one\n- two");
+    press(&mut cx, window, "x d");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "- one");
+}
+
+#[test]
+fn the_mouse_selects_in_kakoune() {
+    let (mut cx, window) = in_mode(EditorMode::Kakoune, "one two three");
+    let (at, height) = read(&mut cx, window, |e| e.caret_position(5).unwrap());
+    click(&mut cx, window, (at.x.into(), f32::from(at.y + height / 2.)), MouseButton::Left, 2);
+    press(&mut cx, window, "d");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "one  three");
+}

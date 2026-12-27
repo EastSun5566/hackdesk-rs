@@ -38,7 +38,7 @@ pub(super) struct Place {
 impl Editor {
     /// Where the cursor is, for what shows because of it: outside the table while a cell is edited.
     pub(super) fn cursor_outside_tables(&self) -> usize {
-        self.cell.as_ref().map_or(self.doc.cursor(), |cell| cell.back.min(self.doc.text.len()))
+        self.cell.as_ref().map_or(self.drawn_cursor().0, |cell| cell.back.min(self.doc.text.len()))
     }
 
     /// What shows its source now.

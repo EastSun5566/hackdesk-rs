@@ -399,6 +399,33 @@ fn draws_vim() {
 }
 
 #[test]
+fn draws_kakoune() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[]);
+        update(&mut shots.cx, shots.window, |w, window, cx| w.run("set-editor-mode-kakoune", window, cx));
+        common::workbench::open_note(&mut shots.cx, shots.window, "Welcome");
+        shots.click((560., 124.), 1);
+        shots.cx.advance_clock(Duration::from_millis(200));
+        for (name, keys) in [
+            ("kakoune", "g g j"),
+            ("kakoune-word", "j g h w"),
+            ("kakoune-insert", "i"),
+            ("kakoune-many", "escape % s o enter"),
+            ("kakoune-error", ": z z enter"),
+            ("kakoune-prompt", ": e"),
+            ("kakoune-help", "escape g"),
+        ] {
+            press(&mut shots.cx, shots.window, keys);
+            // Kakoune's own clock decides when help and completions come.
+            std::thread::sleep(Duration::from_millis(80));
+            shots.cx.advance_clock(Duration::from_millis(200));
+            shots.save(&format!("37-{name}"), (1000., 890.));
+        }
+    }
+}
+
+#[test]
 fn draws_note_cards() {
     for mode in modes() {
         let home = tempfile::tempdir().unwrap();

@@ -117,8 +117,7 @@ light and dark mode (`tests/parity.rs`).
 - **Not ported yet**
   - Books, note templates, quick capture, AI, dictation and the agent bridge.
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
-  - Vim, Helix, Emacs and Kakoune modes, editing a table cell in place. Settings
-    keep the chosen mode, but the editor stays in the standard one.
+  - Helix and Emacs modes. Settings keep the chosen mode, but the editor stays in the standard one.
   - The tray, open at login, opening Markdown files from the file manager, and updates.
   - Settings with nothing behind them are left out: app icon, offline copies, quick capture,
     startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
@@ -135,7 +134,11 @@ light and dark mode (`tests/parity.rs`).
     `~/.hackdesk/native/`.
 - **Keyboard**
   - Pinned teams and rows of the sidebar move with the pointer only.
-  - There is one cursor, so find has no "select all matches", and no "Go to line".
+  - Kakoune mode is Kakoune itself, so its keys do what they do in Kakoune, not in the JavaScript copy
+    that HackDesk uses. For example, `w` selects up to the space before the next word. Shell commands
+    and commands about files and buffers are off; `:w` saves the note.
+  - Vim's `:s` has no `c` flag, and there are no `:map`, `:set`, `:marks` and `:registers`.
+  - Outside Kakoune mode there is one cursor, so find has no "select all matches", and no "Go to line".
 - **Slides**
   - They are a web page made from HackDesk's own code (`web/slides`), in the system's web view. A web
     view lies above everything the app draws, so the slides hide while a menu, a dialog or the palette

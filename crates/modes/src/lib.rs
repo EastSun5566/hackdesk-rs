@@ -3,10 +3,14 @@
 //! A key is written as Vim writes it: `a`, `A`, `<Esc>`, `<CR>`, `<C-d>`, `<S-Tab>`. What a mode needs
 //! of the window, such as the rows on the screen, it asks a [`Screen`] for.
 
+pub mod kakoune;
+#[cfg(test)]
+mod test_window;
 pub mod text;
 pub mod vim;
 
 use hackdesk_document::Document;
+use std::time::Duration;
 
 /// What a mode needs of the window it is in.
 pub trait Screen {
@@ -51,10 +55,36 @@ pub struct Prompt {
 pub struct Status {
     /// What it is in, such as `--INSERT--`.
     pub state: String,
+    /// What the last command did, and whether that is an error. It has a row of its own.
+    pub message: Option<(String, bool)>,
     /// The keys of a command that is not finished.
     pub pending: String,
     /// What went wrong, in place of the rest.
     pub error: Option<String>,
+}
+
+/// What a mode shows besides the note, and takes the keys for itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Panel {
+    /// The line that is typed, such as Kakoune's `:`.
+    pub line: Option<Line>,
+    /// What the line, or the word in the note, can become.
+    pub menu: Vec<String>,
+    pub selected: Option<usize>,
+    /// Help: a title, and its lines as they are to be aligned.
+    pub help: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    pub label: String,
+    pub text: String,
+    /// The offset of the cursor in `text`.
+    pub cursor: usize,
+    /// What an empty text stands for.
+    pub hint: String,
+    /// What an input method is composing at the cursor.
+    pub composed: String,
 }
 
 /// A key mode of the editor.
@@ -63,6 +93,18 @@ pub trait Mode {
     fn key(&mut self, doc: &mut Document, screen: &mut dyn Screen, key: &str) -> bool;
     /// Whether typed text goes into the note.
     fn types(&self) -> bool;
+    /// Takes typed text. `false`: it goes into the note as in any editor, after `before_typing`.
+    fn typed(&mut self, _doc: &mut Document, _screen: &mut dyn Screen, _text: &str) -> bool {
+        false
+    }
+    /// Takes text that an input method is still composing. `false`: it is shown in the note.
+    fn composing(&mut self, _text: &str) -> bool {
+        false
+    }
+    /// Takes pasted text. `false`: it replaces the selection.
+    fn pasted(&mut self, _doc: &mut Document, _screen: &mut dyn Screen, _text: &str) -> bool {
+        false
+    }
     /// Call before text is typed into the note.
     fn before_typing(&mut self, _doc: &mut Document, _text: &str) {}
     /// Call after the selection changed by other means than this mode, such as the mouse.
@@ -73,9 +115,24 @@ pub trait Mode {
     fn blocks(&self, _doc: &Document) -> Vec<std::ops::Range<usize>> {
         Vec::new()
     }
+    /// The offsets of more cursors than the one.
+    fn cursors(&self, _doc: &Document) -> Vec<usize> {
+        Vec::new()
+    }
+    /// Call [`Self::wake`] after this time.
+    fn wait(&self) -> Option<Duration> {
+        None
+    }
+    /// Does what takes a moment after a key, such as to show help.
+    fn wake(&mut self, _doc: &mut Document, _screen: &mut dyn Screen) {}
+    fn panel(&self) -> Panel {
+        Panel::default()
+    }
     fn status(&self) -> Status;
-    /// What the user is asked for now.
-    fn prompt(&self) -> Option<&Prompt>;
+    /// What the user is asked for now, in a text box.
+    fn prompt(&self) -> Option<&Prompt> {
+        None
+    }
     /// Call when the text in the prompt changed. Returns an offset to show.
     fn prompt_changed(&mut self, _doc: &Document, _text: &str) -> Option<usize> {
         None
@@ -84,10 +141,12 @@ pub trait Mode {
     fn prompt_history(&mut self, _typed: &str, _older: bool) -> Option<String> {
         None
     }
-    fn submit(&mut self, doc: &mut Document, screen: &mut dyn Screen, text: &str);
-    fn cancel_prompt(&mut self);
+    fn submit(&mut self, _doc: &mut Document, _screen: &mut dyn Screen, _text: &str) {}
+    fn cancel_prompt(&mut self) {}
     /// What was searched for, to be marked in the text.
-    fn searched(&self) -> Option<&regex::Regex>;
+    fn searched(&self) -> Option<&regex::Regex> {
+        None
+    }
     /// Call before the document leaves this mode.
     fn leave(&mut self, doc: &mut Document);
 }

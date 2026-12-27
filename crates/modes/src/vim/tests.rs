@@ -1,37 +1,5 @@
 use super::*;
-
-/// A window without rows of its own: a row is a line, a page 4 lines.
-#[derive(Default)]
-struct Window {
-    clipboard: Option<String>,
-    saved: usize,
-    scrolled: Vec<f32>,
-}
-
-impl Screen for Window {
-    fn move_rows(&mut self, doc: &Document, offset: usize, rows: isize) -> usize {
-        at_column(&doc.text, line_step(&doc.text, offset, rows), column(&doc.text, offset))
-    }
-    fn move_page(&mut self, doc: &Document, offset: usize, pages: f32) -> usize {
-        self.move_rows(doc, offset, (pages * 4.) as isize)
-    }
-    fn row_at(&self, _: f32) -> usize {
-        0
-    }
-    fn scroll_to_cursor(&mut self, part: f32) {
-        self.scrolled.push(part);
-    }
-    fn scroll_rows(&mut self, _: isize) {}
-    fn clipboard(&mut self) -> Option<String> {
-        self.clipboard.clone()
-    }
-    fn copy(&mut self, text: &str) {
-        self.clipboard = Some(text.into());
-    }
-    fn save(&mut self) {
-        self.saved += 1;
-    }
-}
+use crate::test_window::Window;
 
 struct Note {
     doc: Document,

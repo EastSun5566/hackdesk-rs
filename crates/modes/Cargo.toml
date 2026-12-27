@@ -8,5 +8,6 @@ publish = false
 
 [dependencies]
 hackdesk-document = { path = "../document" }
+hackdesk-kakoune = { path = "../kakoune" }
 regex = "1"
 unicode-segmentation = "1.14.0"
