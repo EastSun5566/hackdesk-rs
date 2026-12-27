@@ -1,0 +1,4 @@
+[submodule "crates/kakoune/kakoune"]
+	path = crates/kakoune/kakoune
+	url = https://github.com/mawww/kakoune
+	shallow = true

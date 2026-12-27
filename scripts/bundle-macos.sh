@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 
 name="HackDesk Preview"
 binary="hackdesk-rs"
+# The same as LSMinimumSystemVersion below, for the C++ code too.
+export MACOSX_DEPLOYMENT_TARGET=11.0
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
 if [[ "${1:-}" == "--universal" ]]; then

@@ -116,35 +116,15 @@ The cloud only has Linux. Run `cargo run` on a Mac and check:
 
 ### D. Vim, Emacs, Helix and Kakoune modes
 
-HackDesk uses four CodeMirror packages today: `@replit/codemirror-vim`,
-`@replit/codemirror-emacs`, `codemirror-helix` and `codemirror-kakoune`. The Rust options:
+Where an editor has an engine that works without its own window, HackDesk uses that engine: its keys
+then do exactly what they do there. All of them are behind one trait, `Mode` in `crates/modes`.
 
-| Option | License | Usable as is? |
-|---|---|---|
-| [modalkit](https://crates.io/crates/modalkit) 0.0.32 | Apache-2.0 | Yes. It has Vim, Emacs and Kakoune key maps and turns keys into abstract editing actions. |
-| Zed's `crates/vim` | GPL-3.0-or-later | No. It depends on Zed's `editor` and `workspace` crates, so it can only serve as a reference. Its license is compatible with HackDesk's AGPL-3.0. |
-| helix-core | MPL-2.0 | No. It is not published on crates.io, and its key maps live in helix-term, tied to its UI. |
-
-A small modalkit test turned keys into actions:
-
-```
-vim   d2w   → Edit(Motion(WordBegin(Little, Next))), count 2
-vim   ci"   → Edit(Range(Quote('"')))
-emacs C-k   → Edit(Delete, Motion(LinePos(End)))
-kak   w d   → Selection(Resize(Motion(WordBegin))), then Edit(Delete, Selection)
-```
-
-**Recommendation:**
-
-- Use modalkit to turn keys into actions. This needs:
-  - a conversion from GPUI's `Keystroke` to modalkit's `TerminalKey` (a crossterm type);
-  - an interpreter that applies modalkit's actions to `Document`: motions, text objects,
-    registers and repeats. This is most of the work.
-- There is no Helix key map. Helix works much like Kakoune, so one can be derived from
-  modalkit's Kakoune map.
-- modalkit is still 0.0.x and its API may change. Before porting, write tests for how HackDesk's
-  modes behave today (`electron/e2e/` and `helix-pending-keys.ts`), and check the port against
-  them.
+| Keys | How |
+|---|---|
+| Vim | Our own engine, `crates/modes/src/vim.rs`. Vim has none to embed, and Zed's `crates/vim` depends on its `editor` and `workspace` crates. |
+| Kakoune | Kakoune itself, `crates/kakoune`: its C++ source in a submodule at a fixed commit, with a patch of some 260 lines that opens its main loop and turns off its shell, socket and signals. A key usually takes less than 0.1 ms. |
+| Helix | Not yet. `helix-core` has the text, selections and motions and builds as a git dependency (the crates of that name on crates.io are empty). Its commands and key map are in `helix-term`, tied to its UI, so those will be ours. |
+| Emacs | Not yet. It needs only a small set of keys of our own. |
 
 ## Numbers
 

@@ -37,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - name: Install system libraries
         # GPUI's X11 and Wayland windows, Mesa's software Vulkan driver for the headless
         # screenshot test, and GTK with WebKit for slides.
@@ -59,3 +61,20 @@ jobs:
           name: screenshots
           path: .local/shots/
           if-no-files-found: ignore
+
+  # The app itself is only built for macOS when it is packaged. Kakoune is C++, so another compiler
+  # and system can break it.
+  kakoune-macos:
+    name: Kakoune on macOS
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - run: cargo test -p hackdesk-kakoune -p hackdesk-modes
+      - run: cargo build -p hackdesk-kakoune --target x86_64-apple-darwin

@@ -1,0 +1,267 @@
+diff --git a/src/client.cc b/src/client.cc
+index 3d3846a..54651ad 100644
+--- a/src/client.cc
++++ b/src/client.cc
+@@ -52,13 +52,8 @@ Client::Client(UniquePtr<UserInterface>&& ui,
+     m_ui->set_ui_options(m_window->options()["ui_options"].get<UserInterface::Options>());
+     m_ui->set_on_key([this](Key key) {
+         kak_assert(key != Key::Invalid);
+-        if (key == ctrl('c'))
+-        {
+-            auto prev_handler = set_signal_handler(SIGINT, SIG_IGN);
+-            killpg(getpgrp(), SIGINT);
+-            set_signal_handler(SIGINT, prev_handler);
+-        }
+-        else if (key == ctrl('g'))
++        // Ctrl-C is only a key here: a signal would end the application.
++        if (key == ctrl('g'))
+         {
+             m_pending_keys.clear();
+             print_status({}, {"operation cancelled", context().faces()["Error"]}, -1, StatusStyle::Status);
+diff --git a/src/event_manager.hh b/src/event_manager.hh
+index f13c43f..3c04176 100644
+--- a/src/event_manager.hh
++++ b/src/event_manager.hh
+@@ -107,6 +107,15 @@ private:
+     friend class Timer;
+     Vector<FDWatcher*, MemoryDomain::Events> m_fd_watchers;
+     Vector<Timer*, MemoryDomain::Events>     m_timers;
++public:
++    TimePoint next_timer_date() const
++    {
++        TimePoint res = TimePoint::max();
++        for (auto* timer : m_timers)
++            res = std::min(res, timer->next_date());
++        return res;
++    }
++private:
+     fd_set m_forced_fd;
+     bool   m_has_forced_fd = false;
+ 
+diff --git a/src/input_handler.cc b/src/input_handler.cc
+index 7eab710..cccd930 100644
+--- a/src/input_handler.cc
++++ b/src/input_handler.cc
+@@ -1780,6 +1780,11 @@ void InputHandler::stop_recording()
+     m_recording_level = -1;
+ }
+ 
++StringView InputHandler::mode_name() const
++{
++    return current_mode().name();
++}
++
+ ModeInfo InputHandler::mode_info() const
+ {
+     return current_mode().mode_info();
+diff --git a/src/input_handler.hh b/src/input_handler.hh
+index d8d917b..a4713a7 100644
+--- a/src/input_handler.hh
++++ b/src/input_handler.hh
+@@ -108,6 +108,7 @@ public:
+     const Context& context() const { return m_context; }
+ 
+     ModeInfo mode_info() const;
++    StringView mode_name() const;
+ 
+     // Force an input handler into normal mode temporarily
+     struct ScopedForceNormal
+diff --git a/src/main.cc b/src/main.cc
+index 0833d55..0960cff 100644
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -894,6 +894,63 @@ int run_server(StringView session, StringView server_init,
+     return exit_status;
+ }
+ 
++// What run_server() keeps on its stack. Embedded, the application drives the main loop.
++struct EmbeddedServer
++{
++    EventManager        event_manager;
++    Server              server{"embedded", true};
++    StringRegistry      string_registry;
++    GlobalScope         global_scope;
++    ShellManager        shell_manager{builtin_env_vars};
++    CommandManager      command_manager;
++    RegisterManager     register_manager;
++    HighlighterRegistry highlighter_registry;
++    SharedHighlighters  defined_highlighters;
++    ClientManager       client_manager;
++    BufferManager       buffer_manager;
++};
++static EmbeddedServer* embedded = nullptr;
++
++}
++
++void embedded_start()
++{
++    embedded = new EmbeddedServer; // never freed
++    register_options();
++    register_registers();
++    register_keymaps();
++    register_commands();
++    register_highlighters();
++    write_to_debug_buffer("*** This is the debug buffer, where debug info will be written ***");
++}
++
++// Does what waits to be done. Returns when the next timer is due.
++TimePoint embedded_tick()
++{
++    auto& s = *embedded;
++    try
++    {
++        s.client_manager.process_pending_inputs();
++        while (s.event_manager.handle_next_events(EventMode::Normal, nullptr, std::chrono::nanoseconds{}))
++        {
++            if (s.client_manager.process_pending_inputs())
++                break;
++        }
++    }
++    catch (const cancel&) {}
++
++    s.client_manager.process_pending_inputs();
++    s.client_manager.clear_client_trash();
++    s.client_manager.clear_window_trash();
++    s.buffer_manager.clear_buffer_trash();
++    s.global_scope.option_registry().clear_option_trash();
++    s.client_manager.redraw_clients();
++    return s.event_manager.next_timer_date();
++}
++
++namespace
++{
++
+ int run_filter(StringView keystr, ConstArrayView<StringView> files, bool quiet, StringView suffix_backup)
+ {
+     StringRegistry  string_registry;
+diff --git a/src/remote.cc b/src/remote.cc
+index 7c71cf8..186a567 100644
+--- a/src/remote.cc
++++ b/src/remote.cc
+@@ -855,36 +855,7 @@ private:
+ Server::Server(String session_name, bool is_daemon)
+     : m_session{std::move(session_name)}, m_is_daemon{is_daemon}
+ {
+-    int listen_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+-    fcntl(listen_sock, F_SETFD, FD_CLOEXEC);
+-    sockaddr_un addr = session_addr(m_session);
+-
+-    make_directory(session_directory(), 0711);
+-
+-    // Do not give any access to the socket to other users by default
+-    auto old_mask = umask(0077);
+-    auto restore_mask = OnScopeEnd([old_mask]() { umask(old_mask); });
+-
+-    if (bind(listen_sock, (sockaddr*) &addr, sizeof(sockaddr_un)) == -1)
+-       throw runtime_error(format("unable to bind listen socket '{}': {}",
+-                                  addr.sun_path, strerror(errno)));
+-
+-    if (listen(listen_sock, 4) == -1)
+-       throw runtime_error(format("unable to listen on socket '{}': {}",
+-                                  addr.sun_path, strerror(errno)));
+-
+-    auto accepter = [this](FDWatcher& watcher, FdEvents, EventMode) {
+-        sockaddr_un client_addr;
+-        socklen_t   client_addr_len = sizeof(sockaddr_un);
+-        int sock = accept(watcher.fd(), (sockaddr*) &client_addr,
+-                          &client_addr_len);
+-        if (sock == -1)
+-            throw runtime_error("accept failed");
+-        fcntl(sock, F_SETFD, FD_CLOEXEC);
+-
+-        m_accepters.emplace_back(new Accepter{sock});
+-    };
+-    m_listener.reset(new FDWatcher{listen_sock, FdEvents::Read, EventMode::Urgent, accepter});
++    // No other process connects to an embedded Kakoune.
+ }
+ 
+ bool Server::rename_session(StringView name)
+@@ -909,7 +880,8 @@ void Server::close_session(bool do_unlink)
+         String socket_file = session_path(m_session, true);
+         unlink(socket_file.c_str());
+     }
+-    m_listener->close_fd();
++    if (m_listener)
++        m_listener->close_fd();
+     m_listener.reset();
+ }
+ 
+diff --git a/src/shell_manager.cc b/src/shell_manager.cc
+index 565f92c..61e0f61 100644
+--- a/src/shell_manager.cc
++++ b/src/shell_manager.cc
+@@ -35,52 +35,8 @@ namespace Kakoune
+ ShellManager::ShellManager(ConstArrayView<EnvVarDesc> builtin_env_vars)
+     : m_env_vars{builtin_env_vars}
+ {
+-    auto is_executable = [](StringView path) {
+-        struct stat st;
+-        if (stat(path.zstr(), &st))
+-            return false;
+-
+-        bool executable = (st.st_mode & S_IXUSR)
+-                        | (st.st_mode & S_IXGRP)
+-                        | (st.st_mode & S_IXOTH);
+-        return S_ISREG(st.st_mode) and executable;
+-    };
+-
+-    if (const char* shell = getenv("KAKOUNE_POSIX_SHELL"))
+-    {
+-        if (not is_executable(shell))
+-            throw runtime_error{format("KAKOUNE_POSIX_SHELL '{}' is not executable", shell)};
+-        m_shell = shell;
+-    }
+-    else // Get a guaranteed to be POSIX shell binary
+-    {
+-        #if defined(_CS_PATH)
+-        auto size = confstr(_CS_PATH, nullptr, 0);
+-        String path; path.resize(size-1, 0);
+-        confstr(_CS_PATH, path.data(), size);
+-        #else
+-        StringView path = "/bin:/usr/bin";
+-        #endif
+-        for (auto dir : StringView{path} | split<StringView>(':'))
+-        {
+-            auto candidate = format("{}/sh", dir);
+-            if (is_executable(candidate))
+-            {
+-                m_shell = std::move(candidate);
+-                break;
+-            }
+-        }
+-        if (m_shell.empty())
+-            throw runtime_error{format("unable to find a posix shell in {}", path)};
+-    }
+-
+-    // Add Kakoune binary location to the path to guarantee that %sh{ ... }
+-    // have access to the kak command regardless of if the user installed it
+-    {
+-        const char* path = getenv("PATH");
+-        auto new_path = format("{}../libexec/kak:{}", split_path(get_kak_binary_path()).first, path);
+-        setenv("PATH", new_path.c_str(), 1);
+-    }
++    // Never run: shell commands are off in an embedded Kakoune. Nor does it touch PATH.
++    m_shell = "/bin/sh";
+ }
+ 
+ namespace
+@@ -273,6 +229,9 @@ std::pair<String, int> ShellManager::eval(
+     StringView cmdline, const Context& context, FunctionRef<StringView ()> input_generator,
+     Flags flags, const ShellContext& shell_context)
+ {
++    if (true)
++        throw runtime_error{"shell commands are not available here"};
++
+     const DebugFlags debug_flags = context.options()["debug"].get<DebugFlags>();
+     const bool profile = debug_flags & DebugFlags::Profile;
+     if (debug_flags & DebugFlags::Shell)
+@@ -369,6 +328,9 @@ std::pair<String, int> ShellManager::eval(
+ Shell ShellManager::spawn(StringView cmdline, const Context& context,
+                           bool open_stdin, const ShellContext& shell_context)
+ {
++    if (true)
++        throw runtime_error{"shell commands are not available here"};
++
+     auto kak_env = generate_env(cmdline, shell_context.params, context, [&](StringView name, Quoting quoting) {
+         if (auto it = shell_context.env_vars.find(name); it != shell_context.env_vars.end())
+             return it->value;

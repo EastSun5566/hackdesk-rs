@@ -17,18 +17,20 @@ other line hides its Markdown punctuation (`**`, `# `, `](url)`), as HackDesk do
 **Status: an early preview.** It opens a Local Vault folder or a HackMD workspace, and edits, saves
 and organizes notes with tabs, panes, Quick Open, the command palette, full-text search, an outline,
 backlinks and HackDesk's themes. Text that is not saved yet is kept on disk. Slides play in a
-note's tab or in a window of their own. AI, more than one window and the Vim-like modes are not
-ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
+note's tab or in a window of their own. The editor also takes Vim's and Kakoune's keys. AI, more than
+one window and the Helix and Emacs modes are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
 
 ## Run
 
 ```sh
+git submodule update --init    # once: Kakoune's source
 cargo run                      # the workbench, over HackDesk's Local Vault folder
 cargo run -- path/to/folder    # the workbench, over this folder for this run
 cargo run -- path/to/note.md   # one note in an editor
 ```
 
-Needs a recent stable Rust (GPUI tracks the latest). On Linux, install `libxkbcommon-dev`,
+Needs a recent stable Rust (GPUI tracks the latest), a C++23 compiler (Clang 18 and GCC 13 work) and
+`patch`. On Linux, install `libxkbcommon-dev`,
 `libxkbcommon-x11-dev`, `libwayland-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` and a Vulkan
 driver. Slides need X11 there.
 
@@ -75,6 +77,8 @@ each module starts with a comment that explains it.
 | `crates/vault` | Local Vault notes and folders on disk. |
 | `crates/hackmd` | The HackMD API client and its offline cache. |
 | `crates/search` | Fuzzy ranking, the full-text note index (SQLite FTS5) and links between notes. |
+| `crates/modes` | The editor's key modes: Vim, and Kakoune with its own engine. |
+| `crates/kakoune` | [Kakoune](https://kakoune.org) itself as a library: its source, a small patch, and an interface for Rust. |
 | `src/editor.rs` | The GPUI editor: keys, mouse, the input method (IME), and an element that shapes each line at its own size. |
 | `src/workbench.rs` | A window: the sidebar, tabs, status line, and the dialogs over them. |
 | `src/rich.rs` | Mermaid (pele-rs) and display math (katex-native) drawn to images. |
@@ -102,3 +106,7 @@ HackDesk's.
 
 The icons in `assets/icons/` are [Lucide](https://lucide.dev)'s (ISC). The fonts in `assets/fonts/`
 are Inter, Source Code Pro and Font Awesome 4.7 (all SIL OFL 1.1). Each folder has the licence.
+
+`crates/kakoune/kakoune` is a submodule with Kakoune's source (public domain). How it is embedded comes
+from [kakoune-wasm](https://github.com/Yukaii/codemirror-kakoune) (MIT, see
+`crates/kakoune/LICENSE-kakoune-wasm`).

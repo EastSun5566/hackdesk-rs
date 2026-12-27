@@ -2956,6 +2956,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hackdesk-kakoune"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "hackdesk-markdown"
 version = "0.1.0"
 dependencies = [
@@ -2972,6 +2979,7 @@ name = "hackdesk-modes"
 version = "0.1.0"
 dependencies = [
  "hackdesk-document",
+ "hackdesk-kakoune",
  "regex",
  "unicode-segmentation",
 ]
