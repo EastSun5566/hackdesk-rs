@@ -426,6 +426,36 @@ fn draws_kakoune() {
 }
 
 #[test]
+fn draws_helix() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[]);
+        update(&mut shots.cx, shots.window, |w, window, cx| w.run("set-editor-mode-helix", window, cx));
+        common::workbench::open_note(&mut shots.cx, shots.window, "Welcome");
+        shots.click((560., 124.), 1);
+        shots.cx.advance_clock(Duration::from_millis(200));
+        for (name, keys) in [
+            ("helix", "g g j"),
+            ("helix-word", "j g h e"),
+            ("helix-insert", "i"),
+            ("helix-pending", "escape g"),
+            ("helix-prompt", "escape : w"),
+            ("helix-search", "escape / w o"),
+            ("helix-message", "escape y"),
+            ("helix-error", ": z z enter"),
+            ("helix-commands", ":"),
+            ("helix-tab", "tab"),
+            ("helix-register", "escape \" a 3"),
+            ("helix-many", "escape escape % s o enter"),
+            ("helix-many-insert", "i"),
+        ] {
+            press(&mut shots.cx, shots.window, keys);
+            shots.save(&format!("37-{name}"), (1000., 890.));
+        }
+    }
+}
+
+#[test]
 fn draws_note_cards() {
     for mode in modes() {
         let home = tempfile::tempdir().unwrap();

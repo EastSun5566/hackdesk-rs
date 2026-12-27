@@ -9,5 +9,8 @@ publish = false
 [dependencies]
 hackdesk-document = { path = "../document" }
 hackdesk-kakoune = { path = "../kakoune" }
+# Helix's crates on crates.io are empty. These are under the MPL-2.0.
+helix-core = { git = "https://github.com/helix-editor/helix", rev = "ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4" }
+helix-stdx = { git = "https://github.com/helix-editor/helix", rev = "ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4" }
 regex = "1"
 unicode-segmentation = "1.14.0"

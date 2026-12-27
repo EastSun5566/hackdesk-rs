@@ -665,7 +665,7 @@ impl Vim {
             let missing = to_column.saturating_sub(long);
             let place =
                 if missing > 0 { end } else { (0..to_column).fold(line, |at, _| after(&doc.text, at)) };
-            changes.push((place..place, " ".repeat(missing) + &part));
+            changes.push((place..place, " ".repeat(missing) + part.as_str()));
             line = end + 1;
         }
         if !past.is_empty() {

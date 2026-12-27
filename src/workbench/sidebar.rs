@@ -355,7 +355,7 @@ impl Workbench {
             Some((text, at)) if now - at < Duration::from_millis(700) => text,
             _ => String::new(),
         };
-        let text = before + &typed.to_lowercase();
+        let text = before + typed.to_lowercase().as_str();
         let rows = self.rows();
         let at = rows.iter().position(|r| Item::of(r) == self.sidebar.cursor);
         // One letter starts after the cursor, so typing it again goes on; more letters keep the row.

@@ -43,11 +43,16 @@ impl Editor {
 
     /// What shows its source now.
     pub(super) fn active(&self) -> Active {
-        let selection = match &self.cell {
-            Some(_) => self.cursor_outside_tables()..self.cursor_outside_tables(),
-            None => self.doc.selection.clone(),
-        };
-        Active::new(selection, &self.line_ranges)
+        if self.cell.is_some() {
+            return Active::new(
+                self.cursor_outside_tables()..self.cursor_outside_tables(),
+                &self.line_ranges,
+            );
+        }
+        // A mode can have more selections than the document's.
+        let mut selections = self.mode_places();
+        selections.push(self.doc.selection.clone());
+        Active::many(selections, &self.line_ranges)
     }
 
     fn table_at(&self, line: usize) -> Option<&TableBlock> {

@@ -182,3 +182,84 @@ fn the_mouse_selects_in_kakoune() {
     press(&mut cx, window, "d");
     assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "one  three");
 }
+
+#[test]
+fn helix_types_at_all_its_cursors() {
+    let (mut cx, window) = in_mode(EditorMode::Helix, "a1\na2");
+    press(&mut cx, window, "% s a enter c b escape");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "b1\nb2");
+    press(&mut cx, window, "u ,");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "a1\na2");
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("NOR".into()));
+}
+
+#[test]
+fn every_cursor_shows_the_source_of_its_line() {
+    let (mut cx, window) = in_mode(EditorMode::Helix, "**a** x\n\n**a** x\n\n**a** y");
+    press(&mut cx, window, "g e % s x enter");
+    // The hidden stars take no room, so there the line ends earlier.
+    let ends = read(&mut cx, window, |e| [7, 16, 25].map(|at| e.caret_position(at).unwrap().0.x));
+    assert_eq!(ends[0], ends[1]);
+    assert!(ends[2] < ends[1]);
+}
+
+#[test]
+fn helix_leaves_typing_to_the_editor() {
+    let (mut cx, window) = in_mode(EditorMode::Helix, "- one\n\nx");
+    press(&mut cx, window, "shift-a enter t w o ( escape");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "- one\n- two()\n\nx");
+    // What the editor did is done again, the new item too.
+    press(&mut cx, window, ".");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "- one\n- two()\n- two()\n\nx");
+    press(&mut cx, window, "u u");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "- one\n\nx");
+}
+
+#[test]
+fn helix_asks_in_a_line_of_its_own() {
+    let (mut cx, window) = in_mode(EditorMode::Helix, "one 二 two");
+    press(&mut cx, window, "/ t w");
+    assert_eq!(read(&mut cx, window, |e| e.mode_line()), Some("search:tw".into()));
+    assert_eq!(read(&mut cx, window, |e| e.doc.selection.clone()), 8..10);
+    press(&mut cx, window, "escape : w r tab");
+    let panel = read(&mut cx, window, |e| e.mode_panel()).unwrap();
+    assert_eq!((panel.line.unwrap().text.as_str(), panel.menu.len()), ("write", 1));
+    press(&mut cx, window, "escape g");
+    let (title, help) = read(&mut cx, window, |e| e.mode_panel()).unwrap().help.unwrap();
+    assert!(title == "Goto" && help.contains("Goto last line"));
+}
+
+#[test]
+fn helix_takes_what_an_input_method_composes() {
+    use gpui::EntityInputHandler;
+    let (mut cx, window) = in_mode(EditorMode::Helix, "a1\na2");
+    press(&mut cx, window, "shift-c i");
+    cx.update(|cx| {
+        window
+            .update(cx, |editor, window, cx| {
+                editor.replace_and_mark_text_in_range(None, "ㄅ", None, window, cx);
+                editor.replace_text_in_range(None, "不", window, cx);
+            })
+            .unwrap();
+    });
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "不a1\n不a2");
+}
+
+#[test]
+fn the_mouse_selects_in_helix() {
+    let (mut cx, window) = in_mode(EditorMode::Helix, "one two three");
+    let (at, height) = read(&mut cx, window, |e| e.caret_position(5).unwrap());
+    click(&mut cx, window, (at.x.into(), f32::from(at.y + height / 2.)), MouseButton::Left, 2);
+    press(&mut cx, window, "d");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "one  three");
+}
+
+#[test]
+fn rows_and_tables_in_helix() {
+    let text = "a\n\n| x | y |\n| - | - |\n| 1 | 2 |\n\nb";
+    let (mut cx, window) = in_mode(EditorMode::Helix, text);
+    press(&mut cx, window, "j j");
+    assert_eq!(read(&mut cx, window, |e| e.doc.cursor()), text.len() - 2);
+    press(&mut cx, window, "k");
+    assert_eq!(read(&mut cx, window, |e| e.doc.cursor()), 2);
+}

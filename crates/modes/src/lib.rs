@@ -3,7 +3,9 @@
 //! A key is written as Vim writes it: `a`, `A`, `<Esc>`, `<CR>`, `<C-d>`, `<S-Tab>`. What a mode needs
 //! of the window, such as the rows on the screen, it asks a [`Screen`] for.
 
+pub mod helix;
 pub mod kakoune;
+mod keys;
 #[cfg(test)]
 mod test_window;
 pub mod text;
@@ -55,10 +57,14 @@ pub struct Prompt {
 pub struct Status {
     /// What it is in, such as `--INSERT--`.
     pub state: String,
+    /// The register for the next command.
+    pub register: String,
     /// What the last command did, and whether that is an error. It has a row of its own.
     pub message: Option<(String, bool)>,
     /// The keys of a command that is not finished.
     pub pending: String,
+    /// The line and the column of the cursor.
+    pub place: String,
     /// What went wrong, in place of the rest.
     pub error: Option<String>,
 }
@@ -71,6 +77,8 @@ pub struct Panel {
     /// What the line, or the word in the note, can become.
     pub menu: Vec<String>,
     pub selected: Option<usize>,
+    /// What the line would do.
+    pub about: Option<String>,
     /// Help: a title, and its lines as they are to be aligned.
     pub help: Option<(String, String)>,
 }

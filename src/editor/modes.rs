@@ -14,7 +14,9 @@ use gpui::{
     outline, point, prelude::*, px, relative, rgb, size,
 };
 use hackdesk_document::Document;
-use hackdesk_modes::{CursorShape, Line, Mode, Panel, Screen, kakoune::Kakoune, text, vim::Vim};
+use hackdesk_modes::{
+    CursorShape, Line, Mode, Panel, Screen, helix::Helix, kakoune::Kakoune, text, vim::Vim,
+};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -213,6 +215,7 @@ impl Editor {
         let mode: Option<Box<dyn Mode>> = match kind {
             EditorMode::Vim => Some(Box::new(Vim::default())),
             EditorMode::Kakoune => Some(Box::new(Kakoune::default())),
+            EditorMode::Helix => Some(Box::new(Helix::default())),
             _ => None,
         };
         let keys = mode.is_some().then(|| {
@@ -503,7 +506,7 @@ impl Editor {
     pub fn mode_line(&self) -> Option<String> {
         let mode = self.modes.mode.as_ref()?;
         if let Some(line) = mode.panel().line {
-            return Some(line.label + &line.text);
+            return Some(line.label + line.text.as_str());
         }
         let message = self.modes.message.as_ref().map(|(message, _)| message.clone());
         let message = message.or(mode.status().message.map(|(message, _)| message));
@@ -542,14 +545,19 @@ impl Editor {
                 None => div().child(SharedString::from(status.state)),
             };
             let row = || panel_row().px(px(16.)).justify_between();
-            let state = row().child(state).child(pending);
+            let has_place = !status.place.is_empty();
+            let register = (!status.register.is_empty()).then(|| SharedString::from(status.register));
+            let state = div().flex().gap(px(12.)).child(state).children(register);
+            let pending = div().when(has_place, |keys| keys.text_color(colors.text_default)).child(pending);
+            let place = has_place.then(|| SharedString::from(status.place));
+            let state = row().child(state).child(div().flex().gap(px(12.)).child(pending).children(place));
             let shown = mode.panel();
             let message = status.message.map(|(message, error)| {
                 row().when(error, |row| row.text_color(rgb(0xff0000))).child(SharedString::from(message))
             });
             let line = shown.line.map(|line| self.render_line(line, &colors)).or(message);
             let menu = (!shown.menu.is_empty()).then(|| {
-                let menu = render_menu(&shown.menu, shown.selected, &colors);
+                let menu = render_menu(&shown.menu, shown.selected, shown.about, &colors);
                 div().px(px(16.)).py(px(6.)).border_b_1().border_color(colors.border_subtle).child(menu)
             });
             return Some(panel.flex_col().items_stretch().children(menu).child(state).children(line));
@@ -648,26 +656,45 @@ impl Editor {
         Some(help)
     }
 
+    /// The places a mode is at besides the document's selection.
+    pub(super) fn mode_places(&self) -> Vec<std::ops::Range<usize>> {
+        let Some(mode) = &self.modes.mode else { return Vec::new() };
+        let cursors = mode.cursors(&self.doc).into_iter().map(|at| at..at);
+        cursors.chain(mode.blocks(&self.doc)).collect()
+    }
+
+    /// The parts a mode selected, if there are more than one.
+    fn mode_blocks(&self) -> Vec<std::ops::Range<usize>> {
+        self.modes.mode.as_ref().map(|mode| mode.blocks(&self.doc)).unwrap_or_default()
+    }
+
     /// The width of a block cursor where there is no character, and how strong cursors are. Both as in
     /// HackDesk, whose modes differ.
     fn cursor_look(&self) -> (Pixels, f32) {
-        if self.modes.kind == EditorMode::Vim { (px(4.), 0.55) } else { (px(8.4), 0.7) }
+        match self.modes.kind {
+            EditorMode::Vim => (px(4.), 0.55),
+            EditorMode::Helix => (px(8.4), 0.55),
+            _ => (px(8.4), 0.7),
+        }
     }
 
-    /// Draws a cursor that is over a character, and what else a mode marks.
-    pub(super) fn paint_mode(&self, layout: &Layout, focused: bool, colors: &Colors, window: &mut Window) {
-        let Some(mode) = self.modes.mode.as_ref().filter(|_| self.cell.is_none()) else { return };
+    /// Draws the cursors of a mode, `behind` the text or over it. Helix's are behind it.
+    pub(super) fn paint_mode(
+        &self,
+        layout: &Layout,
+        behind: bool,
+        focused: bool,
+        colors: &Colors,
+        window: &mut Window,
+    ) {
+        let now = self.cell.is_none() && behind == (self.modes.kind == EditorMode::Helix);
+        let Some(mode) = self.modes.mode.as_ref().filter(|_| now) else { return };
         let (at, shape) = mode.cursor(&self.doc);
         let strength = self.cursor_look().1;
+        // Helix draws them all alike.
+        let others = if self.modes.kind == EditorMode::Helix { strength } else { strength / 2. };
         for other in mode.cursors(&self.doc) {
-            self.paint_cursor(
-                layout,
-                other,
-                shape,
-                focused,
-                colors.primary_default.opacity(strength / 2.),
-                window,
-            );
+            self.paint_cursor(layout, other, shape, focused, colors.primary_default.opacity(others), window);
         }
         // A bar is drawn like the cursor without a mode.
         if shape != CursorShape::Bar {
@@ -704,7 +731,7 @@ impl Editor {
     /// Draws what a mode searched for and the parts of its selection, behind the text.
     pub(super) fn paint_mode_marks(&self, layout: &Layout, colors: &Colors, window: &mut Window) {
         let Some(mode) = &self.modes.mode else { return };
-        for block in mode.blocks(&self.doc) {
+        for block in self.mode_blocks() {
             for bounds in layout.spans(&block) {
                 window.paint_quad(fill(bounds, colors.selection()));
             }
@@ -724,8 +751,13 @@ fn panel_row() -> gpui::Div {
     div().h(px(31.)).flex().items_center()
 }
 
-/// What a line can become, in columns.
-fn render_menu(items: &[String], selected: Option<usize>, colors: &Colors) -> impl IntoElement + use<> {
+/// What a line can become, in columns, below what it would do.
+fn render_menu(
+    items: &[String],
+    selected: Option<usize>,
+    about: Option<String>,
+    colors: &Colors,
+) -> impl IntoElement + use<> {
     let longest = items.iter().map(|item| item.chars().count()).max().unwrap_or(0);
     // As many columns as fit in a narrow pane.
     let columns = (72 / (longest + 2)).clamp(1, 4);
@@ -746,6 +778,11 @@ fn render_menu(items: &[String], selected: Option<usize>, colors: &Colors) -> im
         .border_color(colors.border_default)
         .rounded(px(Theme::RADIUS))
         .overflow_hidden()
+        .children(about.map(|about| {
+            let lines = about.lines().map(|line| div().child(SharedString::from(line.to_owned())));
+            let about = div().w_full().px(px(8.)).py(px(2.)).text_color(colors.text_subtle);
+            about.border_b_1().border_color(colors.border_default).children(lines.collect::<Vec<_>>())
+        }))
         .children(cells)
 }
 

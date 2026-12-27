@@ -123,7 +123,7 @@ then do exactly what they do there. All of them are behind one trait, `Mode` in 
 |---|---|
 | Vim | Our own engine, `crates/modes/src/vim.rs`. Vim has none to embed, and Zed's `crates/vim` depends on its `editor` and `workspace` crates. |
 | Kakoune | Kakoune itself, `crates/kakoune`: its C++ source in a submodule at a fixed commit, with a patch of some 260 lines that opens its main loop and turns off its shell, socket and signals. A key usually takes less than 0.1 ms. |
-| Helix | Not yet. `helix-core` has the text, selections and motions and builds as a git dependency (the crates of that name on crates.io are empty). Its commands and key map are in `helix-term`, tied to its UI, so those will be ours. |
+| Helix | `helix-core`, a git dependency at a fixed commit (the crates of that name on crates.io are empty): text, selections, motions, text objects, surround and comments. Helix's commands and key map are in `helix-term`, tied to its terminal, so `crates/modes/src/helix/` has ours, which follow them. |
 | Emacs | Not yet. It needs only a small set of keys of our own. |
 
 ## Numbers

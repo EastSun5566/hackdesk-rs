@@ -171,7 +171,7 @@ fn pages_and_rows_move_the_cursor() {
     assert_eq!(shown(&mut cx, window), format!("lin|{}", &text[3..]));
 
     // A wrapped line has rows: Home goes to the row's start first, then to the line's.
-    let long = "  ".to_owned() + &"word ".repeat(80);
+    let long = "  ".to_owned() + "word ".repeat(80).as_str();
     let (mut cx, window) = common::open(&long, 300);
     common::press(&mut cx, window, "home");
     let at = shown(&mut cx, window).find('|').unwrap();

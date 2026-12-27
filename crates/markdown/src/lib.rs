@@ -100,25 +100,31 @@ pub struct CodeLine {
 /// Where the cursor is, for deciding what shows its source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Active {
-    pub selection: Range<usize>,
-    /// The lines of the selection's two ends.
-    pub lines: [usize; 2],
+    selections: Vec<Range<usize>>,
+    /// The lines of the selections' ends, in order.
+    lines: Vec<usize>,
 }
 
 impl Active {
     pub fn new(selection: Range<usize>, line_ranges: &[Range<usize>]) -> Self {
-        let line_of = |offset: usize| line_ranges.partition_point(|r| r.end < offset);
-        let lines = [line_of(selection.start), line_of(selection.end)];
-        Self { selection, lines }
+        Self::many(vec![selection], line_ranges)
     }
 
-    /// Whether an end of the selection is on one of `lines`.
+    pub fn many(selections: Vec<Range<usize>>, line_ranges: &[Range<usize>]) -> Self {
+        let line_of = |offset: usize| line_ranges.partition_point(|r| r.end < offset);
+        let mut lines: Vec<_> = selections.iter().flat_map(|s| [line_of(s.start), line_of(s.end)]).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        Self { selections, lines }
+    }
+
+    /// Whether an end of a selection is on one of `lines`.
     pub fn on(&self, lines: &Range<usize>) -> bool {
-        self.lines.iter().any(|n| lines.contains(n))
+        self.lines.get(self.lines.partition_point(|n| *n < lines.start)).is_some_and(|n| *n < lines.end)
     }
 
     fn touches(&self, range: &Range<usize>) -> bool {
-        self.selection.start <= range.end && range.start <= self.selection.end
+        self.selections.iter().any(|s| s.start <= range.end && range.start <= s.end)
     }
 }
 
@@ -129,7 +135,7 @@ impl LineInfo {
     pub fn shows_source(&self, n: usize, active: Option<&Active>) -> bool {
         let Some(active) = active else { return false };
         let within = |first: u32, last: u32| active.on(&(first as usize..last as usize + 1));
-        active.lines.contains(&n)
+        active.on(&(n..n + 1))
             || self.code.is_some_and(|c| within(c.first, c.last))
             || self.panel.is_some_and(|p| {
                 (p.kind == BlockKind::Alert || p.closer.is_some()) && within(p.first, p.last)

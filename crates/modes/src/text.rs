@@ -379,6 +379,17 @@ fn tag_object(text: &str, at: usize, inner: bool) -> Option<Range<usize>> {
     None
 }
 
+/// What differs between two texts: a range in the old one, and what is there now. It does not start
+/// after `cursor`: a typed `a` in `aaa` can only be found that way.
+pub(crate) fn difference<'a>(old: &str, new: &'a str, cursor: usize) -> (Range<usize>, &'a str) {
+    let same = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| -> usize {
+        a.zip(b).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
+    };
+    let start = same(&mut old.chars(), &mut new.chars()).min(cursor);
+    let end = same(&mut old[start..].chars().rev(), &mut new[start..].chars().rev());
+    (start..old.len() - end, &new[start..new.len() - end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

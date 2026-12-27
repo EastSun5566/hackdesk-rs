@@ -137,8 +137,10 @@ light and dark mode (`tests/parity.rs`).
   - Kakoune mode is Kakoune itself, so its keys do what they do in Kakoune, not in the JavaScript copy
     that HackDesk uses. For example, `w` selects up to the space before the next word. Shell commands
     and commands about files and buffers are off; `:w` saves the note.
+  - Helix mode follows Helix itself in the same way. Keys that need a syntax tree, a language server,
+    a shell, windows, buffers or pickers are not there, and `gw` has no labels.
   - Vim's `:s` has no `c` flag, and there are no `:map`, `:set`, `:marks` and `:registers`.
-  - Outside Kakoune mode there is one cursor, so find has no "select all matches", and no "Go to line".
+  - Outside Helix and Kakoune mode there is one cursor, so find has no "select all matches", and no "Go to line".
 - **Slides**
   - They are a web page made from HackDesk's own code (`web/slides`), in the system's web view. A web
     view lies above everything the app draws, so the slides hide while a menu, a dialog or the palette

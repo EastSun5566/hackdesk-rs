@@ -328,6 +328,12 @@ impl Lines {
     /// Draws the text with the boxes behind it and the lines under and through it. The caller draws
     /// the atoms.
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        self.paint_boxes(origin, window);
+        self.paint_text(origin, window, cx);
+    }
+
+    /// Draws only the boxes, such as the one behind inline code.
+    pub fn paint_boxes(&self, origin: Point<Pixels>, window: &mut Window) {
         for row in &self.rows {
             let baseline = origin.y + row.top + row.baseline;
             for piece in &row.pieces {
@@ -341,6 +347,13 @@ impl Lines {
                     boxed.paint(bounds, window);
                 }
             }
+        }
+    }
+
+    /// Draws all but the boxes.
+    pub fn paint_text(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        for row in &self.rows {
+            let baseline = origin.y + row.top + row.baseline;
             for piece in &row.pieces {
                 let face = &self.segments[piece.segment].face;
                 let shaped = match &piece.content {

@@ -183,6 +183,10 @@ impl Element for EditorElement {
         if focused && !in_cell {
             editor.paint_brackets(layout, colors, window);
         }
+        for shaped in in_view.iter().filter_map(|line| line.shaped.as_ref()) {
+            shaped.text.paint_boxes(shaped.origin, window);
+        }
+        editor.paint_mode(layout, true, focused, colors, window);
 
         let pointer = window.mouse_position();
         for line in &in_view {
@@ -199,7 +203,7 @@ impl Element for EditorElement {
                     let text = number.to_string();
                     atoms::text_at(text, font, *size, ink, TextAlign::Right, at, window, cx);
                 }
-                shaped.text.paint(shaped.origin, window, cx);
+                shaped.text.paint_text(shaped.origin, window, cx);
                 for atom in shaped.text.atoms(shaped.origin) {
                     let hovered = atom.bounds.contains(&pointer);
                     atoms::paint(&atom, &shaped.style, hovered, &theme, window, cx);
@@ -211,7 +215,7 @@ impl Element for EditorElement {
         }
 
         let editor = self.editor.read(cx);
-        editor.paint_mode(layout, focused, colors, window);
+        editor.paint_mode(layout, false, focused, colors, window);
         let bar = editor.drawn_cursor().1 == CursorShape::Bar;
         if focused
             && bar

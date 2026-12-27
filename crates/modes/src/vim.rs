@@ -271,10 +271,10 @@ impl Mode for Vim {
         let once = if self.once { "(C-O)" } else { "" };
         let recording = self.recording.as_ref().map(|(name, _)| format!("recording @{name}"));
         Status {
-            message: None,
             state: format!("--{state}{once}--"),
             pending: if self.typed.is_empty() { recording.unwrap_or_default() } else { self.typed.clone() },
             error: self.error.clone(),
+            ..Status::default()
         }
     }
 

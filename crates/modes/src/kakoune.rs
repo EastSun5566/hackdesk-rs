@@ -4,7 +4,9 @@
 //! Its selections include the characters at both ends. The document's selection ends after the last
 //! one, and is empty where Kakoune has just the character under the cursor.
 
-use crate::{CursorShape, Line, Mode, Panel, Screen, Status, text};
+use crate::keys::Key;
+use crate::text::{self, difference};
+use crate::{CursorShape, Line, Mode, Panel, Screen, Status};
 use hackdesk_document::Document;
 use hackdesk_kakoune::{Change, Place, Selection, Session, State};
 use regex::Regex;
@@ -97,70 +99,23 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// What differs between two texts: a range in the old one, and what is there now.
-fn difference<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
-    let same = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| -> usize {
-        a.zip(b).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
-    };
-    let start = same(&mut old.chars(), &mut new.chars());
-    let end = same(&mut old[start..].chars().rev(), &mut new[start..].chars().rev());
-    (start..old.len() - end, &new[start..new.len() - end])
-}
-
-/// A key as Kakoune writes it, from how Vim writes it.
+/// A key as Kakoune writes it.
 fn key_name(key: &str) -> String {
-    let Some(inner) = key.strip_prefix('<').and_then(|key| key.strip_suffix('>')) else {
-        return typed_keys(key);
+    let Some(Key { control, alt, shift, name }) = Key::parse(key) else { return typed_keys(key) };
+    let name = match name.as_str() {
+        "cr" => "ret",
+        "bs" => "backspace",
+        "<" => "lt",
+        ">" => "gt",
+        "-" => "minus",
+        "+" => "plus",
+        name => name,
     };
-    let mut name = inner;
-    let (mut control, mut alt, mut shift) = (false, false, false);
-    while let Some((modifier @ ("C" | "A" | "S"), rest)) = name.split_once('-').filter(|(_, r)| !r.is_empty())
-    {
-        match modifier {
-            "C" => control = true,
-            "A" => alt = true,
-            _ => shift = true,
-        }
-        name = rest;
-    }
-    let mut name = match name {
-        "Esc" => "esc".to_owned(),
-        "CR" => "ret".into(),
-        "BS" => "backspace".into(),
-        "Del" => "del".into(),
-        "Ins" => "ins".into(),
-        _ if name.chars().count() > 1 => name.to_lowercase(),
-        _ => name.to_owned(),
-    };
-    if name.chars().count() == 1 {
-        if shift {
-            name = shifted(&name);
-            shift = false;
-        }
-        name = match name.as_str() {
-            "<" => "lt".into(),
-            ">" => "gt".into(),
-            "-" => "minus".into(),
-            "+" => "plus".into(),
-            _ => name,
-        };
-    }
     let modifiers: String = [(control, "c-"), (alt, "a-"), (shift, "s-")]
         .into_iter()
         .filter_map(|(held, name)| held.then_some(name))
         .collect();
     format!("<{modifiers}{name}>")
-}
-
-/// The character on a key with Shift. With Alt held, the system does not say; it is taken for a US
-/// keyboard.
-fn shifted(key: &str) -> String {
-    const PLAIN: &str = "`1234567890-=[]\\;',./";
-    const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
-    match PLAIN.find(key) {
-        Some(at) => SHIFTED[at..at + 1].to_owned(),
-        None => key.to_uppercase(),
-    }
 }
 
 /// The keys that type `text`.
@@ -312,7 +267,7 @@ impl Mode for Kakoune {
         };
         let changed = self.text != doc.text;
         if changed {
-            let (range, new) = difference(&self.text, &doc.text);
+            let (range, new) = difference(&self.text, &doc.text, usize::MAX);
             let lines = Lines::new(&self.text);
             session.replace(lines.place(range.start)..lines.place(range.end), new);
             self.text.clone_from(&doc.text);
@@ -383,7 +338,7 @@ impl Mode for Kakoune {
         });
         let (menu, selected) = menu.clone().map_or_else(Default::default, |menu| (menu.items, menu.selected));
         let help = info.as_ref().map(|info| (info.title.clone(), info.lines.join("\n")));
-        Panel { line, menu, selected, help }
+        Panel { line, menu, selected, help, about: None }
     }
 
     fn status(&self) -> Status {
@@ -399,6 +354,7 @@ impl Mode for Kakoune {
             message: message.or_else(|| error.clone().map(|text| (text, true))),
             pending: if shown { info.into() } else { String::new() },
             error: None,
+            ..Status::default()
         }
     }
 
