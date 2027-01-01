@@ -52,7 +52,7 @@ impl Settings {
                 .unwrap_or(d.keyboard_navigation),
             workspace_navigation: workspace_navigation(o.get("workspaceNavigation"))
                 .unwrap_or(d.workspace_navigation),
-            ai: ai(o.get("ai")).unwrap_or(d.ai),
+            ai: ai(o.get("ai")),
             dictation: dictation(o.get("dictation")).unwrap_or(d.dictation),
             offline: offline(o.get("offline")).unwrap_or(d.offline),
             agent_bridge: agent_bridge(o.get("agentBridge")).unwrap_or(d.agent_bridge),
@@ -77,7 +77,7 @@ impl Settings {
             shortcuts: shortcuts(o.get("shortcuts"))?,
             keyboard_navigation: keyboard_navigation(o.get("keyboardNavigation"))?,
             workspace_navigation: workspace_navigation(o.get("workspaceNavigation"))?,
-            ai: ai(o.get("ai"))?,
+            ai: ai(o.get("ai")),
             dictation: dictation(o.get("dictation"))?,
             offline: offline(o.get("offline"))?,
             agent_bridge: agent_bridge(o.get("agentBridge"))?,
@@ -354,39 +354,30 @@ fn workspace_navigation(value: Option<&Value>) -> Result<WorkspaceNavigation, In
 
 // Features that are off until turned on
 
-fn ai(value: Option<&Value>) -> Result<Ai, Invalid> {
-    let o = section(value, "ai")?;
-    let providers = section(o.get("providers"), "providers")?;
+/// Each setting is read on its own: a damaged one must not reset the others, such as the switches of
+/// the providers.
+fn ai(value: Option<&Value>) -> Ai {
+    static EMPTY: std::sync::OnceLock<Object> = std::sync::OnceLock::new();
+    let o = value.and_then(Value::as_object).unwrap_or_else(|| EMPTY.get_or_init(Object::new));
     let d = Ai::default();
-    let default_provider = match o.get("defaultProvider") {
-        None | Some(Value::Null) => None,
-        some => Some(one_of(
-            some,
-            AiProvider::Codex,
-            &[("codex", AiProvider::Codex), ("claude", AiProvider::Claude)],
-        )?),
-    };
-    let custom_commands = match o.get("customCommands") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => ai_commands(items),
-        Some(_) => return Err(Invalid::expected("customCommands", "array")),
-    };
-    Ok(Ai {
-        providers: AiProviders {
-            codex: ai_provider(providers.get("codex"))?,
-            claude: ai_provider(providers.get("claude"))?,
-        },
-        default_provider,
-        selection_chip: boolean(o.get("selectionChip"), true, "selectionChip")?,
-        translate_language: string(
-            o.get("translateLanguage"),
-            Some(&d.translate_language),
-            true,
-            (1, 64),
-            "translateLanguage",
-        )?,
-        custom_commands,
-    })
+    let mut providers = AiProviders::default();
+    for provider in AiProvider::ALL {
+        let stored = o.get("providers").and_then(|all| all.get(provider.id()));
+        providers[provider] = ai_provider(stored).unwrap_or_default();
+    }
+    let default_provider = o.get("defaultProvider").and_then(Value::as_str);
+    let language = o.get("translateLanguage");
+    Ai {
+        providers,
+        default_provider: AiProvider::ALL.into_iter().find(|p| Some(p.id()) == default_provider),
+        selection_chip: o.get("selectionChip").and_then(Value::as_bool).unwrap_or(d.selection_chip),
+        translate_language: string(language, None, true, (1, MAX_AI_LANGUAGE), "translateLanguage")
+            .unwrap_or(d.translate_language),
+        custom_commands: o
+            .get("customCommands")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |items| ai_commands(items)),
+    }
 }
 
 fn ai_provider(value: Option<&Value>) -> Result<AiProviderSettings, Invalid> {
@@ -394,13 +385,12 @@ fn ai_provider(value: Option<&Value>) -> Result<AiProviderSettings, Invalid> {
     Ok(AiProviderSettings {
         enabled: boolean(o.get("enabled"), false, "enabled")?,
         model: nullable_string(o.get("model"), (1, 200), "model")?,
-        command_path: nullable_string(o.get("commandPath"), (1, 4096), "commandPath")?,
+        command_path: nullable_string(o.get("commandPath"), (1, MAX_AI_PATH), "commandPath")?,
         ignore_api_key: boolean(o.get("ignoreApiKey"), false, "ignoreApiKey")?,
     })
 }
 
-/// A damaged command is dropped alone: failing the list would reset the whole AI section, and
-/// with it the provider switches.
+/// Drops each damaged command, and keeps the others.
 fn ai_commands(items: &[Value]) -> Vec<AiCommand> {
     let mut commands: Vec<AiCommand> = Vec::new();
     for item in items {

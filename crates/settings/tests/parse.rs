@@ -91,17 +91,20 @@ fn dictation_is_off_until_turned_on() {
     );
 }
 
-// "keeps AI providers off unless turned on and drops a damaged AI section"
+// "have every provider off until one is turned on"
 #[test]
 fn ai_providers_are_off_unless_turned_on() {
     let d = Settings::default();
-    assert!(!d.ai.providers.codex.enabled && !d.ai.providers.claude.enabled);
+    assert_eq!((d.ai.enabled(), d.ai.preferred()), (vec![], None));
     let s = stored(json!({
         "title": "HackDesk",
-        "ai": { "providers": { "claude": { "enabled": true, "model": "haiku" } }, "defaultProvider": "claude" },
+        "ai": {
+            "providers": { "claude": { "enabled": true, "model": "haiku" }, "gemini": { "enabled": true } },
+            "defaultProvider": "gemini",
+        },
     }));
     assert_eq!(
-        s.ai.providers.claude,
+        s.ai.providers[AiProvider::Claude],
         AiProviderSettings {
             enabled: true,
             model: Some("haiku".into()),
@@ -109,12 +112,32 @@ fn ai_providers_are_off_unless_turned_on() {
             ignore_api_key: false
         }
     );
-    assert!(!s.ai.providers.codex.enabled);
-    assert_eq!(s.ai.default_provider, Some(AiProvider::Claude));
-    assert_eq!(
-        stored(json!({ "title": "HackDesk", "ai": { "defaultProvider": "gemini" } })).ai,
-        Ai::default()
-    );
+    assert_eq!(s.ai.enabled(), [AiProvider::Claude, AiProvider::Gemini]);
+    assert_eq!(s.ai.preferred(), Some(AiProvider::Gemini));
+    let mut off = s.ai.clone();
+    off.providers[AiProvider::Gemini].enabled = false;
+    assert_eq!(off.preferred(), Some(AiProvider::Claude), "the default is off");
+    // Written and read again, it is the same.
+    assert_eq!(Settings::parse(&s.to_json().unwrap()).unwrap().ai, s.ai);
+}
+
+// "read each setting on its own, so that a damaged one takes no other with it"
+#[test]
+fn a_damaged_ai_setting_takes_no_other_with_it() {
+    let ai = stored(json!({
+        "title": "HackDesk",
+        "ai": {
+            "providers": { "claude": { "enabled": true }, "codex": "damaged" },
+            "defaultProvider": "unknown",
+            "selectionChip": "yes",
+            "translateLanguage": "Japanese",
+            "customCommands": {},
+        },
+    }))
+    .ai;
+    let mut expected = Ai { translate_language: "Japanese".into(), ..Ai::default() };
+    expected.providers[AiProvider::Claude].enabled = true;
+    assert_eq!(ai, expected);
 }
 
 // "keeps saved AI commands and drops only a damaged one"
@@ -152,7 +175,10 @@ fn a_damaged_ai_command_is_dropped_alone() {
             delivery: AiDelivery::InsertBelow,
         }]
     );
-    assert!(s.ai.providers.claude.enabled, "a damaged command must not reset the provider switches");
+    assert!(
+        s.ai.providers[AiProvider::Claude].enabled,
+        "a damaged command must not reset the provider switches"
+    );
     assert!(Settings::parse(r#"{"title":"HackDesk"}"#).unwrap().ai.custom_commands.is_empty());
 }
 

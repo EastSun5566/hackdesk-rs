@@ -50,6 +50,30 @@
         "model": null,
         "commandPath": null,
         "ignoreApiKey": false
+      },
+      "opencode": {
+        "enabled": false,
+        "model": null,
+        "commandPath": null,
+        "ignoreApiKey": false
+      },
+      "gemini": {
+        "enabled": false,
+        "model": null,
+        "commandPath": null,
+        "ignoreApiKey": false
+      },
+      "copilot": {
+        "enabled": false,
+        "model": null,
+        "commandPath": null,
+        "ignoreApiKey": false
+      },
+      "apple": {
+        "enabled": false,
+        "model": null,
+        "commandPath": null,
+        "ignoreApiKey": false
       }
     },
     "defaultProvider": null,

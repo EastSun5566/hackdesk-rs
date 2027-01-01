@@ -7,8 +7,9 @@ use crate::accounts::HackmdAccounts;
 use crate::catalog::DEFAULT_APP_ICON;
 use crate::shortcut::{DEFAULT_QUICK_CAPTURE_PIN, DEFAULT_QUICK_CAPTURE_TOGGLE};
 use crate::vaults::LocalVaults;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
+use std::ops::{Index, IndexMut};
 
 pub const DEFAULT_TITLE: &str = "HackDesk";
 
@@ -219,17 +220,82 @@ impl Default for Ai {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// The command line tools HackDesk runs with the account the user signed in with on this computer,
+/// and `Apple`, the model in macOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AiProvider {
     Codex,
     Claude,
+    OpenCode,
+    Gemini,
+    Copilot,
+    Apple,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct AiProviders {
-    pub codex: AiProviderSettings,
-    pub claude: AiProviderSettings,
+impl AiProvider {
+    pub const ALL: [Self; 6] =
+        [Self::Codex, Self::Claude, Self::OpenCode, Self::Gemini, Self::Copilot, Self::Apple];
+
+    /// Its name in the settings file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Copilot => "copilot",
+            Self::Apple => "apple",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::OpenCode => "OpenCode",
+            Self::Gemini => "Gemini CLI",
+            Self::Copilot => "GitHub Copilot",
+            Self::Apple => "Apple Intelligence",
+        }
+    }
+}
+
+/// The settings of each provider: `providers[AiProvider::Claude]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AiProviders([AiProviderSettings; AiProvider::ALL.len()]);
+
+impl Index<AiProvider> for AiProviders {
+    type Output = AiProviderSettings;
+
+    fn index(&self, provider: AiProvider) -> &AiProviderSettings {
+        &self.0[provider as usize]
+    }
+}
+
+impl IndexMut<AiProvider> for AiProviders {
+    fn index_mut(&mut self, provider: AiProvider) -> &mut AiProviderSettings {
+        &mut self.0[provider as usize]
+    }
+}
+
+impl Serialize for AiProviders {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(AiProvider::ALL.map(|provider| (provider.id(), &self[provider])))
+    }
+}
+
+impl Ai {
+    /// The providers that are on.
+    pub fn enabled(&self) -> Vec<AiProvider> {
+        AiProvider::ALL.into_iter().filter(|p| self.providers[*p].enabled).collect()
+    }
+
+    /// The provider to use: the default if it is on, otherwise the first that is.
+    pub fn preferred(&self) -> Option<AiProvider> {
+        let enabled = self.enabled();
+        self.default_provider.filter(|p| enabled.contains(p)).or(enabled.first().copied())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -246,6 +312,8 @@ pub struct AiProviderSettings {
 pub const MAX_AI_COMMANDS: usize = 50;
 pub const MAX_AI_COMMAND_NAME: usize = 60;
 pub const MAX_AI_COMMAND_PROMPT: usize = 2_000;
+pub const MAX_AI_LANGUAGE: usize = 64;
+pub const MAX_AI_PATH: usize = 4_096;
 
 /// A prompt saved under a name, offered in the ⌘K menu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
