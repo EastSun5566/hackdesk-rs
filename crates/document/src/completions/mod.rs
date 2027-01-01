@@ -66,6 +66,10 @@ pub trait Host {
     fn user_name(&self) -> Option<String> {
         None
     }
+    /// The title of the note that is open.
+    fn note_title(&self) -> Option<String> {
+        None
+    }
     /// The title of the note a pasted address leads to, when the app knows it.
     fn title_for_url(&self, _url: &str) -> Option<String> {
         None

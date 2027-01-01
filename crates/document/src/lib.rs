@@ -15,6 +15,7 @@ pub mod images;
 mod lines;
 mod markup;
 mod paste;
+pub mod rewrite;
 pub mod search;
 
 pub use brackets::matching_bracket;

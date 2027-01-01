@@ -235,6 +235,53 @@ impl DisplayLine {
         }
     }
 
+    /// Shows `text` at source offset `at` although it is not in the source, and returns where it is
+    /// drawn. Its line breaks start new rows.
+    pub fn insert(&mut self, at: usize, text: &str) -> Range<usize> {
+        let (place, len) = (self.to_display(at), text.len());
+        let run = self.cut_run(place);
+        let new_row = Style { atom: Some(Atom::NewRow), ..Style::default() };
+        let rows = text.split_inclusive('\n').flat_map(|row| {
+            let words = row.trim_end_matches('\n').len();
+            [(words, Style::default()), (row.len() - words, new_row)]
+        });
+        self.runs.splice(run..run, rows.filter(|(len, _)| *len > 0));
+
+        // Source that is hidden or replaced stays in one piece, before the text.
+        let piece = self.pieces.iter().position(|p| at < p.source.end).unwrap_or(self.pieces.len());
+        let inside = self.pieces.get(piece).is_some_and(|p| p.source.start < at);
+        if inside && self.pieces[piece].kept {
+            let Piece { source, display, .. } = self.pieces[piece].clone();
+            self.pieces[piece] = Piece { source: at..source.end, display: place..display.end, kept: true };
+            let before = Piece { source: source.start..at, display: display.start..place, kept: true };
+            self.pieces.insert(piece, before);
+        }
+        let piece = piece + usize::from(inside);
+        for piece in &mut self.pieces[piece..] {
+            piece.display = piece.display.start + len..piece.display.end + len;
+        }
+        self.pieces.insert(piece, Piece { source: at..at, display: place..place + len, kept: false });
+        self.text.insert_str(place, text);
+        place..place + len
+    }
+
+    /// Makes a run start at `place`, and returns its index.
+    fn cut_run(&mut self, place: usize) -> usize {
+        let mut start = 0;
+        for i in 0..self.runs.len() {
+            let (len, style) = self.runs[i];
+            if place <= start {
+                return i;
+            }
+            if place < start + len {
+                self.runs.splice(i..=i, [(place - start, style), (start + len - place, style)]);
+                return i + 1;
+            }
+            start += len;
+        }
+        self.runs.len()
+    }
+
     /// The display offset where source offset `source` is drawn. Hidden source maps to the
     /// display position where it would have been.
     pub fn to_display(&self, source: usize) -> usize {
@@ -352,6 +399,26 @@ mod tests {
         assert_eq!(d.to_display(3), 2);
         // The end of the line maps to the end of the source.
         assert_eq!(d.to_source(d.text.len()), 12);
+    }
+
+    #[test]
+    fn text_that_is_not_in_the_source_can_be_shown() {
+        let mut d = line("a **bold** b", 0, false);
+        assert_eq!(d.insert(6, "ne\nw"), 4..8);
+        assert_eq!(d.text, "a bone\nwld b");
+        let runs: Vec<_> = d.runs.iter().map(|(len, s)| (*len, s.strong, s.atom)).collect();
+        let (bold, new_row) = ((2, true, None), (1, false, Some(Atom::NewRow)));
+        let words = (2, false, None);
+        assert_eq!(runs, [words, bold, (2, false, None), new_row, (1, false, None), bold, words]);
+        // A click on it is a click where it goes; the text after it is where it was in the source.
+        assert_eq!((d.to_source(5), d.to_source(9)), (6, 7));
+        assert_eq!((d.to_display(5), d.to_display(7), d.to_display(12)), (3, 9, 12));
+
+        assert_eq!(d.insert(12, "!"), 12..13);
+        assert_eq!(d.insert(0, "("), 0..1);
+        assert_eq!(d.text, "(a bone\nwld b!");
+        assert_eq!((d.to_display(0), d.to_display(7)), (1, 10));
+        assert_eq!(line("", 0, false).insert(0, "x"), 0..1);
     }
 
     #[test]

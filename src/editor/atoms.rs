@@ -120,6 +120,7 @@ pub(super) fn paint(
         }
         // `inline` draws these with the text.
         Atom::Math(_) | Atom::Icon(_) => {}
+        Atom::NewRow => {}
     }
 }
 

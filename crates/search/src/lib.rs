@@ -4,6 +4,7 @@
 //! Ported from HackDesk's `electron/src/main/note-index/` and the search helpers in `src/lib/`.
 
 pub mod book;
+pub mod command_score;
 pub mod front_matter;
 pub mod fuzzy;
 pub mod highlight;

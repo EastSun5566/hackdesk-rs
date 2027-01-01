@@ -241,6 +241,8 @@ pub enum Atom {
     Summary,
     /// The sign shown for `<br>`.
     LineBreak,
+    /// A line break in text that is not in the note: what follows starts a new row.
+    NewRow,
     /// The icon before a `[name=…]` or `[time=…]` tag's value.
     TagIcon(TagName),
     /// A formula; an index in [`Analysis::math`], or in a line's own
