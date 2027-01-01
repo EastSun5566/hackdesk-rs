@@ -936,6 +936,9 @@ fn an_opened_note_is_read_and_found_without_a_connection() {
     };
     assert_eq!(text(&mut cx, window), "# Plan\nzebra");
     assert_eq!(status(&mut cx), Status::Cached);
+    let cached = |w: &Workbench, _: &gpui::App| w.problem().map(|problem| problem.cached);
+    assert_eq!(read(&mut cx, window, cached), Some(true), "the sidebar says so");
+    assert!(notices(&mut cx, window).is_empty());
     assert_eq!(find(&mut cx, window, "zebra"), ["Plan"]);
     find(&mut cx, window, "");
 
@@ -945,6 +948,7 @@ fn an_opened_note_is_read_and_found_without_a_connection() {
     update(&mut cx, window, |w, _, cx| w.load_notes(cx));
     assert_eq!(text(&mut cx, window), "# Plan\ngiraffe");
     assert_eq!(status(&mut cx), Status::Saved);
+    assert_eq!(read(&mut cx, window, cached), None);
 }
 
 #[test]

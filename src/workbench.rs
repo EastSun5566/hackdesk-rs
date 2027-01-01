@@ -56,7 +56,7 @@ use crate::ai::Ai;
 use crate::dialog::{Dialog, DialogEvent};
 use crate::editor::{AiEvent, Editor, Embed};
 use crate::finder::{self, FinderResult};
-use crate::hackmd::{Account, Team, User, Workspace};
+use crate::hackmd::{Account, Fetched, Team, User, Workspace};
 use crate::keymap::{self, GoToWorkspace, Platform, Run};
 use crate::menu::Menu;
 use crate::palette::{Palette, PaletteEvent, Source, Target};
@@ -173,6 +173,10 @@ pub struct Workbench {
     slides_by_text: HashMap<String, bool>,
     /// Whether the notes of the HackMD workspace shown could not be read.
     not_loaded: bool,
+    /// Why the notes shown could not be read.
+    problem: Option<Problem>,
+    /// Why HackMD did not say who is signed in, or in which teams.
+    account_problem: Option<Problem>,
     pub desk: Desk,
     /// The desks of the workspaces not shown, by [`Self::scope`].
     other_desks: HashMap<String, Desk>,
@@ -236,6 +240,22 @@ pub struct Workbench {
     _quit: Subscription,
 }
 
+/// Something that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub says: String,
+    /// Whether a copy kept on this computer shows instead.
+    pub cached: bool,
+}
+
+impl Problem {
+    /// The problem of something read from HackMD, if it has one.
+    fn of<T>(read: &Fetched<T>) -> Option<Self> {
+        let says = read.error()?.to_string();
+        Some(Self { says, cached: read.data().is_some() })
+    }
+}
+
 struct OpenMenu {
     menu: Entity<Menu>,
     place: MenuPlace,
@@ -284,6 +304,8 @@ impl Workbench {
             tree: Tree::default(),
             slides_by_text: HashMap::new(),
             not_loaded: false,
+            problem: None,
+            account_problem: None,
             desk: Desk::default(),
             other_desks: HashMap::new(),
             sidebar: Default::default(),
@@ -435,11 +457,15 @@ impl Workbench {
     /// Reads the Local Vault folder again.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         self.snapshot = None;
+        let mut problem = None;
         if let Some(root) = &self.root {
             match self.vault.scan(root) {
                 Ok(snapshot) => self.snapshot = Some(snapshot),
-                Err(e) => self.error(format!("Cannot read the folder: {e}"), cx),
+                Err(e) => problem = Some(Problem { says: e.to_string(), cached: false }),
             }
+        }
+        if !self.workspace.is_hackmd() {
+            self.problem = problem;
         }
         self.show_snapshot(cx);
         if !self.workspace.is_hackmd() {

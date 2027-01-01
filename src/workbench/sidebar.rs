@@ -497,6 +497,7 @@ impl Workbench {
             .child(self.render_sidebar_title(window, cx))
             .child(self.render_sidebar_header(window, cx))
             .children(self.render_connect(cx))
+            .children(self.render_problems(cx))
             .child(content)
             .children(self.render_panel_rows(cx))
             .child(self.render_footer(window, cx))

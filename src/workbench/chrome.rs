@@ -229,15 +229,27 @@ impl Workbench {
     pub(super) fn render_footer(&self, _: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.colors().clone();
         let menu = self.menu.as_ref().filter(|m| m.place == MenuPlace::Account);
-        let name = match (&self.user, &self.account) {
-            (Some(user), _) => user.name.clone(),
-            (None, Some(_)) if self.account_task.is_some() => "Connecting…".into(),
-            (None, Some(_)) => "HackMD".into(),
-            (None, None) => "Not signed in".into(),
+        let name = match &self.user {
+            Some(user) => user.name.clone(),
+            None => "Not signed in".into(),
         };
         let avatar = match &self.user {
             Some(user) => self.user_avatar(user).show(20., cx).into_any_element(),
             None => ui::icon(Icon::UserRound, 16, colors.text_subtle).into_any_element(),
+        };
+        let end = match &self.account_problem {
+            Some(problem) => {
+                let ink = if problem.cached { colors.primary_default } else { colors.destructive_default };
+                ui::icon(Icon::CircleAlert, 14, ink).into_any_element()
+            }
+            None if self.user.is_none() && self.account_task.is_some() => div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(colors.text_subtle)
+                .opacity(0.7)
+                .into_any_element(),
+            None => ui::icon(Icon::ChevronsUpDown, 14, colors.text_subtle).into_any_element(),
         };
         let account = div()
             .id("account")
@@ -253,7 +265,7 @@ impl Workbench {
             .hover(move |d| d.bg(colors.element_bg_hover))
             .child(avatar)
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
-            .child(ui::icon(Icon::ChevronsUpDown, 14, colors.text_subtle))
+            .child(end)
             .on_click(cx.listener(|this, _, window, cx| this.open_account_menu(window, cx)));
         let settings = ui::icon_button("settings", Icon::Settings2, 32., 16, true, cx)
             .tooltip(ui::tooltip("Settings", self.keys("open-settings", cx).map(Into::into)))

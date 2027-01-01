@@ -14,8 +14,8 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::tree::{Sort, TagOrder};
 use crate::ui::{self, ButtonKind};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Context, FontWeight, SharedString, Stateful, Window, div,
-    prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, App, Context, Div, FontWeight, HighlightStyle, SharedString,
+    Stateful, StyledText, Window, div, prelude::*, px, relative,
 };
 use std::time::Duration;
 
@@ -353,6 +353,77 @@ impl Workbench {
             .child(div().min_w_0().truncate().child("Configure HackMD API Token"))
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Hackmd, window, cx)));
         Some(button.into_any_element())
+    }
+
+    /// What could not be read, above the notes.
+    pub(super) fn render_problems(&self, cx: &App) -> Option<Div> {
+        let colors = cx.colors();
+        let notice = |ink, says: String| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .line_height(px(20.))
+                .child(ui::icon(Icon::CircleAlert, 16, ink).flex_none().mt(px(2.)))
+                .child(div().flex_1().min_w_0().child(says))
+        };
+        let problem = self.problem.as_ref().map(|problem| {
+            let (ink, fill, says) = match problem.cached {
+                true => {
+                    (colors.primary_default, colors.primary_soft, format!("Cached data. {}", problem.says))
+                }
+                false => (colors.destructive_default, colors.destructive_soft, problem.says.clone()),
+            };
+            notice(ink, says).px(px(10.)).py(px(8.)).rounded(px(Theme::RADIUS_SMALL)).bg(fill).text_color(ink)
+        });
+        let skipped = match (&self.workspace, &self.snapshot) {
+            (Workspace::Local, Some(snapshot)) => &snapshot.skipped_files[..],
+            _ => &[],
+        };
+        let skipped = (!skipped.is_empty()).then(|| {
+            let says = match skipped.len() {
+                1 => "1 file was not loaded.".to_owned(),
+                count => format!("{count} files were not loaded."),
+            };
+            let files = skipped.iter().map(|file| {
+                let text = format!("{} — {}", file.relative_path, file.reason);
+                let path = HighlightStyle { color: Some(colors.text_default), ..Default::default() };
+                StyledText::new(text).with_highlights([(0..file.relative_path.len(), path)])
+            });
+            let files = div()
+                .id("files-not-loaded")
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .mt(px(4.))
+                .max_h(px(96.))
+                .overflow_y_scroll()
+                .pl(px(24.))
+                .text_size(cx.theme().xs())
+                .line_height(px(16.))
+                .text_color(colors.text_subtle)
+                .children(files.map(|file| div().flex_none().child(file)));
+            div()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(Theme::RADIUS))
+                .bg(colors.warning_soft)
+                .child(notice(colors.warning_default, says))
+                .child(files)
+        });
+        let shown = problem.is_some() || skipped.is_some();
+        shown.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(4.))
+                .mt(px(-8.))
+                .px(px(8.))
+                .pb(px(16.))
+                .children(problem)
+                .children(skipped)
+        })
     }
 
     /// What stands in the list's place when it has no notes.

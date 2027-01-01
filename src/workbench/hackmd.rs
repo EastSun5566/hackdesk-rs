@@ -13,7 +13,7 @@
 //! Changes to notes and folders other than their text are in `hackmd_notes`.
 
 use super::documents::{Document, Saved, Sync, Version};
-use super::{ToastKind, Workbench};
+use super::{Problem, ToastKind, Workbench};
 use crate::dialog::Dialog;
 use crate::hackmd::{Account, CreateNote, Fetched, UpdateNote, Workspace};
 use crate::tree::Tree;
@@ -32,6 +32,7 @@ impl Workbench {
         self.account = account;
         self.user = None;
         self.teams.clear();
+        self.account_problem = None;
         let Some(service) = self.account.as_ref().map(|a| a.service.clone()) else {
             self.account_task = None;
             return cx.notify();
@@ -40,9 +41,7 @@ impl Workbench {
             let user = service.current_user().await;
             let teams = service.teams().await;
             this.update(cx, |this, cx| {
-                if let Some(error) = user.error().or(teams.error()) {
-                    this.error(format!("Cannot reach HackMD: {error}"), cx);
-                }
+                this.account_problem = Problem::of(&user).or(Problem::of(&teams));
                 this.user = user.into_data();
                 this.teams = teams.into_data().unwrap_or_default();
                 this.load_pictures(this.user.iter().filter_map(|u| u.photo.clone()).collect(), cx);
@@ -82,6 +81,11 @@ impl Workbench {
         self.account_task.is_some() || self.loading.is_some()
     }
 
+    /// Why the notes shown could not be read, if so.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.problem.as_ref()
+    }
+
     /// Shows another workspace. The one shown before keeps its tabs for when it is shown again.
     pub fn switch_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
         if workspace == self.workspace {
@@ -89,6 +93,7 @@ impl Workbench {
         }
         self.change_scope(|this| this.workspace = workspace, cx);
         self.loading = None;
+        self.problem = None;
         match self.workspace {
             Workspace::Local => self.rescan(cx),
             _ => self.load_notes(cx),
@@ -106,14 +111,13 @@ impl Workbench {
         self.loading = Some(cx.spawn(async move |this, cx| {
             let team = team.as_deref();
             let notes = service.notes(team).await;
-            let folders = service.folders(team).await.into_data().unwrap_or_default();
+            let folders = service.folders(team).await;
             let order = service.folder_order(team).await.into_data().unwrap_or_default();
             this.update(cx, |this, cx| {
                 if this.scope() == scope {
                     this.loading = None;
-                    if let Some(error) = notes.error() {
-                        this.error(format!("Cannot read the notes: {error}"), cx);
-                    }
+                    this.problem = Problem::of(&notes).or(Problem::of(&folders));
+                    let folders = folders.into_data().unwrap_or_default();
                     let online = notes.error().is_none();
                     let notes = notes.into_data();
                     this.not_loaded = notes.is_none();

@@ -629,10 +629,16 @@ struct FakeHackmd {
     /// Whether it has more folders than one, a history and a trash.
     full: bool,
     deleted: Arc<Mutex<Vec<String>>>,
+    /// Whether it does not know the token.
+    refuses: bool,
 }
 
 impl Transport for FakeHackmd {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
+        if self.refuses {
+            let body = json!({"error": "Invalid token"}).to_string().into_bytes();
+            return Box::pin(ready(Ok(Response { status: 401, body, ..Default::default() })));
+        }
         let path = request.url.strip_prefix("https://api.hackmd.io/v1").unwrap();
         let path = path.split('?').next().unwrap();
         let in_team = path.strip_prefix("/teams/").and_then(|path| path.split_once('/'));
@@ -782,6 +788,27 @@ fn hackmd_offline() {
         shots.press("escape escape cmd-,");
         shots.scroll((720., 600.), -3000.);
         shots.save("42-settings", AWAY);
+    }
+}
+
+/// What could not be read: files that are too big, and HackMD.
+#[test]
+fn unreadable_notes() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let folder = home.path().join("Studio notes");
+        for name in ["Ideas/Big one.md", "Big two.md"] {
+            std::fs::write(folder.join(name), vec![b'x'; 10 * 1024 * 1024 + 1]).unwrap();
+        }
+        let fake = FakeHackmd { refuses: true, ..Default::default() };
+        let account = Account::new(Arc::new(fake), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        update(&mut shots.cx, shots.window, |w, _, cx| w.rescan(cx));
+        shots.save("43-skipped", AWAY);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+        shots.save("43-no-access", AWAY);
     }
 }
 
