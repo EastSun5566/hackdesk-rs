@@ -87,6 +87,7 @@ const AVAILABLE: &[&str] = &[
     "set-editor-mode-kakoune",
     "open-quick-open",
     "toggle-navigator",
+    "toggle-hack-mode",
     "toggle-inspector",
     "toggle-key-hints",
     "refresh",
@@ -163,12 +164,12 @@ impl Workbench {
             recently_closed_tab_count: tabs.recently_closed().len(),
             pane_count: tabs.panes().len(),
             pane_zoomed: tabs.zoomed().is_some(),
+            hack_mode: self.hack_mode,
             inspector_collapsed: !self.details_open(),
             book_open: self.book().is_some(),
             book_contents_hidden: self.book().is_some_and(|book| book.hidden),
             has_local_vault: self.root.is_some(),
             key_hints_visible: self.keyboard_navigation().key_hints_visible,
-            ..Default::default()
         }
     }
 
@@ -289,10 +290,20 @@ impl Workbench {
             "set-editor-mode-kakoune" => self.use_editor_mode(EditorMode::Kakoune, cx),
             "open-quick-open" => self.open_palette(Mode::QuickOpen, window, cx),
             "hackdesk.palette.show" => self.open_palette(Mode::Commands, window, cx),
+            "toggle-navigator" if self.hack_mode => self.show_sidebar(),
             "toggle-navigator" => {
                 self.sidebar.collapsed = !self.sidebar.collapsed;
                 if self.sidebar.collapsed && !self.editor_is_focused(window, cx) {
                     self.focus_content(window, cx);
+                }
+            }
+            "toggle-hack-mode" => {
+                self.hack_mode = !self.hack_mode;
+                if self.hack_mode {
+                    self.say_how_to_undo(id, "Hack Mode", "leave", cx);
+                    if !self.editor_is_focused(window, cx) {
+                        self.focus_content(window, cx);
+                    }
                 }
             }
             "toggle-inspector" => {
@@ -329,7 +340,7 @@ impl Workbench {
             }
             "focus-workspace" => self.open_switcher(window, cx),
             "focus-navigator" => {
-                self.sidebar.collapsed = false;
+                self.show_sidebar();
                 self.sidebar.leave_search();
                 self.sidebar.take_keyboard(true);
                 window.focus(&self.focus_handle, cx);
@@ -368,6 +379,9 @@ impl Workbench {
             }
             "toggle-pane-zoom" => {
                 self.desk.tabs.toggle_zoom(None);
+                if self.desk.tabs.zoomed().is_some() {
+                    self.say_how_to_undo(id, "Pane zoomed", "restore", cx);
+                }
                 self.settle(cx);
             }
             "equalize-panes" => {
@@ -470,15 +484,29 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Says what the window shows now, and which keys bring the rest back.
+    fn say_how_to_undo(&mut self, id: &str, what: &str, undo: &str, cx: &mut Context<Self>) {
+        let text = match self.keys(id, cx) {
+            Some(keys) => format!("{what} · Press {keys} to {undo}"),
+            None => what.to_owned(),
+        };
+        self.notice(ToastKind::Info, text, cx);
+    }
+
     fn focus_region(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let mut regions = Vec::new();
-        if !self.sidebar.collapsed {
-            regions.push(self.focus_handle.clone());
+        if !self.hack_mode {
+            if !self.sidebar.collapsed {
+                regions.push(self.focus_handle.clone());
+            }
+            regions.push(self.tabs_focus.clone());
         }
-        regions.push(self.tabs_focus.clone());
         regions.extend(self.content_focus(cx));
         let pane = self.desk.tabs.active_pane().id;
         regions.extend(self.details.get(&pane).map(|d| d.focus.clone()));
+        if regions.is_empty() {
+            return;
+        }
         let at = regions.iter().position(|r| r.is_focused(window)).unwrap_or(0);
         let next = (at as isize + step).rem_euclid(regions.len() as isize) as usize;
         self.sidebar.take_keyboard(regions[next] == self.focus_handle);

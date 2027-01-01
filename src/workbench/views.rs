@@ -133,10 +133,12 @@ impl Workbench {
             || self.dialog.is_some()
             || self.note_dialog.is_some()
             || cx.has_active_drag();
+        let active = Some(self.desk.tabs.active_pane().id);
         for pane in self.desk.tabs.panes() {
             let Some(tab) = pane.active.and_then(|id| self.desk.tabs.tab(id)) else { continue };
             let Some(slides) = self.desk.slides(tab).cloned() else { continue };
-            let zoomed_away = self.desk.tabs.zoomed().is_some_and(|zoomed| zoomed != pane.id);
+            let alone = self.desk.tabs.zoomed().or(active.filter(|_| self.hack_mode));
+            let zoomed_away = alone.is_some_and(|alone| alone != pane.id);
             let inset = if self.details.contains_key(&pane.id) { super::details::SPACE } else { 0. };
             slides.update(cx, |slides, cx| slides.set_covered(covered || zoomed_away, px(inset), cx));
         }

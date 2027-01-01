@@ -97,7 +97,7 @@ impl Workbench {
     }
 
     pub(super) fn open_view_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = false;
+        self.show_sidebar();
         let entries = self.view_options(cx);
         self.open_menu(MenuPlace::ViewOptions, entries, window, cx);
         if let Some(menu) = &self.menu {

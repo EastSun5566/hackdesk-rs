@@ -74,7 +74,7 @@ impl Workbench {
 
     /// Opens the history or the trash in the sidebar.
     pub(super) fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = false;
+        self.show_sidebar();
         self.sidebar.panel = Some(panel);
         self.sidebar.card = None;
         self.refresh_panel(cx);

@@ -343,7 +343,7 @@ impl Workbench {
         for group in [
             &["new-note", "new-tab", "save-note", "close-tab"][..],
             &["open-quick-open", "hackdesk.palette.show"],
-            &["toggle-navigator", "toggle-key-hints", "toggle-theme"],
+            &["toggle-navigator", "toggle-hack-mode", "toggle-key-hints", "toggle-theme"],
             &["change-local-vault", "open-settings"],
         ] {
             entries.extend(group.iter().map(|id| self.command_item(id, None, cx)));

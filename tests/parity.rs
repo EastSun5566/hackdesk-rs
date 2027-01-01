@@ -245,6 +245,8 @@ fn walk(mode: &'static str) {
     shots.save("15-split", AWAY);
     shots.press("cmd-j");
     shots.save("16-leader", AWAY);
+    shots.press("escape cmd-.");
+    shots.save("39-hack-mode", AWAY);
 }
 
 /// Several rows at once, dragged rows, and files from another app.

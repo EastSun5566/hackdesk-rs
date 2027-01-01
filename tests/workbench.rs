@@ -377,3 +377,47 @@ fn a_note_marked_as_slides_has_their_icon_once_it_was_open() {
     update(&mut cx, window, |w, _, cx| w.rescan(cx));
     assert_eq!(kind(&mut cx), NoteKind::Slides);
 }
+
+// ui-regressions.spec.ts: "Hack Mode leaves only the active note, centered, until the same key is pressed
+// again"
+#[test]
+fn hack_mode_leaves_the_active_note_alone_until_the_same_key() {
+    const MAC: bool = cfg!(target_os = "macos");
+    let hack = if MAC { "cmd-." } else { "ctrl-." };
+    let sidebar = if MAC { "cmd-b" } else { "ctrl-b" };
+    let (_dir, mut cx, window) = empty();
+    open_note(&mut cx, window, "Plan");
+    let on = |cx: &mut _| read(cx, window, |w, _| w.in_hack_mode());
+    press(&mut cx, window, hack);
+    assert!(on(&mut cx));
+    let keys = if MAC { "⌘." } else { "Ctrl+." };
+    assert_eq!(notices(&mut cx, window), [format!("Hack Mode · Press {keys} to leave")]);
+    // The note has the keyboard, and keeps Escape.
+    press(&mut cx, window, "escape x");
+    assert!(on(&mut cx) && is_dirty(&mut cx, window));
+    press(&mut cx, window, "f6");
+    press(&mut cx, window, if MAC { "cmd-s" } else { "ctrl-s" });
+    press(&mut cx, window, hack);
+    assert!(!on(&mut cx));
+
+    // What needs the sidebar leaves it, with the sidebar shown.
+    press(&mut cx, window, hack);
+    press(&mut cx, window, sidebar);
+    assert!(!on(&mut cx) && read(&mut cx, window, |w, _| w.shows_sidebar()));
+    press(&mut cx, window, hack);
+    update(&mut cx, window, |w, window, cx| w.run("search-notes", window, cx));
+    assert!(!on(&mut cx) && read(&mut cx, window, |w, _| w.shows_sidebar()));
+
+    // It is there without a note too, and can be left.
+    close_tabs(&mut cx, window);
+    press(&mut cx, window, hack);
+    assert!(on(&mut cx));
+    press(&mut cx, window, hack);
+    assert!(!on(&mut cx));
+    // So does a hidden sidebar leave the keys working.
+    update(&mut cx, window, |w, window, cx| w.run("focus-navigator", window, cx));
+    for shown in [false, true] {
+        press(&mut cx, window, sidebar);
+        assert_eq!(read(&mut cx, window, |w, _| w.shows_sidebar()), shown);
+    }
+}

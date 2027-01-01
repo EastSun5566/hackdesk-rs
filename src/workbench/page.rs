@@ -52,7 +52,7 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.render_header(pane, &tab, window, cx))
+            .children((!self.hack_mode).then(|| self.render_header(pane, &tab, window, cx)))
             .children(book_note)
             .children(self.render_conflict(&tab, cx))
             .child(

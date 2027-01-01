@@ -201,11 +201,17 @@ impl Workbench {
         self.desk.open_folders.extend(path);
     }
 
+    /// Shows the sidebar, which Hack Mode hides too.
+    pub(super) fn show_sidebar(&mut self) {
+        self.sidebar.collapsed = false;
+        self.hack_mode = false;
+    }
+
     /// Opens and selects a folder, with the keyboard in the tree: from Quick Open or a breadcrumb.
     pub(super) fn show_folder(&mut self, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_folder(folder);
         self.desk.selected_folder = folder.map(str::to_owned);
-        self.sidebar.collapsed = false;
+        self.show_sidebar();
         self.sidebar.leave_search();
         self.move_cursor(folder.map_or(Item::Root, |id| Item::Folder(id.to_owned())), cx);
         window.focus(&self.focus_handle, cx);
@@ -426,7 +432,7 @@ impl Workbench {
     // Searching.
 
     pub(super) fn search_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = false;
+        self.show_sidebar();
         self.sidebar.searching = true;
         window.focus(&gpui::Focusable::focus_handle(self.finder.read(cx), cx), cx);
         cx.notify();

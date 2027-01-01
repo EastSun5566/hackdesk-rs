@@ -252,7 +252,10 @@ impl Workbench {
         if !cx.has_active_drag() {
             self.drop_target = None;
         }
-        let layout = match self.desk.tabs.zoomed() {
+        // Hack Mode leaves one pane, up to the window's edges.
+        let hack_mode = self.hack_mode;
+        let alone = self.desk.tabs.zoomed().or_else(|| hack_mode.then(|| self.desk.tabs.active_pane().id));
+        let layout = match alone {
             Some(pane) => Node::Pane { pane },
             None => self.desk.tabs.layout().clone(),
         };
@@ -267,8 +270,7 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .h_full()
-            .pr(px(GAP))
-            .when(self.sidebar.collapsed, |d| d.pl(px(GAP)))
+            .when(!hack_mode, |d| d.pr(px(GAP)).when(self.sidebar.collapsed, |d| d.pl(px(GAP))))
             .on_drag_move::<DraggedTab>(cx.listener(|this, e: &DragMoveEvent<DraggedTab>, _, cx| {
                 this.drag_over_panes(e.bounds, e.event.position, cx)
             }))
@@ -378,7 +380,11 @@ impl Workbench {
         let colors = cx.colors().clone();
         let split = self.desk.tabs.panes().len() > 1;
         let active = self.desk.tabs.active_pane().id == pane;
-        let bar = self.render_tab_bar(pane, top, window, cx);
+        let hack_mode = self.hack_mode;
+        let bar = match hack_mode {
+            true => self.render_blank_bar(window, cx),
+            false => self.render_tab_bar(pane, top, window, cx),
+        };
         let page = self.render_page(pane, window, cx);
         let dropped = match self.drop_target {
             Some(Drop::Beside { pane: over, direction }) if over == pane => {
@@ -387,7 +393,11 @@ impl Workbench {
             Some(Drop::Pane { pane: over, over: None }) if over == pane => Some(preview(None, 1., cx)),
             _ => None,
         };
-        let border = if split && active { colors.primary_default.opacity(0.5) } else { colors.border_subtle };
+        let border = match split && active {
+            _ if hack_mode => gpui::transparent_black(),
+            true => colors.primary_default.opacity(0.5),
+            false => colors.border_subtle,
+        };
         let card = div()
             .id(("card", pane.0 as usize))
             .relative()
@@ -398,7 +408,7 @@ impl Workbench {
             .bg(colors.background_default)
             .border_1()
             .border_color(border)
-            .rounded(px(Theme::RADIUS_LARGE))
+            .when(!hack_mode, |d| d.rounded(px(Theme::RADIUS_LARGE)))
             .on_drag_move::<DraggedTab>(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
                 this.drag_over_pane(pane, e.bounds, e.event.position, cx)
             }))
@@ -419,6 +429,24 @@ impl Workbench {
             .child(page)
             .children(dropped);
         div().flex().flex_col().size_full().child(bar).child(card).into_any_element()
+    }
+
+    /// What Hack Mode leaves of the tabs: a strip that still drags the window, with its own buttons. It
+    /// has the keyboard while no note does.
+    fn render_blank_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let bar = div()
+            .id("blank-bar")
+            .key_context("Tabs")
+            .track_focus(&self.tabs_focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .h(px(40.))
+            .w_full()
+            .bg(cx.colors().background_default)
+            .children(self.render_window_controls(window, cx));
+        self.title_area(bar, cx).into_any_element()
     }
 
     /// A pane's tabs, and what to do with the pane.

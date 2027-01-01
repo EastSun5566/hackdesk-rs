@@ -133,6 +133,8 @@ enum MenuPlace {
 }
 
 pub struct Workbench {
+    /// Shows the active note alone. It is not saved: a window always opens as usual.
+    hack_mode: bool,
     /// The sidebar's tree, which has the keyboard when nothing else does.
     focus_handle: FocusHandle,
     /// The tab bars.
@@ -296,6 +298,7 @@ impl Workbench {
             finder_results: Vec::new(),
             finder_selected: 0,
             trash: notes::system_trash(),
+            hack_mode: false,
             file_clipboard: Rc::new(files::SystemClipboard::default()),
             account: None,
             user: None,
@@ -662,6 +665,14 @@ impl Workbench {
         cx.notify();
     }
 
+    pub fn in_hack_mode(&self) -> bool {
+        self.hack_mode
+    }
+
+    pub fn shows_sidebar(&self) -> bool {
+        !self.sidebar.collapsed && !self.hack_mode
+    }
+
     /// The notifications shown, oldest first.
     pub fn notices(&self) -> Vec<&str> {
         self.toasts.iter().map(|t| t.text.as_str()).collect()
@@ -1007,7 +1018,9 @@ impl Workbench {
                 self.awaited = Some(tab.id);
                 window.focus(&self.tabs_focus, cx);
             }
-            _ => window.focus(&self.focus_handle, cx),
+            _ if self.shows_sidebar() => window.focus(&self.focus_handle, cx),
+            // What is not drawn gets no keys.
+            _ => window.focus(&self.tabs_focus, cx),
         }
     }
 
@@ -1082,7 +1095,8 @@ impl Render for Workbench {
         self.follow_book(cx);
         self.uncover_slides(cx);
         let colors = cx.colors().clone();
-        let sidebar = (!self.sidebar.collapsed).then(|| self.render_sidebar(window, cx));
+        let hack_mode = self.hack_mode;
+        let sidebar = (!self.sidebar.collapsed && !hack_mode).then(|| self.render_sidebar(window, cx));
         div()
             .id("workbench")
             .key_context("Workbench")
@@ -1124,7 +1138,7 @@ impl Render for Workbench {
                     .children(sidebar)
                     .child(self.render_panes(window, cx)),
             )
-            .children(self.preferences.status_line.then(|| self.render_key_hints(window, cx)))
+            .children((self.preferences.status_line && !hack_mode).then(|| self.render_key_hints(window, cx)))
             .children(self.render_floating_menu())
             .children(self.render_leader(cx))
             .when_some(self.palette().cloned(), |d, palette| {

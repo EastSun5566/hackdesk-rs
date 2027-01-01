@@ -87,7 +87,7 @@ impl Workbench {
             return self.focus_content(window, cx);
         }
         self.close_popups();
-        self.sidebar.collapsed = false;
+        self.show_sidebar();
         self.sidebar.leave_search();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
