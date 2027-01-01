@@ -98,6 +98,7 @@ const AVAILABLE: &[&str] = &[
     "navigate-forward",
     "change-local-vault",
     "reveal-vault-in-finder",
+    "clear-offline-copies",
     "focus-workspace",
     "focus-navigator",
     "focus-editor",
@@ -340,6 +341,7 @@ impl Workbench {
                     cx.reveal_path(root);
                 }
             }
+            "clear-offline-copies" => self.ask_to_clear_copies(window, cx),
             "focus-workspace" => self.open_switcher(window, cx),
             "focus-navigator" => {
                 self.show_sidebar();

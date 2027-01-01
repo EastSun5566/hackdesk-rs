@@ -56,6 +56,7 @@ icons! {
     CircleQuestionMark => "circle-question-mark",
     ClipboardCopy => "clipboard-copy",
     Cloud => "cloud",
+    CloudOff => "cloud-off",
     Columns2 => "columns-2",
     Command => "command",
     Copy => "copy",

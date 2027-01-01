@@ -1,13 +1,13 @@
 //! The shorter pages: General, Editor, Vault, HackMD, Plugins and Advanced.
 
-use super::parts::{Section, beside, caption, field, label, radio_list, stacked};
+use super::parts::{Section, beside, caption, field, label, radio_list, stacked, switch};
 use super::{Page, Reset, SettingsDialog, SettingsDialogEvent};
 use crate::assets::Icon;
 use crate::preferences::{NewTabOpens, Preferences};
-use crate::settings::{EditorMode, KeyboardNavigation, SafeSettings, Settings, Update, VaultChange};
+use crate::settings::{EditorMode, KeyboardNavigation, Offline, SafeSettings, Settings, Update, VaultChange};
 use crate::theme::ActiveTheme;
 use crate::ui::{self, ButtonKind};
-use gpui::{AnyElement, Context, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 use std::path::Path;
 
 const RELEASES: &str = "https://github.com/EastSun5566/hackdesk-rs/releases";
@@ -70,6 +70,18 @@ pub fn reset_question(reset: Reset) -> (&'static str, String, &'static str) {
     (title, format!("{does} Your notes and vault files stay unchanged."), button)
 }
 
+/// How many HackMD notes are kept on this computer, and their size.
+fn describe_copies(copies: crate::search::Status) -> String {
+    let (count, bytes) = (copies.hackmd_notes, copies.hackmd_bytes as f64);
+    let notes = if count == 1 { "note" } else { "notes" };
+    let size = match bytes / 1024. {
+        _ if count == 0 => String::new(),
+        kb if kb < 1024. => format!(" · {} KB", kb.round().max(1.)),
+        kb => format!(" · {:.1} MB", kb / 1024.),
+    };
+    format!("{count} HackMD {notes}{size}")
+}
+
 impl SettingsDialog {
     /// Puts settings back to their defaults. Folders and tokens stay, except that a reset of the Vault
     /// page forgets the open folder.
@@ -82,6 +94,7 @@ impl SettingsDialog {
         if is(Page::General) {
             self.title.update(cx, |field, cx| field.set_text(defaults.title.clone(), cx));
             update.title = Some(defaults.title);
+            update.offline = Some(defaults.offline);
         }
         if is(Page::Editor) {
             update.editor = Some(defaults.editor);
@@ -134,11 +147,50 @@ impl SettingsDialog {
             Section::new("Window")
                 .revert(
                     "Reset window title to HackDesk",
-                    cx.listener(|this, _, _, cx| this.reset(Reset(Some(Page::General)), cx)),
+                    cx.listener(|this, _, _, cx| {
+                        let title = Settings::default().title;
+                        this.title.update(cx, |field, cx| field.set_text(title.clone(), cx));
+                        this.save(Update { title: Some(title), ..Update::default() }, cx);
+                    }),
                 )
                 .row(stacked("Window title", control, cx))
                 .render(cx),
+            self.offline(cx),
         ]
+    }
+
+    /// Whether the HackMD notes that were opened stay on this computer.
+    fn offline(&self, cx: &mut Context<Self>) -> AnyElement {
+        const KEEP: &str = "Keep opened HackMD notes offline";
+        let this = cx.weak_entity();
+        let set = move |keep_hackmd_notes, _: &mut Window, cx: &mut App| {
+            let update = Update { offline: Some(Offline { keep_hackmd_notes }), ..Update::default() };
+            this.update(cx, |this, cx| this.save(update, cx)).ok();
+        };
+        let copies = self.copies.unwrap_or_default();
+        let any = copies.hackmd_notes > 0;
+        let clear = ui::button("clear-copies", "Clear Cached Notes", ButtonKind::Default, cx)
+            .when(!any, |b| b.opacity(0.5))
+            .when(any, |b| {
+                b.tab_index(0).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::ClearCopies)))
+            });
+        let cached = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(label("Cached notes", Some(describe_copies(copies).into()), cx))
+            .child(div().flex_none().child(clear));
+        Section::new("Offline and search")
+            .revert(
+                KEEP,
+                cx.listener(|this, _, _, cx| {
+                    this.save(Update { offline: Some(Offline::default()), ..Update::default() }, cx)
+                }),
+            )
+            .row(switch(KEEP, None, self.settings.offline.keep_hackmd_notes, set, cx))
+            .row(cached)
+            .render(cx)
     }
 
     pub(super) fn editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -184,8 +236,6 @@ impl SettingsDialog {
                 .flush(focus)
                 .render(cx),
             Section::new("Mode")
-                // Honest until the modes are ported: the choice is shared with HackDesk.
-                .description("Saved for HackDesk. This version always edits in Standard mode.")
                 .revert(
                     "Reset editor mode to standard",
                     cx.listener(|this, _, _, cx| this.set_editor_mode(EditorMode::Standard, cx)),

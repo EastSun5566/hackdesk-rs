@@ -11,8 +11,10 @@ use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
 use hackdesk_rs::editor::{EditorEvent, Embed};
 use hackdesk_rs::hackmd::{Account, Method, Request, Response, TokenOrigin, Transport, Workspace};
 use hackdesk_rs::search::LinkKind;
-use hackdesk_rs::settings_dialog::Page;
-use hackdesk_rs::workbench::{NoteDialog, Workbench};
+use hackdesk_rs::settings::{Offline, Update};
+use hackdesk_rs::settings_dialog::{Page, SettingsDialogEvent};
+use hackdesk_rs::text_field::TextFieldEvent;
+use hackdesk_rs::workbench::{NoteDialog, Status, Workbench};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -374,6 +376,17 @@ fn signed_in_to(
     let account = Account::new(Arc::new(fake.clone()), "secret".into(), TokenOrigin::Env);
     update(&mut cx, window, |w, _, cx| w.set_account(Some(account), cx));
     (dir, fake, cx, window)
+}
+
+/// The notes the sidebar's search finds for `query`, by title.
+fn find(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, query: &str) -> Vec<String> {
+    update(cx, window, |w, _, cx| {
+        w.finder().update(cx, |finder, cx| {
+            finder.set_text(query, cx);
+            cx.emit(TextFieldEvent::Changed);
+        })
+    });
+    read(cx, window, |w, _| w.finder_results().iter().map(|r| r.title.clone()).collect())
 }
 
 /// Switches to My Workspace and opens the note "Plan".
@@ -902,6 +915,81 @@ fn settings_show_where_the_token_came_from_and_who_it_signs_in() {
     let account = account.unwrap();
     assert_eq!(account.origin, TokenOrigin::Env);
     assert_eq!(account.user, Some(("Ada".into(), "ada".into())));
+}
+
+#[test]
+fn an_opened_note_is_read_and_found_without_a_connection() {
+    let fake = FakeHackmd::new();
+    fake.change_elsewhere("n1", |note| note.content = "# Plan\nzebra".into());
+    let (dir, fake, mut cx, window) = signed_in_to(fake);
+    open_plan(&mut cx, window);
+    assert_eq!(find(&mut cx, window, "zebra"), ["Plan"]);
+    drop(cx);
+
+    *fake.refuses.lock().unwrap() = true;
+    let (mut cx, window) = open_workbench(dir.path());
+    let account = Account::new(Arc::new(fake.clone()), "secret".into(), TokenOrigin::Env);
+    update(&mut cx, window, |w, _, cx| w.set_account(Some(account), cx));
+    open_plan(&mut cx, window);
+    let status = |cx: &mut HeadlessAppContext| {
+        read(cx, window, |w, _| w.desk.status(w.desk.tabs.active_tab().unwrap()))
+    };
+    assert_eq!(text(&mut cx, window), "# Plan\nzebra");
+    assert_eq!(status(&mut cx), Status::Cached);
+    assert_eq!(find(&mut cx, window, "zebra"), ["Plan"]);
+    find(&mut cx, window, "");
+
+    // Once HackMD answers, the note is as it is there.
+    *fake.refuses.lock().unwrap() = false;
+    fake.change_elsewhere("n1", |note| note.content = "# Plan\ngiraffe".into());
+    update(&mut cx, window, |w, _, cx| w.load_notes(cx));
+    assert_eq!(text(&mut cx, window), "# Plan\ngiraffe");
+    assert_eq!(status(&mut cx), Status::Saved);
+}
+
+#[test]
+fn an_edit_of_a_kept_copy_does_not_replace_newer_text() {
+    let (dir, fake, mut cx, window) = signed_in();
+    open_plan(&mut cx, window);
+    drop(cx);
+    *fake.refuses.lock().unwrap() = true;
+    let (mut cx, window) = open_workbench(dir.path());
+    let account = Account::new(Arc::new(fake.clone()), "secret".into(), TokenOrigin::Env);
+    update(&mut cx, window, |w, _, cx| w.set_account(Some(account), cx));
+    open_plan(&mut cx, window);
+    press(&mut cx, window, "x");
+
+    *fake.refuses.lock().unwrap() = false;
+    fake.change_elsewhere("n1", |note| note.content = "newer".into());
+    press(&mut cx, window, SAVE);
+    assert_eq!(fake.content("n1"), "newer");
+    assert!(is_dirty(&mut cx, window));
+}
+
+#[test]
+fn kept_copies_are_cleared_by_the_user() {
+    let (_dir, fake, mut cx, window) = signed_in();
+    let content = "# Plan\nzebra";
+    fake.change_elsewhere("n1", |note| note.content = content.into());
+    open_plan(&mut cx, window);
+    update(&mut cx, window, |w, window, cx| w.run("clear-offline-copies", window, cx));
+    press(&mut cx, window, "space"); // Cancel.
+    assert_eq!(find(&mut cx, window, "zebra"), ["Plan"]);
+    update(&mut cx, window, |w, window, cx| w.run("clear-offline-copies", window, cx));
+    press(&mut cx, window, "tab space");
+    assert!(find(&mut cx, window, "zebra").is_empty());
+    assert_eq!(notices(&mut cx, window), ["Offline copies cleared."]);
+
+    // With the setting off, nothing more is kept.
+    update(&mut cx, window, |w, window, cx| w.open_settings(Page::General, window, cx));
+    let off = Update { offline: Some(Offline { keep_hackmd_notes: false }), ..Update::default() };
+    let settings = read(&mut cx, window, |w, _| w.settings_dialog().unwrap().clone());
+    cx.update(|app| {
+        settings.update(app, |_, cx| cx.emit(SettingsDialogEvent::Update(Box::new(off))));
+    });
+    press(&mut cx, window, "escape");
+    update(&mut cx, window, |w, window, cx| w.open_note("n2", window, cx));
+    assert!(find(&mut cx, window, "zebra").is_empty());
 }
 
 #[test]

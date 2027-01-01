@@ -118,7 +118,7 @@ light and dark mode (`tests/parity.rs`).
   - Quick capture, dictation, Apple Intelligence, and what lets coding agents use HackDesk.
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
   - The tray, open at login, opening Markdown files from the file manager, and updates.
-  - Settings with nothing behind them are left out: app icon, offline copies, quick capture,
+  - Settings with nothing behind them are left out: app icon, quick capture,
     startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
 - **Plugins**
   - What HackDesk's built-in plugins do, such as HackMD and AI, is part of the app here. User plugins
@@ -196,8 +196,8 @@ Places where a ported crate does not do exactly what HackDesk does, and why.
     rule that a fuzzy match needs two matching letters in a row is not copied.
   - In note links, code fences and the "not an image" check are plain code. HackDesk uses a
     back-reference and a look-behind there, which Rust's `regex` crate does not support.
-  - Not ported yet: the `useNoteTextSearch` hook (typing pauses, stale results) and the offline
-    search E2E tests, which belong to `app`.
+  - The search runs as you type. HackDesk waits for a pause of 150 ms, as its index is in another
+    process.
 - **`markdown`**
   - HackMD's syntax rules (`hfm`) use `fancy-regex`, which supports the look-behind and
     back-references they need. JavaScript's `\b` and `\w` are written as ASCII classes, which is

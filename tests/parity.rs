@@ -762,6 +762,29 @@ fn hackmd_workspace() {
     }
 }
 
+/// The search of a HackMD workspace, and what is kept of it on this computer.
+#[test]
+fn hackmd_offline() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let fake = FakeHackmd { full: true, ..Default::default() };
+        let account = Account::new(Arc::new(fake), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        update(&mut shots.cx, shots.window, |w, window, cx| {
+            w.switch_workspace(Workspace::personal(), cx);
+            w.open_note("plan", window, cx);
+        });
+        shots.click((376., 66.), 1);
+        shots.press("s k e t c h");
+        shots.save("42-search", AWAY);
+        shots.press("escape escape cmd-,");
+        shots.scroll((720., 600.), -3000.);
+        shots.save("42-settings", AWAY);
+    }
+}
+
 /// HackMD's folders and notes: their menus, the dialogs that change them.
 #[test]
 fn hackmd_folders() {

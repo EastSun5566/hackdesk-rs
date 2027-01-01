@@ -117,7 +117,7 @@ impl Workbench {
         let menu = self.menu.as_ref().filter(|m| m.place == MenuPlace::Note(pane));
         let menu_open = menu.is_some();
         let status = self.desk.status(tab);
-        let problem = matches!(status, Status::SaveFailed | Status::Conflict);
+        let problem = matches!(status, Status::SaveFailed | Status::Conflict | Status::Cached);
         let shown = dirty || saving || menu_open || problem || tab.view.is_some();
         let id = tab.id;
         let tip = match (dirty, tab.is_draft()) {
@@ -222,21 +222,23 @@ impl Workbench {
                 .child(ui::icon(icon, 12, color))
                 .child(says)
         };
-        let says = match status {
-            Status::SaveFailed => "Save failed",
-            Status::Conflict => "Conflict",
+        let red = (Icon::CircleAlert, colors.destructive_default, colors.destructive_soft);
+        let (says, (icon, ink, fill)) = match status {
+            Status::SaveFailed => ("Save failed", red),
+            Status::Conflict => ("Conflict", red),
+            Status::Cached => ("Cached", (Icon::CloudOff, colors.primary_default, colors.primary_soft)),
             Status::Saved if self.just_saved.as_ref().map(|(key, _)| key) == tab.draft_key().as_ref() => {
                 let saved = badge(Icon::CircleCheck, colors.text_subtle, "Saved").px(px(4.));
                 return self.just_saved.is_some().then_some(saved);
             }
             _ => return None,
         };
-        let badge = badge(Icon::CircleAlert, colors.destructive_default, says)
+        let badge = badge(icon, ink, says)
             .px(px(8.))
             .border_1()
-            .border_color(colors.destructive_default.opacity(0.3))
+            .border_color(ink.opacity(0.3))
             .rounded(px(Theme::RADIUS))
-            .bg(colors.destructive_soft)
+            .bg(fill)
             .font_weight(FontWeight::MEDIUM);
         Some(badge)
     }

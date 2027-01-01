@@ -15,7 +15,7 @@ pub struct Found {
 
 /// The settings on the pages, by section. Shortcuts are listed apart: they come from the commands.
 const SETTINGS: &[(Page, &[&[&str]])] = &[
-    (Page::General, &[&["Window title"]]),
+    (Page::General, &[&["Window title"], &["Keep opened HackMD notes offline", "Clear Cached Notes"]]),
     (
         Page::Editor,
         &[

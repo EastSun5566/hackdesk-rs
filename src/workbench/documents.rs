@@ -102,6 +102,9 @@ pub(super) enum Sync {
     Idle,
     Saving(#[allow(dead_code, reason = "dropping it stops the save")] Task<()>),
     Failed(String),
+    /// A HackMD note's copy kept on this computer, as HackMD did not answer. A save still asks HackMD
+    /// first.
+    Cached,
     /// The note changed where it is kept while it was edited. `refused`: a save found that out.
     Conflict {
         refused: bool,
@@ -112,6 +115,7 @@ pub(super) enum Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Loading,
+    Cached,
     Unsaved,
     Saving,
     Saved,
@@ -169,6 +173,14 @@ impl Desk {
         Document::Open(saved)
     }
 
+    /// The notes shown from their kept copies, without edits.
+    pub(super) fn copies(&self) -> Vec<Identity> {
+        let copies = self.tabs.tabs().iter().filter(|tab| self.status(tab) == Status::Cached);
+        let mut notes: Vec<_> = copies.filter_map(|tab| tab.note().cloned()).collect();
+        notes.dedup();
+        notes
+    }
+
     /// Whether a tab has text that is not saved.
     pub fn is_dirty(&self, tab: &Tab) -> bool {
         self.tabs.draft(tab).is_some_and(|draft| match tab.is_draft() {
@@ -193,6 +205,7 @@ impl Desk {
             | (_, Some(Sync::Failed(_) | Sync::Conflict { refused: true })) => Status::SaveFailed,
             (_, Some(Sync::Conflict { .. })) => Status::Conflict,
             _ if self.is_dirty(tab) => Status::Unsaved,
+            (_, Some(Sync::Cached)) => Status::Cached,
             _ => Status::Saved,
         }
     }

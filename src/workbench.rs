@@ -49,7 +49,7 @@ pub use files::FileClipboard;
 pub use note_dialogs::NoteDialog;
 
 pub use commands::is_available;
-pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
+pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk, Status};
 
 use self::switcher::Switcher;
 use crate::ai::Ai;
@@ -212,6 +212,8 @@ pub struct Workbench {
     _finder_events: Subscription,
     /// Notes whose text matched the finder's query: note id → snippet.
     text_matches: HashMap<String, String>,
+    /// How many notes the last search of text covered.
+    texts_searched: usize,
     pub finder_results: Vec<FinderResult>,
     pub finder_selected: usize,
     trash: notes::Trash,
@@ -253,7 +255,8 @@ impl Workbench {
         let folders = Arc::new(RwLock::new(Configured::default()));
         let shared = folders.clone();
         let source: FolderSource = Box::new(move || Ok(shared.read().expect("folder list lock").clone()));
-        let index = Self::open_index(home, folders.clone());
+        let keep = settings.as_ref().is_some_and(|settings| settings.saved().offline.keep_hackmd_notes);
+        let index = Self::open_index(home, folders.clone(), keep);
         let finder = cx.new(|cx| TextField::new("", "Search notes", cx));
         let finder_events =
             cx.subscribe(&finder, |this, _, TextFieldEvent::Changed, cx| this.refresh_finder(cx));
@@ -307,6 +310,7 @@ impl Workbench {
             finder,
             _finder_events: finder_events,
             text_matches: HashMap::new(),
+            texts_searched: 0,
             finder_results: Vec::new(),
             finder_selected: 0,
             trash: notes::system_trash(),
@@ -344,7 +348,11 @@ impl Workbench {
 
     /// The note index, in its own file next to HackDesk's (`~/.hackdesk/cache`), so the two apps
     /// never share one while this port is a prototype.
-    fn open_index(home: &Path, folders: Arc<RwLock<Configured>>) -> Option<NoteIndex> {
+    fn open_index(
+        home: &Path,
+        folders: Arc<RwLock<Configured>>,
+        keep_hackmd_notes: bool,
+    ) -> Option<NoteIndex> {
         let reader: FolderSource = Box::new(move || Ok(folders.read().expect("folder list lock").clone()));
         let reader = VaultService::new(reader);
         let read_notes: Arc<ReadNotes> = Arc::new(move |snapshot, notes| {
@@ -353,7 +361,7 @@ impl Workbench {
         Some(NoteIndex::new(NoteIndexOptions {
             path: home.join(".hackdesk").join("cache").join("notes-rs.sqlite"),
             read_notes,
-            keep_hackmd_notes: false,
+            keep_hackmd_notes,
             log: Arc::new(|message: &str| eprintln!("{message}")),
         }))
     }
@@ -387,12 +395,17 @@ impl Workbench {
     fn refresh_finder(&mut self, cx: &mut Context<Self>) {
         let query = self.finder.read(cx).text().trim().to_owned();
         self.text_matches.clear();
-        if let (Some(index), Some(snapshot), Workspace::Local) =
-            (&self.index, &self.snapshot, &self.workspace)
+        let scope = match (&self.workspace, &self.snapshot) {
+            (Workspace::Hackmd { team, .. }, _) => Some(Scope::Hackmd { team_path: team.clone() }),
+            (_, snapshot) => {
+                snapshot.as_ref().map(|snapshot| Scope::Local { vault_id: snapshot.vault_id.clone() })
+            }
+        };
+        if let (Some(index), Some(scope)) = (&self.index, scope)
             && !query.is_empty()
         {
-            let scope = Scope::Local { vault_id: snapshot.vault_id.clone() };
             let found = index.search(&query, &scope, None);
+            self.texts_searched = found.indexed_count;
             self.text_matches = found.matches.into_iter().map(|m| (m.note_id, m.snippet)).collect();
         }
         let folder = self.current_folder();
@@ -892,6 +905,10 @@ impl Workbench {
                 this.rescan(cx);
                 this.count_notes(dialog, cx);
             }
+            SettingsDialogEvent::ClearCopies => {
+                this.clear_copies(cx);
+                this.count_notes(dialog, cx);
+            }
             SettingsDialogEvent::Close => {
                 this.settings_dialog = None;
                 this.focus_content(window, cx);
@@ -933,10 +950,11 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Tells the settings dialog how many notes the open folder has.
+    /// Tells the settings dialog how many notes the open folder has, and how many of HackMD are kept.
     fn count_notes(&self, dialog: &Entity<SettingsDialog>, cx: &mut Context<Self>) {
         let count = self.snapshot.as_ref().map(|snapshot| snapshot.notes.len());
-        dialog.update(cx, |dialog, cx| dialog.set_note_count(count, cx));
+        let copies = self.index.as_ref().map(NoteIndex::status);
+        dialog.update(cx, |dialog, cx| dialog.set_note_counts(count, copies, cx));
     }
 
     /// Takes and saves choices kept on this computer.
@@ -981,6 +999,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<crate::settings::SafeSettings> {
         let changes_folder = update.vault.is_some();
+        let keeps_copies = update.offline.clone();
         let saved = match self.settings.as_mut()?.update(update) {
             Ok(saved) => saved.clone(),
             Err(e) => {
@@ -990,6 +1009,9 @@ impl Workbench {
         };
         self.apply_settings(cx);
         self.ai.update(cx, |ai, cx| ai.apply(&saved.ai, cx));
+        if let (Some(index), Some(offline)) = (&self.index, keeps_copies) {
+            index.set_keep_hackmd_notes(offline.keep_hackmd_notes);
+        }
         let mode = self.editor_mode();
         for editor in self.editors() {
             editor.update(cx, |editor, cx| editor.set_mode(mode, cx));

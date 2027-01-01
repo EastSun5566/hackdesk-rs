@@ -130,6 +130,8 @@ pub enum SettingsDialogEvent {
     /// Save this change.
     Update(Box<Update>),
     Prefer(Box<Preferences>),
+    /// Remove the HackMD notes kept on this computer.
+    ClearCopies,
     /// Ask first, then call [`SettingsDialog::reset`].
     AskReset(Reset),
     /// Ask first, then call [`SettingsDialog::agree`].
@@ -164,6 +166,8 @@ pub struct SettingsDialog {
     hackmd: Option<HackmdAccount>,
     /// How many notes the open folder has.
     note_count: Option<usize>,
+    /// The HackMD notes kept on this computer.
+    copies: Option<crate::search::Status>,
     _events: Vec<Subscription>,
 }
 
@@ -215,6 +219,7 @@ impl SettingsDialog {
             menu: None,
             hackmd: None,
             note_count: None,
+            copies: None,
             _events: events,
         }
     }
@@ -236,8 +241,13 @@ impl SettingsDialog {
         cx.notify();
     }
 
-    pub fn set_note_count(&mut self, count: Option<usize>, cx: &mut Context<Self>) {
-        self.note_count = count;
+    pub fn set_note_counts(
+        &mut self,
+        count: Option<usize>,
+        copies: Option<crate::search::Status>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.note_count, self.copies) = (count, copies);
         cx.notify();
     }
 

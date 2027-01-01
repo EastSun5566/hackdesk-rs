@@ -591,11 +591,31 @@ impl Workbench {
             );
         }
         let switcher = self.render_switcher_button(cx);
+        // Its place is kept, so nothing moves when it shows.
+        let busy = div().flex().flex_none().items_center().justify_center().size(px(24.));
+        let busy = match self.loading.is_some() {
+            true => {
+                let says = if self.tree.notes.is_empty() { "Loading notes…" } else { "Syncing notes…" };
+                busy.id("busy")
+                    .tooltip(ui::tooltip(says, None))
+                    .child(ui::spinner("loading-notes", 14, cx.colors().icon_subtle))
+                    .into_any_element()
+            }
+            false => busy.into_any_element(),
+        };
         let search = ui::icon_button("search-notes", Icon::Search, 32., 16, true, cx)
             .tooltip(ui::tooltip("Search notes", self.keys("search-notes", cx).map(Into::into)))
             .on_click(cx.listener(|this, _, window, cx| this.search_notes(window, cx)));
         header
-            .child(div().flex().items_center().justify_between().child(switcher).child(search))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex().flex_1().min_w_0().child(switcher))
+                    .child(busy)
+                    .child(search),
+            )
             .children(self.render_switcher(window, cx))
     }
 
@@ -1199,6 +1219,18 @@ impl Workbench {
     fn render_results(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let count = self.finder_results.len();
         let rows: Vec<AnyElement> = (0..count).map(|i| self.render_result(i, cx)).collect();
+        // The text of HackMD notes is known only for those that were opened on this computer.
+        let searched = self.workspace.is_hackmd() && !self.finder.read(cx).text().trim().is_empty();
+        let searched = searched.then(|| {
+            let notes = if self.texts_searched == 1 { "note" } else { "notes" };
+            div()
+                .px(px(8.))
+                .pt(px(8.))
+                .text_size(cx.theme().xs())
+                .line_height(px(16.))
+                .text_color(cx.colors().text_subtle)
+                .child(format!("Searched the text of {} {notes} you've opened.", self.texts_searched))
+        });
         let list = div()
             .id("results")
             .track_scroll(&self.sidebar.results_scroll)
@@ -1209,7 +1241,8 @@ impl Workbench {
             .overflow_y_scroll()
             .pl(px(8.))
             .pr(px(8.) + scrollbar::gutter(cx))
-            .children(rows);
+            .children(rows)
+            .children(searched);
         div()
             .relative()
             .flex_1()
@@ -1224,6 +1257,8 @@ impl Workbench {
         let colors = cx.colors().clone();
         let result = &self.finder_results[index];
         let (open, menu) = (result.note_id.clone(), result.note_id.clone());
+        let opened = self.active_note_id().as_ref() == Some(&result.note_id);
+        let icon_color = if opened { colors.primary_default } else { colors.icon_subtle };
         let highlight = gpui::HighlightStyle {
             color: Some(colors.text_default),
             background_color: Some(colors.background_selected_solid),
@@ -1247,9 +1282,13 @@ impl Workbench {
             .h(px(50.))
             .px(px(10.))
             .rounded(px(Theme::RADIUS_SMALL))
-            .text_color(colors.text_subtle)
-            .hover(move |d| d.bg(colors.background_hover).text_color(colors.text_default))
-            .child(ui::icon(ui::note_icon(self.tree.kind(&result.note_id)), 16, colors.icon_subtle))
+            .map(|d| match opened {
+                true => d.bg(colors.background_selected_solid).text_color(colors.text_default),
+                false => d
+                    .text_color(colors.text_subtle)
+                    .hover(move |d| d.bg(colors.background_hover).text_color(colors.text_default)),
+            })
+            .child(ui::icon(ui::note_icon(self.tree.kind(&result.note_id)), 16, icon_color))
             .child(
                 div()
                     .flex_1()

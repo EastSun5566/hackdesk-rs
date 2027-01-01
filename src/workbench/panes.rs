@@ -699,7 +699,7 @@ fn status_mark(status: Status, cx: &App) -> Div {
         Status::Saved => return mark,
         Status::Loading => (colors.text_subtle, colors.background_default),
         Status::Unsaved => (colors.warning_default, colors.warning_soft),
-        Status::Saving => (colors.primary_default, colors.primary_soft),
+        Status::Saving | Status::Cached => (colors.primary_default, colors.primary_soft),
         Status::SaveFailed | Status::Conflict => (colors.destructive_default, colors.destructive_soft),
     };
     let dot = |size: f32| div().absolute().top(px(4. - size / 2.)).left(px(4. - size / 2.)).size(px(size));
@@ -707,6 +707,7 @@ fn status_mark(status: Status, cx: &App) -> Div {
     match status {
         Status::Loading => mark.child(dot(4.).rounded_full().border_1().border_color(ink)),
         Status::Unsaved => mark.child(dot(4.).rounded_full().bg(ink)),
+        Status::Cached => mark.child(dot(6.).child(div().absolute().top(px(2.5)).w_full().h(px(1.)).bg(ink))),
         Status::Saving => mark
             .child(dot(4.).rounded_full().bg(ink))
             .child(dot(12.).rounded_full().border_1().border_color(ink.opacity(0.4))),

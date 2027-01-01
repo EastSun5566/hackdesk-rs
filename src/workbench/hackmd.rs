@@ -7,14 +7,17 @@
 //! - A save first asks HackMD whether the note's text changed since it was read. If it did, the
 //!   save is refused, so another person's edit is never overwritten.
 //!
-//! Changes to notes and folders other than their text are in `hackmd_notes`. Searching notes by
-//! their text is not in HackMD workspaces yet.
+//! - The notes opened are kept on this computer, unless the settings say not to. Without a
+//!   connection they still open, and the search finds their text.
+//!
+//! Changes to notes and folders other than their text are in `hackmd_notes`.
 
 use super::documents::{Document, Saved, Sync, Version};
 use super::{ToastKind, Workbench};
+use crate::dialog::Dialog;
 use crate::hackmd::{Account, CreateNote, Fetched, UpdateNote, Workspace};
 use crate::tree::Tree;
-use gpui::Context;
+use gpui::{AppContext, Context, Window};
 use hackdesk_workspace::{Draft, Identity, Note};
 
 const UNCHECKED: &str = "Could not check HackMD for newer changes, so your draft was not saved.";
@@ -23,6 +26,9 @@ impl Workbench {
     /// Uses a HackMD account, and reads its user and teams; `None` signs out. Tests pass an
     /// account with a fake transport.
     pub fn set_account(&mut self, account: Option<Account>, cx: &mut Context<Self>) {
+        if let (Some(account), Some(index)) = (&account, &self.index) {
+            account.service.set_durable(Some(index.hackmd_fallback()));
+        }
         self.account = account;
         self.user = None;
         self.teams.clear();
@@ -108,10 +114,14 @@ impl Workbench {
                     if let Some(error) = notes.error() {
                         this.error(format!("Cannot read the notes: {error}"), cx);
                     }
+                    let online = notes.error().is_none();
                     let notes = notes.into_data();
                     this.not_loaded = notes.is_none();
                     let notes = notes.unwrap_or_default();
                     this.show_tree(Tree::from_hackmd(&notes, &folders, &order), cx);
+                    if online {
+                        this.reread_copies(cx);
+                    }
                 }
             })
             .ok();
@@ -131,11 +141,61 @@ impl Workbench {
                     version: Version::Hackmd(read.etag),
                     sync: Sync::Idle,
                 }),
-                // A copy from the cache could be stale; editing it could overwrite newer text.
+                Fetched::Failed { cached: Some(read), .. } => Document::Open(Saved {
+                    text: read.content,
+                    version: Version::Hackmd(read.etag),
+                    sync: Sync::Cached,
+                }),
                 Fetched::Failed { error, .. } => Document::Unreadable(error.to_string()),
             };
             this.update(cx, |this, cx| this.finish_read(&scope, &note.draft_key(), document, cx)).ok();
         }))
+    }
+
+    /// Reads the notes again that were opened from their kept copies, now that HackMD answers.
+    fn reread_copies(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.account.as_ref().map(|a| a.service.clone()) else { return };
+        let scope = self.scope();
+        for note in self.desk.copies() {
+            let (service, scope) = (service.clone(), scope.clone());
+            cx.spawn(async move |this, cx| {
+                let Fetched::Remote(read) = service.note(note.workspace.as_deref(), &note.id).await else {
+                    return;
+                };
+                this.update(cx, |this, cx| {
+                    // It may have been edited since.
+                    if this.desk_mut(&scope).is_some_and(|desk| desk.copies().contains(&note)) {
+                        this.replace_draft(&scope, &note, read.content, Version::Hackmd(read.etag), cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Asks before the kept copies of HackMD notes are removed.
+    pub(super) fn ask_to_clear_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = "They are no longer readable offline or searchable by text until you open them again. Local \
+                      Vault notes and unsaved edits are not affected.";
+        let title = "Clear the HackMD notes kept on this computer?";
+        let dialog = cx.new(|cx| Dialog::confirm(title, detail, "Clear", cx));
+        let clear = |this: &mut Self, _, _: &mut Window, cx: &mut Context<Self>| {
+            this.clear_copies(cx);
+            this.notice(ToastKind::Success, "Offline copies cleared.", cx);
+        };
+        self.open_dialog(dialog, clear, window, cx);
+    }
+
+    /// Removes what is kept of HackMD, in memory too.
+    pub(super) fn clear_copies(&mut self, cx: &mut Context<Self>) {
+        match (&self.account, &self.index) {
+            (Some(account), _) => account.service.clear_cache(),
+            (None, Some(index)) => index.hackmd_fallback().clear(),
+            _ => {}
+        }
+        self.forget_links();
+        self.refresh_finder(cx);
     }
 
     /// Reads a HackMD note again and drops its unsaved text, but only once HackMD answered.

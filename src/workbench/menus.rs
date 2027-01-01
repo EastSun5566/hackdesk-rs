@@ -326,6 +326,8 @@ impl Workbench {
                     |this, _, _, cx| {
                         this.switch_workspace(crate::hackmd::Workspace::Local, cx);
                         this.other_desks.retain(|scope, _| !scope.starts_with("hackmd:"));
+                        // The notes kept for offline reading were this account's.
+                        this.clear_copies(cx);
                         this.set_account(None, cx);
                     },
                     window,
