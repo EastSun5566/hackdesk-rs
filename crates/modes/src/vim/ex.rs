@@ -99,7 +99,7 @@ impl Vim {
         let start = line(&doc.text, lines.first);
         let end = line_end(&doc.text, line(&doc.text, lines.last));
         match command {
-            "write" => screen.save(),
+            "write" => screen.run(crate::Command::Save),
             "undo" => self.step_history(doc, true, 1),
             "redo" => self.step_history(doc, false, 1),
             "nohlsearch" => self.marks_query = false,

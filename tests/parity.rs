@@ -426,6 +426,20 @@ fn draws_kakoune() {
 }
 
 #[test]
+fn draws_emacs() {
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open_with(home.path(), mode, 900., &[]);
+        update(&mut shots.cx, shots.window, |w, window, cx| w.run("set-editor-mode-emacs", window, cx));
+        common::workbench::open_note(&mut shots.cx, shots.window, "Welcome");
+        shots.click((560., 124.), 1);
+        shots.cx.advance_clock(Duration::from_millis(200));
+        press(&mut shots.cx, shots.window, "alt-< ctrl-n");
+        shots.save("37-emacs", (1000., 890.));
+    }
+}
+
+#[test]
 fn draws_helix() {
     for mode in modes() {
         let home = tempfile::tempdir().unwrap();

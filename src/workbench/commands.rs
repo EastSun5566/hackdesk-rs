@@ -80,6 +80,7 @@ const AVAILABLE: &[&str] = &[
     "scroll-half-page-down",
     "toggle-theme",
     "set-editor-mode-standard",
+    "set-editor-mode-emacs",
     "set-editor-mode-vim",
     "set-editor-mode-helix",
     "set-editor-mode-kakoune",

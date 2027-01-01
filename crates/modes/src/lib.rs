@@ -3,6 +3,7 @@
 //! A key is written as Vim writes it: `a`, `A`, `<Esc>`, `<CR>`, `<C-d>`, `<S-Tab>`. What a mode needs
 //! of the window, such as the rows on the screen, it asks a [`Screen`] for.
 
+pub mod emacs;
 pub mod helix;
 pub mod kakoune;
 mod keys;
@@ -28,8 +29,28 @@ pub trait Screen {
     fn scroll_rows(&mut self, rows: isize);
     fn clipboard(&mut self) -> Option<String>;
     fn copy(&mut self, text: &str);
-    /// Saves the note.
-    fn save(&mut self);
+    /// Has the editor do something once the key is done.
+    fn run(&mut self, command: Command);
+}
+
+/// What a mode leaves to the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Save,
+    Find,
+    FindNext,
+    FindPrevious,
+    /// A new line, which goes on with a list.
+    Enter,
+    /// Makes the lines a comment, or no longer.
+    Comment,
+    /// Shows what the word can become.
+    Complete,
+    /// Moves the cursor by rows of the screen.
+    Rows {
+        rows: isize,
+        extend: bool,
+    },
 }
 
 /// How the cursor is drawn.

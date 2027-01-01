@@ -122,8 +122,8 @@ light and dark mode (`tests/parity.rs`).
   - Settings with nothing behind them are left out: app icon, offline copies, quick capture,
     startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
 - **Plugins**
-  - What HackDesk's built-in plugins do is part of the app here. Its user plugins are TypeScript
-    and React, which this app cannot run. How plugins should work here is still open.
+  - What HackDesk's built-in plugins do, such as HackMD and AI, is part of the app here. User plugins
+    are not supported: they are TypeScript and React, which this app cannot run.
 - **Tokens**
   - The HackMD token comes from `HACKMD_API_TOKEN` or hackmd-cli's `~/.hackmd/config.json`. It is
     read at start and never saved. HackDesk's own token is encrypted with the system keyring, which
@@ -139,6 +139,9 @@ light and dark mode (`tests/parity.rs`).
     and commands about files and buffers are off; `:w` saves the note.
   - Helix mode follows Helix itself in the same way. Keys that need a syntax tree, a language server,
     a shell, windows, buffers or pickers are not there, and `gw` has no labels.
+  - Emacs mode has HackDesk's keys but `C-x r` (rectangles) and `M-g`. Kills go to the clipboard and
+    `C-y` takes what was copied elsewhere, as in Emacs. Keys that do nothing or something else in
+    HackDesk, such as `M-@` and `C-x C-l`, do what they do in Emacs.
   - Vim's `:s` has no `c` flag, and there are no `:map`, `:set`, `:marks` and `:registers`.
   - Outside Helix and Kakoune mode there is one cursor, so find has no "select all matches", and no "Go to line".
 - **Slides**

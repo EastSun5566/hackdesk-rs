@@ -15,7 +15,8 @@ use gpui::{
 };
 use hackdesk_document::Document;
 use hackdesk_modes::{
-    CursorShape, Line, Mode, Panel, Screen, helix::Helix, kakoune::Kakoune, text, vim::Vim,
+    Command, CursorShape, Line, Mode, Panel, Screen, emacs::Emacs, helix::Helix, kakoune::Kakoune, text,
+    vim::Vim,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -108,9 +109,12 @@ fn key_name(keystroke: &Keystroke) -> Option<String> {
     Some(name + ">")
 }
 
-/// Keys that find in the note, whatever the mode.
-fn finds(keystroke: &Keystroke) -> bool {
+/// Keys that find in the note, whatever the mode. But Emacs has all keys with Ctrl.
+fn finds(keystroke: &Keystroke, mode: EditorMode) -> bool {
     let modifiers = &keystroke.modifiers;
+    if mode == EditorMode::Emacs && modifiers.control {
+        return false;
+    }
     let secondary = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
     keystroke.key == "f3"
         || secondary
@@ -129,7 +133,8 @@ struct View<'a> {
     align: Option<f32>,
     /// It scrolled, so the cursor does not have to be followed.
     scrolled: bool,
-    save: bool,
+    /// What to do once the key is done.
+    commands: Vec<Command>,
     cx: &'a mut App,
 }
 
@@ -198,8 +203,8 @@ impl Screen for View<'_> {
         self.cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     }
 
-    fn save(&mut self) {
-        self.save = true;
+    fn run(&mut self, command: Command) {
+        self.commands.push(command);
     }
 }
 
@@ -216,7 +221,8 @@ impl Editor {
             EditorMode::Vim => Some(Box::new(Vim::default())),
             EditorMode::Kakoune => Some(Box::new(Kakoune::default())),
             EditorMode::Helix => Some(Box::new(Helix::default())),
-            _ => None,
+            EditorMode::Emacs => Some(Box::new(Emacs::default())),
+            EditorMode::Standard => None,
         };
         let keys = mode.is_some().then(|| {
             let editor = cx.weak_entity();
@@ -277,7 +283,8 @@ impl Editor {
     }
 
     fn mode_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let finds = finds(keystroke) || (keystroke.key == "escape" && self.find_field().is_some());
+        let finds =
+            finds(keystroke, self.modes.kind) || (keystroke.key == "escape" && self.find_field().is_some());
         if self.cell.is_some() || finds {
             return false;
         }
@@ -376,11 +383,11 @@ impl Editor {
             scroll: self.scroll.clone(),
             align: None,
             scrolled: false,
-            save: false,
+            commands: Vec::new(),
             cx,
         };
         let done = run(mode.as_mut(), &mut self.doc, &mut view);
-        let View { align, scrolled, save, .. } = view;
+        let View { align, scrolled, commands, .. } = view;
         let (error, asks) = (mode.status().error, mode.prompt().cloned());
         self.modes.mode = Some(mode);
         if !done {
@@ -389,6 +396,7 @@ impl Editor {
         if text != self.doc.text {
             self.changed(window, cx);
         } else if from != self.doc.cursor() {
+            self.goal_x = None;
             self.pass_table(from);
             self.moved(window, cx);
         }
@@ -403,11 +411,28 @@ impl Editor {
             None => self.close_prompt(window, cx),
             _ => {}
         }
-        if save {
-            self.save(&super::Save, window, cx);
+        for command in commands {
+            self.run_for_mode(command, window, cx);
         }
         cx.notify();
         true
+    }
+
+    fn run_for_mode(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Save => self.save(&super::Save, window, cx),
+            Command::Find => self.find(window, cx),
+            Command::FindNext => self.find_step(true, window, cx),
+            Command::FindPrevious => self.find_step(false, window, cx),
+            Command::Enter => self.enter(&super::Enter, window, cx),
+            Command::Comment => self.edit_lines(Document::toggle_comment, window, cx),
+            Command::Complete => self.ask_completions(true, cx),
+            Command::Rows { rows, extend } => {
+                for _ in 0..rows.unsigned_abs() {
+                    self.vertical(rows.signum() as i32, extend, window, cx);
+                }
+            }
+        }
     }
 
     /// A table is drawn as a whole, so a cursor that steps into its source goes on to the other side.
@@ -524,6 +549,10 @@ impl Editor {
     ) -> Option<impl IntoElement + use<>> {
         let mode = self.modes.mode.as_ref()?;
         let status = mode.status();
+        // Emacs has nothing to say there.
+        if self.modes.kind == EditorMode::Emacs {
+            return None;
+        }
         let colors = cx.colors().clone();
         let theme = cx.theme();
         let panel = div()
@@ -672,7 +701,7 @@ impl Editor {
     /// HackDesk, whose modes differ.
     fn cursor_look(&self) -> (Pixels, f32) {
         match self.modes.kind {
-            EditorMode::Vim => (px(4.), 0.55),
+            EditorMode::Vim | EditorMode::Emacs => (px(4.), 0.55),
             EditorMode::Helix => (px(8.4), 0.55),
             _ => (px(8.4), 0.7),
         }

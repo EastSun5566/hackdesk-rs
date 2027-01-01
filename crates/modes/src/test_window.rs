@@ -1,7 +1,7 @@
 //! A window for the tests of the modes.
 
-use crate::Screen;
 use crate::text::{at_column, column, line_step};
+use crate::{Command, Screen};
 use hackdesk_document::Document;
 
 /// A window without rows of its own: a row is a line, a page 4 lines.
@@ -9,6 +9,7 @@ use hackdesk_document::Document;
 pub struct Window {
     pub clipboard: Option<String>,
     pub saved: usize,
+    pub ran: Vec<Command>,
     pub scrolled: Vec<f32>,
 }
 
@@ -32,7 +33,10 @@ impl Screen for Window {
     fn copy(&mut self, text: &str) {
         self.clipboard = Some(text.into());
     }
-    fn save(&mut self) {
-        self.saved += 1;
+    fn run(&mut self, command: Command) {
+        match command {
+            Command::Save => self.saved += 1,
+            command => self.ran.push(command),
+        }
     }
 }

@@ -141,7 +141,7 @@ fn write(cx: &mut Context, words: &[&str]) -> Result<(), String> {
     if !words.is_empty() {
         return Err("a note cannot be saved under another name here".into());
     }
-    cx.screen.save();
+    cx.screen.run(crate::Command::Save);
     Ok(())
 }
 

@@ -263,3 +263,27 @@ fn rows_and_tables_in_helix() {
     press(&mut cx, window, "k");
     assert_eq!(read(&mut cx, window, |e| e.doc.cursor()), 2);
 }
+
+#[test]
+fn emacs_takes_the_keys_with_ctrl() {
+    let (mut cx, window) = in_mode(EditorMode::Emacs, "- one two\nx");
+    // Elsewhere these select all, find, and so on.
+    press(&mut cx, window, "ctrl-e ctrl-a ctrl-f ctrl-f alt-d ctrl-e ctrl-y");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "-  twoone\nx");
+    press(&mut cx, window, "ctrl-x u ctrl-/ enter a ctrl-m b");
+    assert_eq!(read(&mut cx, window, |e| e.doc.text.clone()), "-\n- a\n- bone two\nx");
+    assert!(read(&mut cx, window, |e| e.find_field().is_none()));
+    press(&mut cx, window, "ctrl-s");
+    assert!(read(&mut cx, window, |e| e.find_field().is_some()));
+}
+
+#[test]
+fn emacs_selects_by_rows_and_keeps_the_column() {
+    let (mut cx, window) = in_mode(EditorMode::Emacs, "aaaaaa\n\naaaaaa\n\naaaaaa");
+    press(&mut cx, window, "ctrl-e ctrl-n ctrl-n");
+    assert_eq!(read(&mut cx, window, |e| e.doc.cursor()), 14);
+    press(&mut cx, window, "ctrl-space ctrl-u 2 ctrl-p");
+    assert_eq!(read(&mut cx, window, |e| e.doc.selection.clone()), 6..14);
+    press(&mut cx, window, "down");
+    assert_eq!(read(&mut cx, window, |e| e.doc.selection.clone()), 7..14);
+}

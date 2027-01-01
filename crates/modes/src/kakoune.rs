@@ -177,7 +177,7 @@ impl Kakoune {
             screen.scroll_to_cursor((below as f32 / rows as f32).min(1.));
         }
         if self.state.save {
-            screen.save();
+            screen.run(crate::Command::Save);
         }
     }
 
