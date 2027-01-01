@@ -277,6 +277,9 @@ impl Workbench {
             .into(),
             None => self.command_item("attach-image", Some("Attach Image…"), cx),
         });
+        if self.ai.read(cx).provider().is_some() {
+            entries.push(self.command_item("ai-assist", Some("Ask AI…"), cx));
+        }
         entries.push(self.command_item("hackdesk.export.markdown", None, cx));
         entries.push(self.command_item("copy-note-content", Some("Copy Content"), cx));
         entries.push(Entry::Separator);

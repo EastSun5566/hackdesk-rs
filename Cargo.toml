@@ -27,6 +27,7 @@ futures = "0.3"
 gpui = "0.3.0"
 # `font-kit` is how macOS draws text; without it GPUI draws none there.
 gpui_platform = { version = "0.3.0", features = ["x11", "wayland", "font-kit"] }
+hackdesk-ai = { path = "crates/ai" }
 hackdesk-commands = { path = "crates/commands" }
 hackdesk-document = { path = "crates/document" }
 hackdesk-hackmd = { path = "crates/hackmd" }

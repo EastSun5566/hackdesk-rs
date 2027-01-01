@@ -5,12 +5,13 @@
 //! a screenful does.
 
 use super::Editor;
+use super::ai::Marks;
 use super::cards;
 use super::cards::Card;
 use super::cell::Place;
 use super::images::Figure;
 use super::inline::{Lines, PlacedAtom, Tools};
-use super::style::{LineStyle, PANEL_GAP, token_ink};
+use super::style::{Ink, LineStyle, PANEL_GAP, token_ink};
 use super::table::{self, CellLink, Grid, Table};
 use crate::display::{DisplayLine, Piece, Style as RunStyle};
 use crate::markdown::code::LineRole;
@@ -39,6 +40,16 @@ pub(super) struct LaidLine {
     pub shaped: Option<Shaped>,
     /// The widget of the block that ends on this line, drawn under it.
     pub widget: Option<Widget>,
+    /// What AI shows under the passage that ends on this line.
+    pub answer: Option<Answer>,
+}
+
+/// An answer of AI that is not in the note, and what can be done with it.
+pub(super) struct Answer {
+    /// Text that goes below the passage, in its box.
+    pub text: Option<(Lines, Bounds<Pixels>)>,
+    /// Where the buttons go.
+    pub status: Bounds<Pixels>,
 }
 
 /// A line's text as it is drawn.
@@ -48,6 +59,8 @@ pub(super) struct Shaped {
     pub text: Lines,
     /// The first row's left edge, not counting its hanging indent.
     pub origin: Point<Pixels>,
+    /// The colours behind what AI changes, in the drawn text.
+    pub tints: Vec<(Range<usize>, Tint)>,
 }
 
 /// A block drawn as something else than its text.
@@ -73,9 +86,18 @@ pub(super) enum WidgetKind {
     Card(Card),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tint {
+    /// The passage that is being rewritten.
+    Target,
+    Deleted,
+    Inserted,
+}
+
 impl LaidLine {
     pub fn bottom(&self) -> Pixels {
-        self.widget.as_ref().map_or(self.top + self.height, |w| w.bounds.bottom())
+        let widget = self.widget.as_ref().map(|w| w.bounds.bottom());
+        self.answer.as_ref().map(|a| a.status.bottom()).or(widget).unwrap_or(self.top + self.height)
     }
 }
 
@@ -87,9 +109,9 @@ pub(super) struct Heights {
 }
 
 impl Heights {
-    fn key(text: &str, shown: bool, style: Option<&LineStyle>) -> u64 {
+    fn key(text: &str, shown: bool, inserted: &[(usize, &str)], style: Option<&LineStyle>) -> u64 {
         let mut hasher = DefaultHasher::new();
-        (text, shown).hash(&mut hasher);
+        (text, shown, inserted).hash(&mut hasher);
         if let Some(style) = style {
             style.hash_height(&mut hasher);
         }
@@ -129,6 +151,10 @@ impl Layout {
         let edited = editor.cell.as_ref();
         let edits = |table: &Range<usize>| edited.is_some_and(|cell| cell.table == table.start);
         let mut edited_line = None;
+        let marks = editor.ai_marks();
+        let below = editor.ai_below().map(|offset| editor.line_of(offset));
+        // The line under which the answer still has to go.
+        let mut waits = false;
 
         // For each line, the table or other block it is part of.
         let mut block_of = vec![None; sources.len()];
@@ -154,6 +180,7 @@ impl Layout {
         let mut y = origin.y;
         let mut lines = Vec::with_capacity(sources.len());
         for (n, source) in sources.iter().cloned().enumerate() {
+            waits |= below == Some(n);
             let info = analysis.lines.get(n).copied().unwrap_or_default();
             let shown = info.shows_source(n, active);
             let being_edited = |lines: &Range<usize>| active.is_some_and(|a| a.on(lines));
@@ -161,7 +188,7 @@ impl Layout {
             // Lays out a grid that starts on line `first`, with its height from earlier if out of view.
             let mut grid = |table: Table, first: usize, window: &mut Window| {
                 let start = sources[first].start;
-                let key = Heights::key(&text[start..source.end], false, None);
+                let key = Heights::key(&text[start..source.end], false, &[], None);
                 let top = y + WIDGET_GAP;
                 let known = heights.by_key.get(&key).copied();
                 let estimate = known.unwrap_or_else(|| table.estimate_height(theme));
@@ -218,7 +245,21 @@ impl Layout {
             if let Some(widget) = replaced {
                 let top = y;
                 y = widget.as_ref().map_or(y, Widget::end);
-                lines.push(LaidLine { source, info, shown, top, height: px(0.), shaped: None, widget });
+                let wants = waits && widget.is_some();
+                let answer =
+                    wants.then(|| Answer::new(editor, point(origin.x, y), width, tools, window)).flatten();
+                waits &= !wants;
+                y = answer.as_ref().map_or(y, |a| a.status.bottom());
+                lines.push(LaidLine {
+                    source,
+                    info,
+                    shown,
+                    top,
+                    height: px(0.),
+                    shaped: None,
+                    widget,
+                    answer,
+                });
                 continue;
             }
 
@@ -233,7 +274,8 @@ impl Layout {
             }
             let column = (width - style.left - style.right).max(px(1.));
             let top = y;
-            let key = Heights::key(&text[source.clone()], shown, Some(&style));
+            let marks = Marks::on(&marks, &source);
+            let key = Heights::key(&text[source.clone()], shown, marks.inserted(), Some(&style));
             let height = heights.by_key.get(&key).copied().unwrap_or_else(|| {
                 // A letter is about 0.45em wide, and a CJK character of three bytes 1em.
                 let rows = (style.size * 0.4 * source.len() as f32 / column).ceil().max(1.);
@@ -241,7 +283,7 @@ impl Layout {
             });
             let in_view = y + height > visible.start && y < visible.end;
             let (shaped, height) = if in_view || n.abs_diff(cursor_line) <= 1 {
-                let display = match (info.code, shown) {
+                let mut display = match (info.code, shown) {
                     // A closed fence shows its language in place of its first line.
                     (Some(code), false) if code.role == LineRole::Header => {
                         label_line(fence.map_or("Metadata", |f| &f.label), source.len())
@@ -249,17 +291,22 @@ impl Layout {
                     (Some(code), false) if code.role == LineRole::Footer => label_line("", source.len()),
                     _ => DisplayLine::build(text, n, source.clone(), analysis, active),
                 };
+                let (mut inks, tints) = marks.show(&mut display, &theme.colors);
+                inks.extend(highlight.line(editor, n, &info, theme).into_iter().map(|ink| {
+                    // The colours of code are of its text without what AI inserts.
+                    let Range { start, end } = ink.range;
+                    Ink { range: display.to_display(start)..display.to_display(end), ..ink }
+                }));
                 let marked =
                     editor.doc.marked.clone().filter(|m| source.start <= m.start && m.end <= source.end);
                 let marked = marked.map(|m| {
                     display.to_display(m.start - source.start)..display.to_display(m.end - source.start)
                 });
-                let tokens = highlight.line(editor, n, &info, theme);
-                let lines = Lines::new(&display, &style, column, marked, &tokens, tools, window);
+                let lines = Lines::new(&display, &style, column, marked, &inks, tools, window);
                 let height = lines.height + style.padding();
                 heights.by_key.insert(key, height);
                 let origin = point(origin.x + style.left, y + style.top);
-                (Some(Shaped { style, display, text: lines, origin }), height)
+                (Some(Shaped { style, display, text: lines, origin, tints }), height)
             } else {
                 (None, height)
             };
@@ -283,7 +330,11 @@ impl Layout {
             if info.gap_below {
                 y += PANEL_GAP;
             }
-            lines.push(LaidLine { source, info, shown, top, height, shaped, widget });
+            let answer = std::mem::take(&mut waits)
+                .then(|| Answer::new(editor, point(origin.x, y), width, tools, window));
+            let answer = answer.flatten();
+            y = answer.as_ref().map_or(y, |a| a.status.bottom());
+            lines.push(LaidLine { source, info, shown, top, height, shaped, widget, answer });
         }
         Self { bounds: Bounds::new(origin, size(width, y - origin.y)), lines, edited: edited_line }
     }
@@ -358,6 +409,9 @@ impl Layout {
     pub(super) fn offset_at(&self, p: Point<Pixels>) -> usize {
         let n = self.lines.partition_point(|l| l.bottom() <= p.y).min(self.lines.len().saturating_sub(1));
         let Some(line) = self.lines.get(n) else { return 0 };
+        if line.answer.as_ref().is_some_and(|answer| p.y >= answer.top()) {
+            return line.source.end;
+        }
         if let Some(widget) = &line.widget
             && p.y >= line.top + line.height
         {
@@ -381,9 +435,12 @@ impl Layout {
         };
         if let Some(shaped) = &line.shaped {
             let row = shaped.text.row_of(shaped.display.to_display(offset - line.source.start));
-            let next = if down { Some(row + 1) } else { row.checked_sub(1) };
-            if let Some(row) = next.filter(|r| *r < shaped.text.row_count()) {
-                return on_row(line, shaped, row);
+            let rows: Vec<usize> =
+                if down { (row + 1..shaped.text.row_count()).collect() } else { (0..row).rev().collect() };
+            // A row of text that AI inserts is not a place of its own in the source.
+            let places = rows.into_iter().map(|row| on_row(line, shaped, row));
+            if let Some(to) = { places }.find(|to| if down { *to > offset } else { *to < offset }) {
+                return to;
             }
         }
         let next = if down { self.lines.get(n + 1) } else { n.checked_sub(1).map(|n| &self.lines[n]) };
@@ -423,6 +480,53 @@ impl Layout {
         let line = self.lines.get(n)?;
         let card = line.widget.as_ref().and_then(Widget::card)?;
         card.bounds.contains(&p).then_some((line.source.start, card))
+    }
+}
+
+/// The space around an answer's box, and inside it; and above and below the buttons.
+const ANSWER_GAP: Pixels = px(6.);
+const ANSWER_PADDING: (Pixels, Pixels) = (px(8.), px(12.));
+pub(super) const ANSWER_BAR: Pixels = px(3.);
+const STATUS_PADDING: Pixels = px(4.);
+
+impl Answer {
+    /// Lays out what AI shows now, from `at` down. `None` if it shows nothing.
+    fn new(
+        editor: &Editor,
+        at: Point<Pixels>,
+        width: Pixels,
+        tools: Tools,
+        window: &mut Window,
+    ) -> Option<Self> {
+        let (answer, status) = editor.ai_answer()?;
+        let mut y = at.y;
+        let text = answer.map(|answer| {
+            let mut line = DisplayLine::default();
+            line.insert(0, answer);
+            let (above, beside) = ANSWER_PADDING;
+            let room = (width - beside * 2. - ANSWER_BAR).max(px(1.));
+            let lines = Lines::new(&line, &LineStyle::body(tools.theme), room, None, &[], tools, window);
+            let height = lines.height + above * 2.;
+            let bounds = Bounds::new(point(at.x, y + ANSWER_GAP), size(width, height));
+            y = bounds.bottom() + ANSWER_GAP;
+            (lines, bounds)
+        });
+        let status = Bounds::new(point(at.x, y), size(width, status + STATUS_PADDING * 2.));
+        Some(Self { text, status })
+    }
+
+    fn top(&self) -> Pixels {
+        self.text.as_ref().map_or(self.status.top(), |(_, bounds)| bounds.top() - ANSWER_GAP)
+    }
+
+    /// Where the text starts in its box.
+    pub(super) fn text_origin(bounds: &Bounds<Pixels>) -> Point<Pixels> {
+        bounds.origin + point(ANSWER_BAR + ANSWER_PADDING.1, ANSWER_PADDING.0)
+    }
+
+    /// Where the buttons start.
+    pub(super) fn status_origin(&self) -> Point<Pixels> {
+        self.status.origin + point(px(0.), STATUS_PADDING)
     }
 }
 
@@ -505,13 +609,7 @@ struct Highlight<'a> {
 }
 
 impl<'a> Highlight<'a> {
-    fn line(
-        &mut self,
-        editor: &'a Editor,
-        n: usize,
-        info: &LineInfo,
-        theme: &Theme,
-    ) -> Vec<(Range<usize>, gpui::Hsla, bool)> {
+    fn line(&mut self, editor: &'a Editor, n: usize, info: &LineInfo, theme: &Theme) -> Vec<Ink> {
         let Some(code) = info.code else { return Vec::new() };
         let (Some(index), LineRole::Content { .. }) = (code.fence, code.role) else { return Vec::new() };
         let mut highlighter = editor.highlighter.borrow_mut();
@@ -529,7 +627,7 @@ impl<'a> Highlight<'a> {
             .iter()
             .map(|(range, token)| {
                 let (color, slanted) = token_ink(*token, &theme.colors);
-                (range.clone(), color, slanted)
+                Ink { range: range.clone(), color, slanted, struck: false }
             })
             .collect()
     }

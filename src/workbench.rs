@@ -16,6 +16,7 @@
 //! A window shows one workspace at a time: a Local Vault folder, My Workspace or a team. Each
 //! keeps its own [`Desk`] of open tabs, so switching away and back changes nothing in it.
 
+mod ai;
 mod book;
 mod cards;
 mod chrome;
@@ -51,8 +52,9 @@ pub use commands::is_available;
 pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk};
 
 use self::switcher::Switcher;
+use crate::ai::Ai;
 use crate::dialog::{Dialog, DialogEvent};
-use crate::editor::Embed;
+use crate::editor::{AiEvent, Editor, Embed};
 use crate::finder::{self, FinderResult};
 use crate::hackmd::{Account, Team, User, Workspace};
 use crate::keymap::{self, GoToWorkspace, Platform, Run};
@@ -77,6 +79,7 @@ use gpui::{
     App, Context, CursorStyle, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
     Render, Subscription, Task, Window, WindowHandle, div, prelude::*,
 };
+use hackdesk_ai::Service;
 use hackdesk_workspace::{PaneId, TabId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -145,6 +148,8 @@ pub struct Workbench {
     clicked_link: Option<Embed>,
     /// A place in a note that a view asked to show, for the next frame.
     wanted_text: Option<(TabId, usize)>,
+    /// What an answer of AI asked for in this editor, for the next frame.
+    wanted_from_ai: Option<(Entity<Editor>, AiEvent)>,
     /// The window that presents slides, if one was opened.
     presentation: Option<WindowHandle<Slides>>,
     vault: Arc<VaultService<FolderSource>>,
@@ -155,6 +160,8 @@ pub struct Workbench {
     /// The Local Vault folder shown, or last shown, if any.
     root: Option<PathBuf>,
     settings: Option<AppSettings>,
+    /// The AI providers, for all editors.
+    ai: Entity<Ai>,
     /// The home folder, where the app keeps its files.
     home: PathBuf,
     preferences: Preferences,
@@ -250,18 +257,23 @@ impl Workbench {
         let finder = cx.new(|cx| TextField::new("", "Search notes", cx));
         let finder_events =
             cx.subscribe(&finder, |this, _, TextFieldEvent::Changed, cx| this.refresh_finder(cx));
+        let ai = settings.as_ref().map(|settings| settings.saved().ai.clone()).unwrap_or_default();
+        let tools = Service::new(env!("CARGO_PKG_VERSION"), home.join(".hackdesk").join("native").join("ai"));
+        let ai = cx.new(|_| Ai::new(ai, Arc::new(tools)));
         let mut workbench = Self {
             focus_handle: cx.focus_handle(),
             tabs_focus: cx.focus_handle(),
             awaited: None,
             clicked_link: None,
             wanted_text: None,
+            wanted_from_ai: None,
             presentation: None,
             vault: Arc::new(VaultService::new(source)),
             folders,
             started_with: folder,
             root: None,
             settings,
+            ai,
             home: home.to_owned(),
             preferences: Preferences::load(home),
             snapshot: None,
@@ -974,6 +986,7 @@ impl Workbench {
             }
         };
         self.apply_settings(cx);
+        self.ai.update(cx, |ai, cx| ai.apply(&saved.ai, cx));
         let mode = self.editor_mode();
         for editor in self.editors() {
             editor.update(cx, |editor, cx| editor.set_mode(mode, cx));
@@ -1091,6 +1104,7 @@ impl Render for Workbench {
             self.open_link(target, window, cx);
         }
         self.show_wanted_text(window, cx);
+        self.show_wanted_from_ai(window, cx);
         self.focus_awaited(window, cx);
         self.follow_book(cx);
         self.uncover_slides(cx);

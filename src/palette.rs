@@ -614,7 +614,7 @@ mod tests {
     #[test]
     fn commands_say_why_they_cannot_run() {
         let commands = results(&Mode::Commands, "", &source());
-        assert!(commands.iter().all(|c| matches!(&c.target, Target::Command(id) if *id != "ai-assist")));
+        assert!(commands.iter().all(|c| matches!(&c.target, Target::Command(id) if *id != "dictate")));
         let save = commands.iter().find(|c| c.title == "Save Note").unwrap();
         assert!(save.disabled && !save.detail.is_empty());
         let last = results(&Mode::Commands, "plan", &source()).pop().unwrap();

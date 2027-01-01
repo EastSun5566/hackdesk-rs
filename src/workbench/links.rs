@@ -233,6 +233,10 @@ impl TabHost<'_> {
 }
 
 impl Host for TabHost<'_> {
+    fn note_title(&self) -> Option<String> {
+        Some(self.workbench.desk.tabs.tab(self.tab)?.title.clone())
+    }
+
     /// The other notes of the workspace, as links from this one.
     fn candidates(&self) -> Vec<NoteCandidate> {
         let Some(id) = self.note_id() else { return Vec::new() };

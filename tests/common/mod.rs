@@ -203,6 +203,9 @@ pub fn open_workbench_with(
     (cx, window)
 }
 
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use it")]
+pub mod ai;
+
 /// Questions to ask, and things to do to, the workbench in a window.
 #[allow(dead_code, reason = "each test binary compiles this module; not all of them use every one")]
 pub mod workbench {

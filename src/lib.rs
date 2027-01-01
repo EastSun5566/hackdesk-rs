@@ -10,6 +10,8 @@
 //! - `vault` (`hackdesk-vault`): Local Vault folders on disk.
 //!
 //! This crate adds the GPUI parts:
+//! - `ai`: the AI providers that are on, and asking them, through `hackdesk-ai`.
+//! - `ai_menu`: the menu of what AI can do with a passage.
 //! - `assets`: the icons and fonts built into the app.
 //! - `completion`: the completion menu's state.
 //! - `dialog`: a small modal dialog that asks for text or a confirmation.
@@ -40,6 +42,8 @@ pub use hackdesk_markdown::display;
 pub use hackdesk_search as search;
 pub use hackdesk_vault as vault;
 
+pub mod ai;
+pub mod ai_menu;
 pub mod assets;
 pub mod comments;
 pub mod comparison;
@@ -86,6 +90,7 @@ fn bind_view_keys(cx: &mut gpui::App) {
     text_field::bind_keys(cx);
     workbench::bind_keys(cx);
     menu::bind_keys(cx);
+    ai_menu::bind_keys(cx);
     palette::bind_keys(cx);
     outline::bind_keys(cx);
     dialog::bind_keys(cx);

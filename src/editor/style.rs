@@ -326,13 +326,24 @@ pub(super) fn token_ink(token: Token, colors: &Colors) -> (Hsla, bool) {
     (ink, false)
 }
 
+/// The colour of a part of a line, whatever its style: that of code, and of text that AI changed.
+#[derive(Clone, Debug)]
+pub(super) struct Ink {
+    /// In the drawn text.
+    pub range: Range<usize>,
+    pub color: Hsla,
+    pub slanted: bool,
+    /// Struck through.
+    pub struck: bool,
+}
+
 /// The faces of a line's runs, joined where one shape can hold them, and the lines under and
 /// through them.
 pub(super) fn faces(
     display: &DisplayLine,
     line: &LineStyle,
     marked: Option<Range<usize>>,
-    tokens: &[(Range<usize>, Hsla, bool)],
+    inks: &[Ink],
     theme: &Theme,
 ) -> (Vec<(usize, Face)>, Vec<Decoration>) {
     let mut faces: Vec<(usize, Face)> = Vec::new();
@@ -341,15 +352,15 @@ pub(super) fn faces(
     for &(len, style) in &display.runs {
         let range = at..at + len;
         at += len;
-        // Cut at the ends of the tokens of code.
+        // Cut where the colour changes.
         let mut cuts = vec![range.start, range.end];
-        let ends = tokens.iter().flat_map(|(r, ..)| [r.start, r.end]);
+        let ends = inks.iter().flat_map(|ink| [ink.range.start, ink.range.end]);
         cuts.extend(ends.filter(|c| range.start < *c && *c < range.end));
         cuts.sort_unstable();
         cuts.dedup();
         for pair in cuts.windows(2) {
-            let token = tokens.iter().find(|(r, ..)| r.start <= pair[0] && pair[1] <= r.end);
-            let face = face(style, pair[1] - pair[0], token.map(|t| (t.1, t.2)), line, theme);
+            let ink = inks.iter().find(|ink| ink.range.start <= pair[0] && pair[1] <= ink.range.end);
+            let face = face(style, pair[1] - pair[0], ink, line, theme);
             match faces.last_mut() {
                 Some((len, last)) if last.joins(&face) => {
                     *len += pair[1] - pair[0];
@@ -360,12 +371,25 @@ pub(super) fn faces(
         }
         decorate(style, range, line, theme, &mut decorations);
     }
+    for Ink { range, color, .. } in inks.iter().filter(|ink| ink.struck) {
+        let (offset, thickness) = (line.size * STRIKE, (line.size * 0.08).max(px(1.)));
+        decorations.push(Decoration {
+            range: range.clone(),
+            color: *color,
+            offset,
+            thickness,
+            dotted: false,
+        });
+    }
     if let Some(range) = marked {
         let color = theme.colors.text_default;
         decorations.push(Decoration { range, color, offset: px(2.), thickness: px(1.), dotted: false });
     }
     (faces, decorations)
 }
+
+/// How far below the baseline a line through text is, in em.
+const STRIKE: f32 = -0.37;
 
 fn decorate(
     style: RunStyle,
@@ -406,11 +430,11 @@ fn decorate(
         add(line.ink, 0.15, 0.08, true);
     }
     if style.strikethrough {
-        add(colors.text_subtle, -0.37, 0.08, false);
+        add(colors.text_subtle, STRIKE, 0.08, false);
     }
 }
 
-fn face(style: RunStyle, len: usize, token: Option<(Hsla, bool)>, line: &LineStyle, theme: &Theme) -> Face {
+fn face(style: RunStyle, len: usize, ink: Option<&Ink>, line: &LineStyle, theme: &Theme) -> Face {
     let colors = &theme.colors;
     let em = line.size;
     let mut face = Face {
@@ -435,7 +459,7 @@ fn face(style: RunStyle, len: usize, token: Option<(Hsla, bool)>, line: &LineSty
     if style.strong || style.alert.is_some() {
         font.weight = FontWeight::BOLD;
     }
-    if style.emphasis || token.is_some_and(|(_, slanted)| slanted) {
+    if style.emphasis || ink.is_some_and(|ink| ink.slanted) {
         font.style = FontStyle::Italic;
     }
 
@@ -472,8 +496,8 @@ fn face(style: RunStyle, len: usize, token: Option<(Hsla, bool)>, line: &LineSty
         };
     }
 
-    let color = if let Some((ink, _)) = token {
-        ink
+    let color = if let Some(ink) = ink {
+        ink.color
     } else if let Some(color) = style.color.filter(|_| !style.syntax) {
         rgb(color)
     } else if let Some(variant) = style.alert {
@@ -517,5 +541,6 @@ fn atom_width(atom: Atom, em: Pixels) -> Pixels {
         Atom::TagIcon(_) => em * 0.85 * 1.3,
         // As wide as what `inline` draws for them.
         Atom::Math(_) | Atom::Icon(_) => px(0.),
+        Atom::NewRow => px(0.),
     }
 }

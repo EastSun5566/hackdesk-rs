@@ -27,6 +27,7 @@ const AVAILABLE: &[&str] = &[
     "new-note-from-template",
     "save-as-template",
     "attach-image",
+    "ai-assist",
     "new-folder",
     "rename-folder",
     "delete-folder",
@@ -234,6 +235,7 @@ impl Workbench {
             "show-note-versions" => self.open_versions(window, cx),
             "share-note" => self.open_share(window, cx),
             "note-settings" => self.open_note_settings(window, cx),
+            "ai-assist" => self.ask_ai(window, cx),
             "new-folder" => self.ask_new_folder(None, window, cx),
             "rename-folder" => {
                 if let Some(folder) = self.desk.selected_folder.clone() {

@@ -5,7 +5,8 @@ use super::{ToastKind, Workbench};
 use crate::dialog::Dialog;
 use crate::hackmd::{Error, Fetched, Note, UpdateNote};
 use crate::note_dialogs::{
-    CompareDialog, NoteDialogEvent, NoteSettings, ReadSource, ShareDialog, TemplatePicker, VersionsDialog,
+    AiComparison, CommandDialog, CompareDialog, NoteDialogEvent, NoteSettings, ReadSource, ShareDialog,
+    TemplatePicker, VersionsDialog,
 };
 use futures::FutureExt;
 use gpui::{
@@ -22,6 +23,8 @@ pub enum NoteDialog {
     Versions(Entity<VersionsDialog>),
     Compare(Entity<CompareDialog>),
     Templates(Entity<TemplatePicker>),
+    AiComparison(Entity<AiComparison>),
+    AiCommand(Entity<CommandDialog>),
 }
 
 impl NoteDialog {
@@ -32,6 +35,8 @@ impl NoteDialog {
             Self::Versions(dialog) => dialog.clone().into_any_element(),
             Self::Compare(dialog) => dialog.clone().into_any_element(),
             Self::Templates(dialog) => dialog.clone().into_any_element(),
+            Self::AiComparison(dialog) => dialog.clone().into_any_element(),
+            Self::AiCommand(dialog) => dialog.clone().into_any_element(),
         }
     }
 
@@ -42,6 +47,8 @@ impl NoteDialog {
             Self::Versions(dialog) => dialog.focus_handle(cx),
             Self::Compare(dialog) => dialog.focus_handle(cx),
             Self::Templates(dialog) => dialog.focus_handle(cx),
+            Self::AiComparison(dialog) => dialog.focus_handle(cx),
+            Self::AiCommand(dialog) => dialog.focus_handle(cx),
         }
     }
 
@@ -50,7 +57,7 @@ impl NoteDialog {
         match self {
             Self::Share(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
             Self::Settings(dialog) => dialog.update(cx, |dialog, cx| dialog.saved(note, cx)),
-            Self::Versions(_) | Self::Compare(_) | Self::Templates(_) => {}
+            _ => {}
         }
     }
 }
@@ -185,6 +192,7 @@ impl Workbench {
                     this.open_draft(title, content, window, cx)
                 }
                 NoteDialogEvent::UseTemplate(id) => this.use_template(id, window, cx),
+                NoteDialogEvent::SaveCommand(command) => this.save_typed_command(command, window, cx),
             });
         self.close_popups();
         window.focus(&view.focus_handle(cx), cx);

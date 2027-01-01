@@ -425,10 +425,12 @@ impl Workbench {
         let quiet = !self.preferences.focus_editor_on_open;
         let mode = self.editor_mode();
         let workbench = cx.weak_entity();
+        let ai = self.ai.clone();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, None, cx);
             editor.quiet = quiet;
             editor.set_mode(mode, cx);
+            editor.use_ai(ai, cx);
             let asked = workbench.clone();
             editor.ask(Rc::new(move |cx| match asked.upgrade() {
                 Some(workbench) => Box::new(TabHost { workbench: workbench.read(cx), tab: id }),
@@ -445,6 +447,10 @@ impl Workbench {
             EditorEvent::Save => this.save(id, cx),
             EditorEvent::Changed => this.edited(&scope, id, &editor, cx),
             EditorEvent::Attach(images) => this.attach_images(&scope, id, images, cx),
+            EditorEvent::Ai(event) => {
+                this.wanted_from_ai = Some((editor, event.clone()));
+                cx.notify();
+            }
             EditorEvent::OpenLink(target) => {
                 this.clicked_link = Some(Embed { kind: LinkKind::Url, target: target.clone() });
                 cx.notify();

@@ -1,15 +1,15 @@
 //! The element that lays out a note and paints it, back to front: panels, the line with the
 //! cursor, bars, the selection, text, widgets, the cursor.
 
-use super::layout::{LaidLine, Layout, Widget, WidgetKind};
+use super::layout::{Answer, LaidLine, Layout, Widget, WidgetKind};
 use super::style::{LineStyle, PANEL_RADIUS};
 use super::{Editor, atoms};
 use crate::markdown::Block;
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    App, Bounds, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, Style, TextAlign, Window,
-    fill, point, px, relative, size,
+    AnyElement, App, AvailableSpace, Bounds, Corners, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point,
+    Style, TextAlign, Window, fill, point, px, relative, size,
 };
 use hackdesk_modes::CursorShape;
 use std::ops::Range;
@@ -20,6 +20,19 @@ const CURSOR_MARGIN: Pixels = px(5.);
 
 pub(super) struct EditorElement {
     pub editor: Entity<Editor>,
+    /// The buttons for an answer of AI, which go under its passage.
+    pub status: Option<AnyElement>,
+}
+
+impl EditorElement {
+    /// Measures the buttons, so that the text makes room for them.
+    fn measure_status(&mut self, width: Pixels, window: &mut Window, cx: &mut App) {
+        if let Some(status) = &mut self.status {
+            let room = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+            let height = status.layout_as_root(room, window, cx).height;
+            self.editor.read(cx).set_ai_status_height(height);
+        }
+    }
 }
 
 impl Element for EditorElement {
@@ -39,8 +52,11 @@ impl Element for EditorElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, ()) {
+        // Its column hardly ever changes between frames.
+        let width = self.editor.read(cx).layout.as_ref().map_or(px(690.), |layout| layout.bounds.size.width);
+        self.measure_status(width, window, cx);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let editor = self.editor.clone();
@@ -69,9 +85,10 @@ impl Element for EditorElement {
         let view = window.content_mask().bounds;
         let visible = view.top()..view.bottom();
         let theme = cx.theme().clone();
+        let width = bounds.size.width;
+        self.measure_status(width, window, cx);
         let follow = self.editor.update(cx, |editor, _| editor.take_followed());
         let editor = self.editor.read(cx);
-        let width = bounds.size.width;
         let mut layout = Layout::new(editor, bounds.origin, width, visible.clone(), &theme, window);
         // Scrolls the least that brings the cursor into view.
         if let Some((caret, height)) = follow.and_then(|at| layout.caret(at)) {
@@ -103,6 +120,11 @@ impl Element for EditorElement {
             layout = Layout::new(editor, origin, width, visible, &theme, window);
         }
         self.editor.update(cx, |editor, cx| editor.after_layout(window, cx));
+        let answer = layout.lines.iter().find_map(|line| line.answer.as_ref());
+        if let (Some(status), Some(answer)) = (&mut self.status, answer) {
+            let room = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+            status.prepaint_as_root(answer.status_origin(), room, window, cx);
+        }
         let atoms =
             layout.lines.iter().filter_map(|l| l.shaped.as_ref()).flat_map(|s| s.text.atoms(s.origin));
         let cards = layout.lines.iter().filter_map(|l| l.widget.as_ref()?.card()?.button());
@@ -177,6 +199,7 @@ impl Element for EditorElement {
             }
         }
 
+        editor.paint_ai(layout, colors, window);
         editor.paint_shown(layout, colors, window);
         editor.paint_matches(layout, colors, window);
 
@@ -212,6 +235,9 @@ impl Element for EditorElement {
             if let Some(widget) = &line.widget {
                 paint_widget(widget, focused.then_some(&selection), &theme, window, cx);
             }
+            if let Some((text, bounds)) = line.answer.as_ref().and_then(|answer| answer.text.as_ref()) {
+                text.paint(Answer::text_origin(bounds), window, cx);
+            }
         }
 
         let editor = self.editor.read(cx);
@@ -224,6 +250,9 @@ impl Element for EditorElement {
             window.paint_quad(fill(Bounds::new(p, size(px(1.2), height)), colors.primary_default));
         }
 
+        if let Some(status) = &mut self.status {
+            status.paint(window, cx);
+        }
         let layout = layout.clone();
         self.editor.update(cx, |editor, _| editor.layout = Some(layout));
     }

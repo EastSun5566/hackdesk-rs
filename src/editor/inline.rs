@@ -12,7 +12,7 @@
 //! Offsets here are byte offsets into the drawn text. Points are relative to the first row's left
 //! edge, not counting the hanging indent.
 
-use super::style::{Decoration, Face, LineStyle, faces};
+use super::style::{Decoration, Face, Ink, LineStyle, faces};
 use crate::display::DisplayLine;
 use crate::markdown::{Atom, Math};
 use crate::rich::{self, Picture, Pictures};
@@ -110,14 +110,14 @@ pub(super) fn natural_width(
 }
 
 impl Lines {
-    /// Shapes `display` in `style`, wrapped to `width`. `marked` is the input method's composition
-    /// and `tokens` the colours of code, both in the drawn text.
+    /// Shapes `display` in `style`, wrapped to `width`. `marked` is the input method's composition,
+    /// in the drawn text.
     pub fn new(
         display: &DisplayLine,
         style: &LineStyle,
         width: Pixels,
         marked: Option<Range<usize>>,
-        tokens: &[(Range<usize>, Hsla, bool)],
+        inks: &[Ink],
         tools: Tools,
         window: &mut Window,
     ) -> Self {
@@ -125,7 +125,7 @@ impl Lines {
         let font_id = text_system.resolve_font(&style.font);
         let (ascent, descent) =
             (text_system.ascent(font_id, style.size), text_system.descent(font_id, style.size).abs());
-        let (faces, decorations) = faces(display, style, marked, tokens, tools.theme);
+        let (faces, decorations) = faces(display, style, marked, inks, tools.theme);
 
         let mut segments = Vec::new();
         let mut at = 0;
@@ -414,7 +414,9 @@ impl Piece {
 fn break_rows(text: &str, segments: &[Segment], width: Pixels, hang: Pixels) -> Vec<Range<usize>> {
     let total: Pixels = segments.iter().map(|s| s.width).sum();
     let alone: Vec<&Range<usize>> = segments.iter().filter(|s| s.alone).map(|s| &s.range).collect();
-    if text.is_empty() || alone.is_empty() && total <= width + hang {
+    let new_row = |s: &&Segment| matches!(s.content, Content::Atom(Atom::NewRow, _));
+    let new_rows: Vec<usize> = segments.iter().filter(new_row).map(|s| s.range.end).collect();
+    if text.is_empty() || alone.is_empty() && new_rows.is_empty() && total <= width + hang {
         return Vec::from([Range { start: 0, end: text.len() }]);
     }
     // The x of every character on one endless row.
@@ -469,7 +471,7 @@ fn break_rows(text: &str, segments: &[Segment], width: Pixels, hang: Pixels) -> 
         }
         last_fit = at;
         // Display math ends the row before it, and its own.
-        let ends = alone.iter().any(|r| at == r.start || at == r.end);
+        let ends = alone.iter().any(|r| at == r.start || at == r.end) || new_rows.contains(&at);
         if ends && at > start && at < text.len() {
             rows.push(start..at);
             start = at;

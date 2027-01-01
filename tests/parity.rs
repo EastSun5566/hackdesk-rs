@@ -954,6 +954,79 @@ fn empty_lists() {
     }
 }
 
+/// AI on a passage: the button after selecting, the menu, and answers in place and below.
+#[test]
+fn ai() {
+    const AWAY: (f32, f32) = (700., 890.);
+    const TRIP: (&str, &str) = (
+        "Trip notes.md",
+        "# Trip notes\n\nWe is planning a trip to Kyoto in the spring, and the trains are book already.\n\n\
+         - Pack light\n- Bring a camera\n\nThe second paragraph stays as it is, after the list.\n",
+    );
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        Shots::open_with(home.path(), mode, 900., &[TRIP]);
+        let file = home.path().join(".hackdesk/settings.json");
+        let settings = std::fs::read_to_string(&file).unwrap();
+        let ai = common::ai::settings(common::ai::TO_DOS);
+        std::fs::write(&file, settings.replacen('{', &format!("{{{ai},"), 1)).unwrap();
+        let mut shots = Shots::over(home.path(), mode, 900.);
+        let (cx, window) = (&mut shots.cx, shots.window);
+        let fake = common::ai::FakeAi::in_window(cx, window);
+        common::workbench::open_note(cx, window, "Trip notes");
+        drag(cx, window, (626., 187.), &[(766., 187.)]);
+        release(cx, window, (766., 187.));
+        // The line with the cursor shows its source a moment after the mouse.
+        cx.advance_clock(Duration::from_millis(200));
+        shots.save("40-chip", AWAY);
+
+        let pick = |shots: &mut Shots, keys| {
+            shots.click((700., 187.), 1);
+            shots.cx.advance_clock(Duration::from_millis(200));
+            shots.press(if cfg!(target_os = "macos") {
+                "home shift-end cmd-k"
+            } else {
+                "home shift-end ctrl-k"
+            });
+            shots.press(keys);
+        };
+        pick(&mut shots, "");
+        shots.save("40-menu", AWAY);
+        shots.press("m a k e space i t space f o r m a l");
+        shots.save("40-menu-typed", AWAY);
+        shots.press("up enter");
+        common::ai::until_answered(&mut shots.cx, window);
+        shots.save("40-replace", AWAY);
+        shots.click((1130., 219.), 1);
+        shots.save("40-save-command", AWAY);
+        shots.press("escape");
+        shots.click((760., 219.), 1);
+        shots.save("40-compare", AWAY);
+        shots.press("escape");
+        shots.press("escape");
+        pick(&mut shots, "enter");
+        common::ai::until_answered(&mut shots.cx, window);
+        shots.save("40-below", AWAY);
+        shots.press("escape");
+
+        // What HackDesk shows in these only for a moment.
+        fake.state().answer = None;
+        pick(&mut shots, "enter");
+        let answers =
+            |w: &Workbench, app: &gpui::App| w.active_editor().unwrap().read(app).ai_answer_text().is_some();
+        common::ai::until(&mut shots.cx, window, "the answer starts", answers);
+        shots.save("40-running", AWAY);
+        shots.press("escape");
+        fake.state().answer =
+            Some(Err("Claude Code is not signed in. Run claude in a terminal and sign in.".into()));
+        pick(&mut shots, "enter");
+        let failed =
+            |w: &Workbench, app: &gpui::App| w.active_editor().unwrap().read(app).ai_error().is_some();
+        common::ai::until(&mut shots.cx, window, "it says why", failed);
+        shots.save("40-error", AWAY);
+    }
+}
+
 #[test]
 fn asking_and_naming() {
     dialogs("light");

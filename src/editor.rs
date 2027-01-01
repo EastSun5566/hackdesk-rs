@@ -21,6 +21,8 @@ use crate::markdown::{self, Active, Analysis, Atom};
 use crate::rich::Pictures;
 use crate::scrollbar::{self, scrollbar};
 use crate::theme::ActiveTheme;
+pub use ai::{AiEvent, AiResult};
+use ai::{AiState, DiscardAnswer};
 use cards::Cards;
 pub use cards::{CardSource, Embed, NoteCard};
 use cell::Cell;
@@ -43,6 +45,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod ai;
 mod atoms;
 mod cards;
 mod cell;
@@ -249,6 +252,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-end", DocumentEnd, editor),
         ]);
     }
+    // Of two bindings in the same context the later one counts, and an answer of AI comes first.
+    ai::bind_keys(cx);
 }
 
 pub struct Editor {
@@ -300,6 +305,7 @@ pub struct Editor {
     lines: markdown::LineCache,
     /// Vim and the like.
     modes: Modes,
+    ai: AiState,
 }
 
 /// Gives what the editor asks the app for, at the moment it asks.
@@ -361,6 +367,7 @@ impl Editor {
             cell: None,
             lines: markdown::LineCache::default(),
             modes: Modes::default(),
+            ai: AiState::default(),
         };
         editor.analyze();
         cx.on_release(|editor, cx| {
@@ -382,6 +389,7 @@ impl Editor {
         // Forget the code of blocks that are gone.
         self.highlighter.get_mut().keep(self.analysis.fences.len());
         self.find.refresh(&self.doc.text);
+        self.follow_ai();
         self.check_cell();
         // Where the source shows must fit the new text, even while the mouse is down.
         if self.revealed.is_some() {
@@ -486,6 +494,7 @@ impl Editor {
     /// Call after only the selection changed.
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.offer_ai(false, cx);
         self.check_cell();
         self.sync_mode();
         self.follow_cursor = true;
@@ -860,6 +869,8 @@ impl Editor {
             return;
         }
         self.sync_mode();
+        self.offer_ai(true, cx);
+        cx.notify();
         self.settling += 1;
         let press = self.settling;
         cx.spawn(async move |editor, cx| {
@@ -955,6 +966,7 @@ pub enum EditorEvent {
     OpenCard(Embed),
     /// Images were pasted or dropped, to put at the cursor.
     Attach(Vec<ImageSource>),
+    Ai(AiEvent),
 }
 
 /// An image to put in a note.
@@ -1012,9 +1024,10 @@ impl Render for Editor {
         if self.path.is_some() {
             window.set_window_title(&self.title());
         }
+        let status = self.render_ai_status(cx);
         let text = div()
             .id("editor")
-            .key_context("Editor")
+            .key_context(if self.has_ai_status() { "Editor ai" } else { "Editor" })
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
@@ -1029,6 +1042,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::ask_ai))
+            .on_action(cx.listener(Self::accept_answer))
+            .on_action(cx.listener(|this, _: &DiscardAnswer, w, cx| this.close_ai(w, cx)))
             .on_action(cx.listener(|this, _: &ShiftEnter, w, cx| match this.cell {
                 Some(_) => this.go_to_next_cell(false, w, cx),
                 None => this.enter(&Enter, w, cx),
@@ -1156,7 +1172,7 @@ impl Render for Editor {
                         .px(px(30.))
                         .pt(px(24.))
                         .pb(window.viewport_size().height * 0.36)
-                        .child(EditorElement { editor: cx.entity() }),
+                        .child(EditorElement { editor: cx.entity(), status }),
                 ),
             )
             .children(self.render_menu(cx));
@@ -1180,6 +1196,7 @@ impl Render for Editor {
                     .child(scrollbar("editor-scrollbar", &self.scroll))
                     .children(self.render_mode_help(cx)),
             )
+            .children(self.render_ai(window, cx))
             .children(self.render_mode(window, cx))
             .children(self.render_find(window, cx))
     }

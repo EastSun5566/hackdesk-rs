@@ -13,8 +13,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
     IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
-    ScrollEvent, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, div, fill, point, prelude::*, px, relative, size,
+    ScrollEvent, SharedString, Style, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 
@@ -109,6 +109,22 @@ pub enum TextFieldEvent {
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
+
+/// Cuts what is typed in `field` after `longest` characters, and draws the view that owns it again.
+pub(crate) fn keep_within<T: 'static>(
+    field: &Entity<TextField>,
+    longest: usize,
+    cx: &mut Context<T>,
+) -> Subscription {
+    cx.subscribe(field, move |_, field, TextFieldEvent::Changed, cx| {
+        let text = field.read(cx).text();
+        if let Some((end, _)) = text.char_indices().nth(longest) {
+            let text = text[..end].to_owned();
+            field.update(cx, |field, cx| field.set_text(&text, cx));
+        }
+        cx.notify();
+    })
+}
 
 impl TextField {
     pub fn new(

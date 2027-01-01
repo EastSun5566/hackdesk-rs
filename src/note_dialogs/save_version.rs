@@ -4,7 +4,7 @@
 use crate::dialog::Confirm;
 use crate::hackmd::{CreateVersion, CreatedVersion, HackmdService, NoteVersion, UpdateVersion, VersionRef};
 use crate::settings_dialog::{field, text_area};
-use crate::text_field::{TextField, TextFieldEvent};
+use crate::text_field::{TextField, keep_within};
 use crate::theme::ActiveTheme;
 use crate::ui::{self, ButtonKind};
 use gpui::{
@@ -63,17 +63,8 @@ impl SaveVersion {
         };
         let name = cx.new(|cx| TextField::new(name, "Before launch", cx).form_field());
         let description = cx.new(|cx| TextField::new(description, "", cx).form_field().multiline());
-        let limit = |field: &Entity<TextField>, longest: usize, cx: &mut Context<Self>| {
-            cx.subscribe(field, move |_, field, TextFieldEvent::Changed, cx| {
-                let text = field.read(cx).text();
-                if let Some((end, _)) = text.char_indices().nth(longest) {
-                    let text = text[..end].to_owned();
-                    field.update(cx, |field, cx| field.set_text(&text, cx));
-                }
-                cx.notify();
-            })
-        };
-        let _changes = [limit(&name, NAME_LENGTH, cx), limit(&description, DESCRIPTION_LENGTH, cx)];
+        let _changes =
+            [keep_within(&name, NAME_LENGTH, cx), keep_within(&description, DESCRIPTION_LENGTH, cx)];
         Self { service, note_id, mode, dirty, name, description, message: None, saving: None, _changes }
     }
 

@@ -1,10 +1,12 @@
 //! The dialogs of a HackMD note: who can read it and its links ([`ShareDialog`]), its tags, folder and
 //! description ([`NoteSettings`]), and its saved versions ([`VersionsDialog`]). [`CompareDialog`] is for
-//! any note that changed where it is kept, and [`TemplatePicker`] starts a new one.
+//! any note that changed where it is kept, and [`TemplatePicker`] starts a new one. [`AiComparison`] shows
+//! what an answer of AI changes, and [`CommandDialog`] is the form of a saved AI command.
 //!
 //! The first two only collect changes. [`NoteDialogEvent`] asks the workbench to save them, which then
 //! calls `saved`; the dialog stays open and says so. The versions are read and named by their dialog.
 
+mod ai;
 mod compare;
 mod save_version;
 mod settings;
@@ -12,6 +14,7 @@ mod share;
 mod templates;
 mod versions;
 
+pub use ai::{AiComparison, CommandDialog, CommandForm};
 pub use compare::{CompareDialog, ReadSource};
 pub use settings::NoteSettings;
 pub use share::ShareDialog;
@@ -21,6 +24,7 @@ pub use versions::VersionsDialog;
 use crate::assets::Icon;
 use crate::dialog::{CloseDialog, tab_inside};
 use crate::hackmd::UpdateNote;
+use crate::settings::AiCommand;
 use crate::settings_dialog::{caption, label};
 use crate::theme::ActiveTheme;
 use crate::ui::{self, ButtonKind};
@@ -51,6 +55,8 @@ pub enum NoteDialogEvent {
     },
     /// Start a new note from the template with this id.
     UseTemplate(String),
+    /// Save a command of AI, new or changed.
+    SaveCommand(AiCommand),
 }
 
 /// A note's title, as a dialog names it.

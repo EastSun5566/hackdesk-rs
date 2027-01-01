@@ -3082,6 +3082,7 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_wgpu",
  "gtk",
+ "hackdesk-ai",
  "hackdesk-commands",
  "hackdesk-document",
  "hackdesk-hackmd",

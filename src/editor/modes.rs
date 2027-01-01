@@ -285,7 +285,7 @@ impl Editor {
     fn mode_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let finds =
             finds(keystroke, self.modes.kind) || (keystroke.key == "escape" && self.find_field().is_some());
-        if self.cell.is_some() || finds {
+        if self.cell.is_some() || finds || self.takes_for_ai(keystroke, cx) {
             return false;
         }
         let Some(key) = key_name(keystroke) else { return false };
