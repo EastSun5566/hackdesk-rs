@@ -4,11 +4,13 @@
 //! Each change is sent in the background. The sidebar shows a new name or place at once; when
 //! HackMD answers, its lists are read again, which also puts back what a failed change showed.
 
+use super::notes::deleted;
 use super::{ToastKind, Workbench};
 use crate::hackmd::{
     CreateFolder, CreateNote, Document, Error, Fetched, HackmdService, RestoreFailure, Restored,
-    UpdateFolder, UpdateNote, Workspace, folders,
+    UpdateFolder, UpdateNote, Workspace,
 };
+use crate::tree::TreeItems;
 use gpui::{Context, Window};
 use hackdesk_workspace::{Identity, Note};
 use std::fmt::Display;
@@ -17,6 +19,8 @@ use std::time::Duration;
 
 /// How long a deleted note can be brought back with a click.
 const UNDO_FOR: Duration = Duration::from_secs(10);
+/// HackMD brings back at most this many notes at once.
+const RESTORE_BATCH: usize = 100;
 
 /// A HackMD workspace: the client to reach it, and its team (`None`: My Workspace).
 pub(super) type Place = (Arc<HackmdService>, Option<String>);
@@ -84,32 +88,6 @@ impl Workbench {
         );
     }
 
-    /// Moves a note into a folder (`None`: the top level).
-    pub(super) fn move_hackmd_note(
-        &mut self,
-        (service, team): Place,
-        id: &str,
-        folder: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(note) = self.tree.notes.iter_mut().find(|n| n.id == id) {
-            note.folder = folder.map(str::to_owned);
-        }
-        let (id, folder) = (id.to_owned(), folder.map(str::to_owned));
-        let change = UpdateNote { parent_folder_id: Some(folder.clone()), ..Default::default() };
-        self.change_hackmd(
-            "Failed to move note.",
-            async move { service.update_note(team.as_deref(), &id, &change).await },
-            move |this, note, cx| {
-                this.hackmd_note_changed(&note, cx);
-                this.reveal_folder(folder.as_deref());
-                this.desk.selected_folder = folder;
-                this.preview_note(&note.note.id, cx);
-            },
-            cx,
-        );
-    }
-
     /// Shows a changed note's title in its tabs.
     pub(super) fn hackmd_note_changed(&mut self, changed: &Document, cx: &mut Context<Self>) {
         let mut note = Note::new(self.identity(&changed.note.id), &changed.note.title);
@@ -168,59 +146,106 @@ impl Workbench {
         self.create_hackmd_note("Failed to duplicate note.", copy, None, cx);
     }
 
-    /// Moves a note to HackMD's trash and closes its tabs, with any unsaved text. A personal note can
-    /// be brought back for a few seconds.
-    pub(super) fn delete_hackmd_note(
-        &mut self,
-        (service, team): Place,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (id, scope) = (id.to_owned(), self.scope());
-        let title = self.find_note(&id).map(|n| n.title.clone()).unwrap_or_default();
-        let deleted = Identity::new("hackmd", team.as_deref(), &id);
-        let next = self.row_after(&id);
+    /// Deletes notes and folders and closes the tabs of the notes, with any unsaved text. HackMD moves
+    /// the notes of a deleted folder out of it. Personal notes go to HackMD's trash, and can be brought
+    /// back for a few seconds.
+    pub(super) fn delete_on_hackmd(&mut self, items: TreeItems, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((service, team)) = self.hackmd_place() else { return };
+        let (scope, next) = (self.scope(), self.row_after(&items));
+        // A note in the history can be from another workspace.
+        let notes: Vec<_> = items
+            .notes
+            .iter()
+            .map(|id| (id.clone(), self.team_of(id), self.find_note(id).map(|n| n.title.clone())))
+            .collect();
+        let parents: Vec<_> =
+            items.folders.iter().map(|id| self.tree.folder(id).and_then(|f| f.parent.clone())).collect();
         cx.spawn_in(window, async move |this, cx| {
-            let result = service.delete_note(team.as_deref(), &id).await;
+            let (mut gone, mut failed) = (TreeItems::default(), None);
+            let (mut closed, mut titles, mut selected) = (Vec::new(), Vec::new(), None);
+            for (id, team, title) in notes {
+                match service.delete_note(team.as_deref(), &id).await {
+                    Ok(_) => {
+                        closed.push(Identity::new("hackmd", team.as_deref(), &id));
+                        titles.push((id.clone(), title.unwrap_or_default()));
+                        gone.notes.push(id);
+                    }
+                    Err(e) => failed = failed.or_else(|| Some(format!("Failed to delete note. {e}"))),
+                }
+            }
+            for (id, parent) in items.folders.into_iter().zip(parents) {
+                match service.delete_folder(team.as_deref(), &id).await {
+                    Ok(_) => {
+                        selected = Some(parent);
+                        gone.folders.push(id);
+                    }
+                    Err(e) => failed = failed.or_else(|| Some(format!("Failed to delete folder. {e}"))),
+                }
+            }
             this.update_in(cx, |this, window, cx| {
-                if let Err(e) = result {
-                    return this.error(format!("Failed to delete note. {e}"), cx);
+                if let Some(failed) = failed {
+                    this.error(failed, cx);
+                }
+                if gone.count() == 0 {
+                    return;
                 }
                 if let Some(desk) = this.desk_mut(&scope) {
-                    desk.tabs.close_note(&deleted);
+                    closed.iter().for_each(|note| desk.tabs.close_note(note));
+                    if let Some(selected) = selected {
+                        desk.selected_folder = selected;
+                    }
                 }
                 if this.scope() == scope {
                     this.focus_row(next, window, cx);
                     this.load_notes(cx);
                 }
-                if team.is_some() {
-                    return this.notice(ToastKind::Success, "Note deleted.", cx);
+                let can_restore = gone.folders.is_empty() && closed.iter().all(|n| n.workspace.is_none());
+                if !can_restore {
+                    return this.notice(ToastKind::Success, deleted(&gone), cx);
                 }
                 let undo = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                    this.restore_hackmd_note(&id, &title, cx)
+                    this.restore_hackmd_notes(titles.clone(), cx)
                 };
-                this.notice_with("Note deleted.", "Undo", undo, UNDO_FOR, cx);
+                this.notice_with(deleted(&gone), "Undo", undo, UNDO_FOR, cx);
             })
             .ok();
         })
         .detach();
     }
 
-    fn restore_hackmd_note(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
+    /// Brings deleted notes back, given with their titles.
+    fn restore_hackmd_notes(&mut self, notes: Vec<(String, String)>, cx: &mut Context<Self>) {
         let Some(service) = self.account.as_ref().map(|a| a.service.clone()) else { return };
-        let (id, title) = (id.to_owned(), super::documents::shown_title(title).to_owned());
         self.change_hackmd(
             "Failed to restore note.",
             async move {
-                let restored = service.restore_notes(std::slice::from_ref(&id)).await;
-                match restored.map_err(|e| e.to_string())?.get(&id) {
-                    Some(Restored::Success) => Ok(()),
-                    Some(Restored::Failure(failure)) => Err(why_not_restored(*failure).to_owned()),
-                    None => Err(why_not_restored(RestoreFailure::Unknown).to_owned()),
+                let (mut restored, mut failed) = (Vec::new(), None);
+                for batch in notes.chunks(RESTORE_BATCH) {
+                    let ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
+                    let outcomes = service.restore_notes(&ids).await?;
+                    for (id, title) in batch {
+                        match outcomes.get(id) {
+                            Some(Restored::Success) => restored.push(title.clone()),
+                            Some(Restored::Failure(failure)) => failed = Some(*failure),
+                            None => failed = Some(RestoreFailure::Unknown),
+                        }
+                    }
+                }
+                Ok::<_, Error>((restored, failed))
+            },
+            |this, (restored, failed), cx| {
+                let what = match &restored[..] {
+                    [] => None,
+                    [title] => Some(format!("“{}”", super::documents::shown_title(title))),
+                    notes => Some(format!("{} notes", notes.len())),
+                };
+                if let Some(what) = what {
+                    this.notice(ToastKind::Success, format!("Restored {what}."), cx);
+                }
+                if let Some(failed) = failed {
+                    this.error(why_not_restored(failed), cx);
                 }
             },
-            move |this, (), cx| this.notice(ToastKind::Success, format!("Restored “{title}”."), cx),
             cx,
         );
     }
@@ -266,57 +291,6 @@ impl Workbench {
             async move { service.update_folder(team.as_deref(), &folder, &change).await },
             |this, folder, _| {
                 this.desk.selected_folder = Some(folder.id).filter(|id| !id.is_empty());
-            },
-            cx,
-        );
-    }
-
-    /// Moves a folder into another (`None`: the top level). `siblings` is the order of the folders
-    /// there, with this one in its new place; without it, HackMD keeps the order it has.
-    pub(super) fn move_hackmd_folder(
-        &mut self,
-        (service, team): Place,
-        id: &str,
-        to: Option<&str>,
-        siblings: Option<Vec<String>>,
-        cx: &mut Context<Self>,
-    ) {
-        let from = self.tree.folder(id).and_then(|f| f.parent.clone());
-        self.tree.place_folder(id, to, siblings.as_deref());
-        let (id, to) = (id.to_owned(), to.map(str::to_owned));
-        let opened = to.clone();
-        self.change_hackmd(
-            "Failed to move folder.",
-            async move {
-                let team = team.as_deref();
-                if from != to {
-                    let change = UpdateFolder { parent_folder_id: Some(to.clone()), ..Default::default() };
-                    service.update_folder(team, &id, &change).await?;
-                }
-                let Some(siblings) = siblings else { return Ok(()) };
-                // HackMD takes the order of every folder at once, so it is read just before.
-                let order = match service.folder_order(team).await {
-                    Fetched::Remote(order) => order,
-                    Fetched::Failed { error, .. } => return Err(error),
-                };
-                let order = folders::place_folder(order, &id, to.as_deref(), &siblings);
-                service.update_folder_order(team, &order).await
-            },
-            move |this, (), _| this.reveal_folder(opened.as_deref()),
-            cx,
-        );
-    }
-
-    /// Deletes a folder. HackMD moves its notes out of it.
-    pub(super) fn delete_hackmd_folder(&mut self, (service, team): Place, id: &str, cx: &mut Context<Self>) {
-        let parent = self.tree.folder(id).and_then(|f| f.parent.clone());
-        let id = id.to_owned();
-        self.change_hackmd(
-            "Failed to delete folder.",
-            async move { service.delete_folder(team.as_deref(), &id).await },
-            move |this, (), cx| {
-                this.desk.selected_folder = parent;
-                this.notice(ToastKind::Success, "Folder deleted.", cx);
             },
             cx,
         );

@@ -878,7 +878,7 @@ fn dot_segments_in_parent_paths_are_refused_before_any_change() {
         let input = NewNote { title: Some("New"), parent_path: Some(parent), ..Default::default() };
         assert!(s.service.create_note(input).is_err());
         assert!(s.service.create_folder(None, Some(parent), "New").is_err());
-        assert!(s.service.move_note(&document.note.id, Some(parent), None).is_err());
+        assert!(s.service.move_note(&document.note.id, Some(parent), None, None).is_err());
         assert!(s.service.move_folder(None, "Projects", Some(parent)).is_err());
     }
     assert_eq!(mutations.load(SeqCst), 0);
@@ -893,9 +893,9 @@ fn folders_and_notes_can_be_created_at_and_moved_to_the_root() {
     s.service.create_folder(None, Some(&projects.relative_path), "Nested").unwrap();
     let id = s.note_in(Some("Projects/Nested"), "Stable", "Body").note.id;
 
-    let snapshot = s.service.move_folder(None, "Projects/Nested", None).unwrap();
+    let snapshot = s.service.move_folder(None, "Projects/Nested", None).unwrap().snapshot;
     assert_eq!(id_at(&snapshot, "Nested/Stable.md"), Some(id.clone()));
-    let moved = s.service.move_note(&id, None, None).unwrap().value;
+    let moved = s.service.move_note(&id, None, None, None).unwrap().value;
     assert_eq!(moved.note.id, id);
     assert_eq!((moved.note.relative_path.as_str(), moved.content.as_str()), ("Stable.md", "Body"));
 
@@ -981,7 +981,7 @@ fn linked_destinations_are_refused_before_creating_or_moving() {
     let input =
         NewNote { title: Some("Escape"), parent_path: Some("escape/new"), content: "Body", vault_id: None };
     assert!(s.service.create_note(input).is_err());
-    assert!(s.service.move_note(&document.note.id, Some("escape/new"), None).is_err());
+    assert!(s.service.move_note(&document.note.id, Some("escape/new"), None, None).is_err());
     assert!(s.service.create_folder(None, Some("escape"), "New").is_err());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     assert_eq!(s.read("Original.md"), "Body");
@@ -1098,4 +1098,68 @@ fn the_picker_creates_one_folder_and_refuses_bad_names() {
     assert!(
         message(create_directory(s.path("missing").to_str().unwrap(), "New")).contains("no longer exists")
     );
+}
+
+// "imports a folder with its files, without links and ignored folders"
+#[test]
+fn a_folder_from_elsewhere_is_copied_with_its_files() {
+    let s = setup();
+    s.write("Trip/Plan.md", "# Here");
+    let outside = s.home.path().join("Trip");
+    fs::create_dir_all(outside.join("Photos")).unwrap();
+    fs::create_dir_all(outside.join(".git")).unwrap();
+    fs::write(outside.join(".git/config"), "x").unwrap();
+    fs::write(outside.join("Plan.md"), "![map](Photos/map.png)").unwrap();
+    fs::write(outside.join("Photos/map.png"), "png").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("Plan.md"), outside.join("Link.md")).unwrap();
+
+    let imported = s.service.import_folder(None, &outside, None).unwrap();
+    assert_eq!(imported.value.relative_path, "Trip 2");
+    assert_eq!(s.read("Trip 2/Plan.md"), "![map](Photos/map.png)");
+    assert_eq!(s.read("Trip 2/Photos/map.png"), "png");
+    assert!(!s.path("Trip 2/.git").exists() && !s.path("Trip 2/Link.md").exists());
+    assert_eq!(s.read("Trip/Plan.md"), "# Here");
+    assert!(outside.join("Plan.md").exists());
+    assert!(imported.snapshot.notes.iter().any(|n| n.relative_path == "Trip 2/Plan.md"));
+}
+
+// "a folder put into itself goes beside itself"
+#[test]
+fn a_folder_copied_onto_itself_goes_beside_itself() {
+    let s = setup();
+    s.write("Work/Trip/Plan.md", "# Plan");
+    s.mkdir("Work/Trip/Inside");
+    let trip = s.path("Work/Trip");
+    let copied = s.service.import_folder(None, &trip, Some("Work/Trip")).unwrap();
+    assert_eq!(copied.value.relative_path, "Work/Trip 2");
+    let into_itself = s.service.import_folder(None, &trip, Some("Work/Trip/Inside"));
+    assert_eq!(message(into_itself), "“Trip” can’t be copied into itself.");
+    let file = s.path("Work/Trip/Plan.md");
+    assert_eq!(message(s.service.import_folder(None, &file, None)), "Only folders can be copied here.");
+}
+
+#[test]
+fn a_moved_note_can_take_its_old_name_back() {
+    let s = setup();
+    s.write("Plan.md", "# One");
+    s.write("Work/Plan.md", "# Two");
+    let notes = s.service.scan(&s.vault()).unwrap().notes;
+    let id = notes.iter().find(|n| n.relative_path == "Plan.md").unwrap().id.clone();
+    let moved = s.service.move_note(&id, Some("Work"), None, None).unwrap().value.note;
+    assert_eq!(moved.relative_path, "Work/Plan 2.md");
+    let back = s.service.move_note(&id, None, Some("Plan"), None).unwrap().value.note;
+    assert_eq!(back.relative_path, "Plan.md");
+}
+
+#[test]
+fn says_where_notes_and_folders_are() {
+    let s = setup();
+    s.write("Plan.md", "# Plan");
+    s.mkdir("Work");
+    let id = s.service.scan(&s.vault()).unwrap().notes[0].id.clone();
+    let paths = s.service.file_paths(None, &["Work"], &[&id]).unwrap();
+    assert_eq!(paths, [s.path("Work"), s.path("Plan.md")]);
+    assert!(s.service.file_paths(None, &["Gone"], &[]).is_err());
+    assert!(s.service.file_paths(None, &["../elsewhere"], &[]).is_err());
 }

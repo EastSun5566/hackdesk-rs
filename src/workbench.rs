@@ -23,6 +23,7 @@ mod commands;
 mod details;
 mod documents;
 mod dragging;
+mod files;
 mod hackmd;
 mod hackmd_notes;
 mod history;
@@ -30,10 +31,12 @@ mod images;
 mod links;
 mod listing;
 mod menus;
+mod moving;
 mod note_dialogs;
 mod notes;
 mod page;
 mod panes;
+mod selecting;
 mod sidebar;
 mod switcher;
 mod templates;
@@ -41,6 +44,7 @@ mod trash;
 mod views;
 
 pub use details::Links;
+pub use files::FileClipboard;
 pub use note_dialogs::NoteDialog;
 
 pub use commands::is_available;
@@ -202,6 +206,7 @@ pub struct Workbench {
     pub finder_results: Vec<FinderResult>,
     pub finder_selected: usize,
     trash: notes::Trash,
+    file_clipboard: Rc<dyn files::FileClipboard>,
     account: Option<Account>,
     user: Option<User>,
     teams: Vec<Team>,
@@ -291,6 +296,7 @@ impl Workbench {
             finder_results: Vec::new(),
             finder_selected: 0,
             trash: notes::system_trash(),
+            file_clipboard: Rc::new(files::SystemClipboard::default()),
             account: None,
             user: None,
             teams: Vec::new(),
@@ -719,8 +725,7 @@ impl Workbench {
             Target::Note(id) => self.open_note(id, window, cx),
             Target::Folder(id) => self.show_folder(id.as_deref(), window, cx),
             Target::Command(id) => self.run(id, window, cx),
-            Target::MoveNote(id, folder) => self.move_note(id, folder.as_deref(), cx),
-            Target::MoveFolder(id, folder) => self.move_folder(id, folder.as_deref(), cx),
+            Target::Move(items, folder) => self.move_items(items, folder.as_deref(), cx),
             Target::Finder(query) => {
                 self.search_notes(window, cx);
                 self.finder.update(cx, |field, cx| field.set_text(query, cx));
@@ -741,10 +746,24 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_dialog_with(dialog, confirmed, |_, _| {}, window, cx);
+    }
+
+    /// [`Self::open_dialog`] for a dialog with another action, which `alternative` does.
+    fn open_dialog_with(
+        &mut self,
+        dialog: Entity<Dialog>,
+        confirmed: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        alternative: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(&dialog, window, move |this, _, event, window, cx| {
             this.close_dialog(window, cx);
-            if let DialogEvent::Confirmed(text) = event {
-                confirmed(this, text.clone(), window, cx);
+            match event {
+                DialogEvent::Confirmed(text) => confirmed(this, text.clone(), window, cx),
+                DialogEvent::Alternative => alternative(this, cx),
+                DialogEvent::Cancelled => {}
             }
         });
         self.close_popups();
@@ -1067,6 +1086,16 @@ impl Render for Workbench {
         div()
             .id("workbench")
             .key_context("Workbench")
+            // After a key press GPUI takes nothing to be under the pointer until the mouse moves, and files
+            // from another app do not count as that: they would fall through.
+            .on_drag_move(|event: &gpui::DragMoveEvent<gpui::ExternalPaths>, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let moved = gpui::PlatformInput::MouseMove(event.event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            })
             .on_action(cx.listener(|this, Run(id): &Run, window, cx| this.run(id, window, cx)))
             .on_action(cx.listener(|this, GoToWorkspace(number): &GoToWorkspace, window, cx| {
                 this.go_to_workspace(*number, window, cx)

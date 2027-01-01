@@ -149,6 +149,9 @@ then do exactly what they do there. All of them are behind one trait, `Mode` in 
 - **Headless screenshots are very useful.** `HeadlessAppContext` with
   `current_headless_renderer` draws PNGs without a screen, so an agent can check what it changed,
   like HackDesk's `pnpm render:preview`.
+- Files dropped from another app right after a key press are lost: GPUI takes nothing to be under the
+  pointer after a key, and a file drag does not count as a mouse move. The workbench sends one itself.
+- GPUI cannot put files on the clipboard, and reads them only on macOS. The `arboard` crate does both.
 - Quiet's 93 GPUI patches are a list of what a mature notes app runs into: CJK line breaking,
   IME, font fallback and HTML on the clipboard may all need work after this prototype.
 

@@ -18,6 +18,7 @@ use crate::paths::{
     is_ignored, lexical_join, normalize_relative, percent_decode, resolve_inside, sanitize_file_name,
     sanitize_folder_name, split_file_name, to_relative,
 };
+use crate::picker;
 use crate::scan::{self, FileState, MAX_MARKDOWN_BYTES, SCAN_CONCURRENCY, hash, note_summary, parallel_map};
 use crate::{
     Attachment, Document, Folder, Image, NOTE_NOT_FOUND, NoteSummary, Result, Revision, Snapshot, VaultError,
@@ -457,18 +458,20 @@ impl<L: FolderList> VaultService<L> {
         })
     }
 
-    /// Moves a note into another folder (`None`: the root), keeping its name if free.
+    /// Moves a note into another folder (`None`: the root), keeping its name if free. `title` gives it
+    /// another one there.
     pub fn move_note(
         &self,
         note_id: &str,
         parent_path: Option<&str>,
+        title: Option<&str>,
         expected: Option<&Revision>,
     ) -> Result<Changed<Document>> {
         let root = self.note_root(note_id)?;
         self.locked(&root, || {
             let note = self.find_note(&root, note_id)?.note;
             let parent = normalize_relative(parent_path)?;
-            let title = note.title.clone();
+            let title = title.unwrap_or(&note.title).to_owned();
             self.relocate_note(&root, note, expected, parent.as_deref(), &title)
         })
     }
@@ -559,7 +562,7 @@ impl<L: FolderList> VaultService<L> {
         vault_id: Option<&str>,
         relative_path: &str,
         parent_path: Option<&str>,
-    ) -> Result<Snapshot> {
+    ) -> Result<Changed<Folder>> {
         let root = self.target_root(vault_id)?;
         self.locked(&root, || {
             let source = self.child(&root, relative_path)?;
@@ -569,8 +572,76 @@ impl<L: FolderList> VaultService<L> {
             let target = directory.join(source.file_name().unwrap_or_default());
             assert_inside(&self.fs, &root, &target)?;
             self.fs.rename(&source, &target)?;
-            self.move_manifest_folder(&root, &to_relative(&root, &source), &to_relative(&root, &target))?;
-            scan::scan(&self.fs, &root)
+            let relative = to_relative(&root, &target);
+            self.move_manifest_folder(&root, &to_relative(&root, &source), &relative)?;
+            self.changed_folder(&root, &relative)
+        })
+    }
+
+    /// Copies a folder from elsewhere on this computer, with its images and other files but without
+    /// links and the folders a vault ignores. It gets a free name, and the original stays. A folder put
+    /// into itself goes beside itself, since pasting a folder just copied means that.
+    pub fn import_folder(
+        &self,
+        vault_id: Option<&str>,
+        from: &Path,
+        parent_path: Option<&str>,
+    ) -> Result<Changed<Folder>> {
+        let root = self.target_root(vault_id)?;
+        let source = self.fs.realpath(from)?;
+        if !self.fs.stat(&source)?.is_dir() {
+            return Err(VaultError::refused("Only folders can be copied here."));
+        }
+        let name = base_name(&source.to_string_lossy()).to_owned();
+        if picker::measure(&source, picker::SIZE_LIMIT).exceeds_limit {
+            return Err(VaultError::refused(format!("“{name}” holds more than 20,000 files and folders.")));
+        }
+        let name = sanitize_folder_name(&name)?;
+        self.locked(&root, || {
+            let mut directory = resolve_inside(&root, parent_path)?;
+            if directory == source && directory != root {
+                directory.pop();
+            }
+            if directory.starts_with(&source) {
+                return Err(VaultError::refused(format!("“{name}” can’t be copied into itself.")));
+            }
+            assert_inside(&self.fs, &root, &directory)?;
+            self.fs.create_dir_all(&directory)?;
+            let target = self.unique_path(&root, &directory, &name, "", "folder")?;
+            self.fs.create_dir(&target)?;
+            if let Err(e) = copy_folder(&source, &target) {
+                // Only what was just copied.
+                std::fs::remove_dir_all(&target).ok();
+                return Err(e.into());
+            }
+            self.changed_folder(&root, &to_relative(&root, &target))
+        })
+    }
+
+    /// Where these folders and notes are on disk, folders first.
+    pub fn file_paths(
+        &self,
+        vault_id: Option<&str>,
+        folders: &[&str],
+        notes: &[&str],
+    ) -> Result<Vec<PathBuf>> {
+        let root = self.target_root(vault_id)?;
+        self.locked(&root, || {
+            let folders = folders.iter().map(|folder| {
+                let path = self.child(&root, folder)?;
+                self.fs.stat(&path)?;
+                Ok(path)
+            });
+            let mut paths = folders.collect::<Result<Vec<_>>>()?;
+            let manifest = Manifest::read(&self.fs, &root)?;
+            for id in notes {
+                let relative = manifest.path_of(id).ok_or_else(|| VaultError::refused(NOTE_NOT_FOUND))?;
+                let path = resolve_inside(&root, Some(relative))?;
+                assert_inside(&self.fs, &root, &path)?;
+                self.fs.stat(&path)?;
+                paths.push(path);
+            }
+            Ok(paths)
         })
     }
 
@@ -660,6 +731,25 @@ pub struct Changed<T> {
 fn check_revision(current_hash: &str, expected: &Revision) -> Result<()> {
     if current_hash != expected.content_hash {
         return Err(VaultError::refused("File changed on disk. Reload it or save a copy before writing."));
+    }
+    Ok(())
+}
+
+/// Copies what is in a folder, by the rules of a scan.
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, name) = (entry.file_type()?, entry.file_name());
+        let target = to.join(&name);
+        if kind.is_dir() && !is_ignored(&name.to_string_lossy()) {
+            std::fs::create_dir(&target)?;
+            copy_folder(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+            let modified = entry.metadata()?.modified()?;
+            // Notes are listed by when they changed. Some disks cannot keep that.
+            std::fs::File::options().write(true).open(&target).and_then(|f| f.set_modified(modified)).ok();
+        }
     }
     Ok(())
 }

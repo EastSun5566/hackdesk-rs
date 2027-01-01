@@ -19,7 +19,7 @@ use crate::search::fuzzy::{FuzzySearch, SearchFields};
 use crate::search::highlight::find_match_ranges;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
-use crate::tree::{Sort, Tree};
+use crate::tree::{Sort, Tree, TreeItems};
 use crate::ui;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
@@ -49,10 +49,8 @@ pub const RESULT_LIMIT: usize = 8;
 pub enum Mode {
     QuickOpen,
     Commands,
-    /// The folders to move a note into, by the note's id.
-    MoveNote(String),
-    /// The folders to move a folder into, by its id.
-    MoveFolder(String),
+    /// The folders to move notes and folders into.
+    Move(TreeItems),
 }
 
 /// What a result opens or runs.
@@ -64,9 +62,8 @@ pub enum Target {
     Folder(Option<String>),
     /// A command, by id.
     Command(&'static str),
-    /// Moves a note, by id, into a folder; `None` is the root.
-    MoveNote(String, Option<String>),
-    MoveFolder(String, Option<String>),
+    /// Moves notes and folders into a folder; `None` is the root.
+    Move(TreeItems, Option<String>),
     /// Shows what was typed in the sidebar's search.
     Finder(String),
 }
@@ -116,16 +113,11 @@ pub fn results(mode: &Mode, query: &str, source: &Source) -> Vec<Item> {
             items
         }
         Mode::Commands => commands(source, query),
-        Mode::MoveNote(note) => {
-            let to = |folder| Target::MoveNote(note.clone(), folder);
-            folders(&source.tree, query).into_iter().map(|f| f.item("Move to", to)).collect()
-        }
-        Mode::MoveFolder(moved) => {
-            let to = |folder| Target::MoveFolder(moved.clone(), folder);
-            // A folder cannot go inside itself.
-            let inside = |id: Option<&str>| source.tree.path(id).iter().any(|f| f.id == *moved);
+        Mode::Move(items) => {
+            let to = |folder| Target::Move(items.clone(), folder);
             let folders = folders(&source.tree, query).into_iter();
-            folders.filter(|f| !inside(f.id.as_deref())).map(|f| f.item("Move to", to)).collect()
+            let folders = folders.filter(|f| source.tree.can_take(f.id.as_deref(), items));
+            folders.map(|f| f.item("Move to", to)).collect()
         }
     }
 }
@@ -262,7 +254,7 @@ fn placeholder(mode: &Mode) -> &'static str {
     match mode {
         Mode::QuickOpen => "Search notes and folders…",
         Mode::Commands => "Search commands…",
-        Mode::MoveNote(_) | Mode::MoveFolder(_) => "Search folders…",
+        Mode::Move(_) => "Search folders…",
     }
 }
 
@@ -270,7 +262,7 @@ fn nothing_found(mode: &Mode) -> &'static str {
     match mode {
         Mode::QuickOpen => "No notes or folders found.",
         Mode::Commands => "No commands found.",
-        Mode::MoveNote(_) | Mode::MoveFolder(_) => "No folders found.",
+        Mode::Move(_) => "No folders found.",
     }
 }
 
@@ -615,8 +607,8 @@ mod tests {
 
     #[test]
     fn a_folder_cannot_move_into_itself() {
-        assert_eq!(titles(Mode::MoveNote("1".into()), ""), ["Root", "Work", "Plans"]);
-        assert_eq!(titles(Mode::MoveFolder("w".into()), ""), ["Root"]);
+        assert_eq!(titles(Mode::Move(TreeItems::note("1")), ""), ["Root", "Work", "Plans"]);
+        assert_eq!(titles(Mode::Move(TreeItems::folder("w")), ""), ["Root"]);
     }
 
     #[test]

@@ -2,8 +2,10 @@
 
 mod common;
 
-use common::workbench::{is_dirty, notices, read, rows, tabs, text, update};
-use common::{click, drag, open_workbench, open_workbench_with, press, redraw, release};
+use common::workbench::{is_dirty, note_id, notices, read, rows, tabs, text, update};
+use common::{
+    click, drag, drop_files, hold_files, open_workbench, open_workbench_with, press, redraw, release,
+};
 use futures::channel::oneshot;
 use gpui::{HeadlessAppContext, MouseButton, WindowHandle};
 use hackdesk_rs::editor::{EditorEvent, Embed};
@@ -862,6 +864,7 @@ fn notes_and_folders_are_dragged_to_other_places() {
     assert_eq!(folders(&mut cx), ["Trips", "Home"], "above Home");
     assert_eq!(*fake.order.lock().unwrap(), json!({"root": ["f1", "f2"]}));
 
+    update(&mut cx, window, |w, _, cx| w.toggle_folder("f1", cx));
     drag_row(&mut cx, window, "Home", "Trips", 0.5);
     assert_eq!(fake.folders.lock().unwrap()["f2"]["parentId"], "f1");
     assert_eq!(folders(&mut cx), ["Trips", "  Home"]);
@@ -1147,4 +1150,93 @@ fn an_upload_is_cancelled_or_finds_its_place_changed() {
     redraw(&mut cx, window);
     let last = notices(&mut cx, window).pop().unwrap();
     assert_eq!(last, "The image was uploaded, but its placeholder was changed, so it was not inserted.");
+}
+
+const UNDO: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+const REDO: &str = if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" };
+
+/// Right-clicks a row and closes its menu, which leaves the keyboard on it.
+fn focus_row(cx: &mut HeadlessAppContext, window: WindowHandle<Workbench>, name: &str) {
+    let row = rows(cx, window).iter().position(|r| r.trim() == name).unwrap();
+    click(cx, window, (150., 149. + 34. * row as f32), MouseButton::Right, 1);
+    press(cx, window, "escape");
+}
+
+// move-undo.spec.ts: "a move on HackMD is taken back"
+#[test]
+fn a_move_on_hackmd_is_taken_back_and_made_again() {
+    let fake = FakeHackmd::new().with_folder("f1", "Trips").with_folder("f2", "Home");
+    let (_dir, fake, mut cx, window) = signed_in_to(fake);
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    let folders = |cx: &mut _| {
+        let is_folder = |r: &String| ["Trips", "Home"].contains(&r.trim());
+        rows(cx, window).into_iter().filter(is_folder).collect::<Vec<_>>()
+    };
+    let before = folders(&mut cx);
+    drag_row(&mut cx, window, "Plan", "Trips", 0.5);
+    drag_row(&mut cx, window, &before[0].clone(), &before[1].clone(), 0.9);
+    let after = folders(&mut cx);
+    assert_eq!(after, [before[1].clone(), before[0].clone()]);
+
+    press(&mut cx, window, UNDO);
+    assert_eq!(folders(&mut cx), before, "folders go back to where they were among the others");
+    assert_eq!(fake.note("n1").folder.as_deref(), Some("f1"));
+    press(&mut cx, window, UNDO);
+    assert_eq!(fake.note("n1").folder, None);
+    press(&mut cx, window, REDO);
+    press(&mut cx, window, REDO);
+    assert_eq!(fake.note("n1").folder.as_deref(), Some("f1"));
+    assert_eq!(folders(&mut cx), after);
+}
+
+// multi-select.spec.ts: "several notes on HackMD are moved and deleted together, and brought back"
+#[test]
+fn several_notes_on_hackmd_are_moved_and_deleted_together_and_brought_back() {
+    let (_dir, fake, mut cx, window) = signed_in_to(FakeHackmd::new().with_folder("f1", "Trips"));
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    // Each is under its tag, which is not selected with them.
+    let notes = ["Diary", "Plan"];
+    let ids = ["n1", "n2"];
+
+    focus_row(&mut cx, window, notes[0]);
+    press(&mut cx, window, "shift-end");
+    assert_eq!(read(&mut cx, window, |w, _| w.selected_rows()), notes);
+    drag_row(&mut cx, window, notes[1], "Trips", 0.5);
+    assert!(ids.iter().all(|id| fake.note(id).folder.as_deref() == Some("f1")));
+    press(&mut cx, window, UNDO);
+    assert!(ids.iter().all(|id| fake.note(id).folder.is_none()));
+
+    focus_row(&mut cx, window, notes[0]);
+    press(&mut cx, window, "shift-end");
+    press(&mut cx, window, if cfg!(target_os = "macos") { "cmd-backspace" } else { "ctrl-backspace" });
+    press(&mut cx, window, "tab enter");
+    assert!(ids.iter().all(|id| fake.note(id).deleted));
+    let count = ids.len();
+    assert!(notices(&mut cx, window).contains(&format!("{count} notes deleted.")));
+    update(&mut cx, window, |w, window, cx| w.press_notice(window, cx));
+    assert!(ids.iter().all(|id| !fake.note(id).deleted));
+    assert!(notices(&mut cx, window).contains(&format!("Restored {count} notes.")));
+}
+
+// file-drop.spec.ts: "Markdown files dropped on a HackMD workspace become notes there"
+#[test]
+fn markdown_files_dropped_on_hackmd_become_notes_there() {
+    let (dir, fake, mut cx, window) = signed_in_to(FakeHackmd::new().with_folder("f1", "Trips"));
+    update(&mut cx, window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(other.join("Album")).unwrap();
+    std::fs::write(other.join("agenda.md"), "# Next week #\n").unwrap();
+    std::fs::write(other.join("list.txt"), "milk\n").unwrap();
+    let files = ["agenda.md", "list.txt", "Album"].map(|name| other.join(name));
+    let row = rows(&mut cx, window).iter().position(|r| r == "Trips").unwrap();
+    let at = (150., 149. + 34. * row as f32);
+    hold_files(&mut cx, window, &files, at);
+    drop_files(&mut cx, window, at);
+    for title in ["Next week", "list"] {
+        let id = note_id(&mut cx, window, title);
+        assert_eq!(fake.note(&id).folder.as_deref(), Some("f1"), "{title}");
+    }
+    let notices = notices(&mut cx, window);
+    let folders = "Folders can’t be added to HackMD. Add Markdown files instead.".to_owned();
+    assert!(notices.contains(&folders) && notices.contains(&"Added 2 items.".to_owned()), "{notices:?}");
 }

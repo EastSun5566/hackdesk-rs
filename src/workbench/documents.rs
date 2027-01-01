@@ -53,6 +53,8 @@ pub struct Desk {
     pub(super) creating: HashSet<String>,
     /// Open folders, by id. The rest are closed.
     pub(super) open_folders: HashSet<String>,
+    /// What was moved in the sidebar, to undo it.
+    pub(super) moves: super::moving::Moves,
     /// Where a new note goes, and the folder highlighted in the sidebar.
     pub(super) selected_folder: Option<String>,
     /// The user closed the last tab, so no note opens by itself.
@@ -254,6 +256,7 @@ impl Workbench {
         let Some(note) = self.note(note_id) else { return };
         self.desk.tabs.open_note(&note, None);
         self.settle(cx);
+        self.select_folder_of(note_id);
         self.focus_opened(window, cx);
     }
 
@@ -269,6 +272,7 @@ impl Workbench {
             _ => self.desk.tabs.open_preview(&note, None),
         }
         self.settle(cx);
+        self.select_folder_of(note_id);
     }
 
     /// Opens the first note of a workspace with no tabs, unless they were closed.
@@ -329,14 +333,19 @@ impl Workbench {
         self.desk.followed = active.clone();
         self.show_active_tab();
         let Some((_, Some(note))) = active else { return };
-        let folder = self.tree.note(&note.id).and_then(|n| n.folder.clone());
-        self.reveal_folder(folder.as_deref());
-        self.desk.selected_folder = folder;
+        self.select_folder_of(&note.id);
         self.sidebar.cursor = sidebar_note(&note.id);
         self.back_in_history(&note.id, cx);
         self.desk.recent.retain(|id| *id != note.id);
         self.desk.recent.insert(0, note.id);
         self.desk.recent.truncate(MAX_RECENT);
+    }
+
+    /// Selects the folder a note is in, so the sidebar highlights the note in there.
+    fn select_folder_of(&mut self, note_id: &str) {
+        let folder = self.tree.note(note_id).and_then(|note| note.folder.clone());
+        self.reveal_folder(folder.as_deref());
+        self.desk.selected_folder = folder;
     }
 
     /// Reads a note for its tab.

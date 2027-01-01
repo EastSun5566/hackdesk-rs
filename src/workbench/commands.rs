@@ -10,6 +10,7 @@ use crate::palette::Mode;
 use crate::preferences::NewTabOpens;
 use crate::settings::{EditorMode, KeyboardNavigation, ThemeMode, ThemePreset, Update};
 use crate::settings_dialog::Page;
+use crate::tree::TreeItems;
 use gpui::{App, Context, Window};
 use hackdesk_commands::hints::Place;
 use hackdesk_commands::keys::{Overrides, shown};
@@ -256,7 +257,7 @@ impl Workbench {
             }
             "move-note-to-folder" => {
                 if let Some(id) = self.active_note_id() {
-                    self.open_palette(Mode::MoveNote(id), window, cx);
+                    self.open_palette(Mode::Move(TreeItems::note(&id)), window, cx);
                 }
             }
             "reveal-note-in-finder" => {

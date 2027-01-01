@@ -7,7 +7,7 @@
 mod common;
 
 use common::workbench::{read, update};
-use common::{click, drag, hover, press, redraw, release, text_system};
+use common::{click, drag, drop_files, hold_files, hover, press, redraw, release, text_system};
 use gpui::{
     AppContext, Focusable, HeadlessAppContext, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
     WindowHandle, point, px, size,
@@ -245,6 +245,37 @@ fn walk(mode: &'static str) {
     shots.save("15-split", AWAY);
     shots.press("cmd-j");
     shots.save("16-leader", AWAY);
+}
+
+/// Several rows at once, dragged rows, and files from another app.
+fn tree_drags(mode: &'static str) {
+    const AWAY: (f32, f32) = (700., 890.);
+    let home = tempfile::tempdir().unwrap();
+    let mut shots = Shots::open(home.path(), mode, 900.);
+    shots.click((150., 148.), 1); // Ideas
+    shots.click((150., 250.), 1); // Projects/Project plan
+    shots.shift_click((150., 318.));
+    shots.save("38-selected", AWAY);
+    shots.right_click((150., 284.));
+    shots.save("38-selected-menu", AWAY);
+    shots.press("escape");
+    drag(&mut shots.cx, shots.window, (150., 284.), &[(150., 278.), (150., 150.), (150., 148.)]);
+    shots.capture("38-dragged");
+    release(&mut shots.cx, shots.window, (700., 600.));
+
+    let folder = home.path().join("Trip");
+    std::fs::create_dir(&folder).unwrap();
+    hold_files(&mut shots.cx, shots.window, std::slice::from_ref(&folder), (150., 148.));
+    shots.capture("38-files");
+    hold_files(&mut shots.cx, shots.window, &[folder], (150., 700.));
+    shots.capture("38-files-root");
+    drop_files(&mut shots.cx, shots.window, (150., 700.));
+    shots.save("38-copy-or-open", AWAY);
+}
+
+#[test]
+fn draws_tree_drags() {
+    modes().into_iter().for_each(tree_drags);
 }
 
 /// Find in Note and the completion menu.

@@ -447,6 +447,55 @@ fn hackmd_note(note: &hackmd::Note, folder: Option<&str>) -> Note {
     }
 }
 
+/// Notes and folders of the tree, by id, to do one thing with. A folder stands for all it holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeItems {
+    pub notes: Vec<String>,
+    pub folders: Vec<String>,
+}
+
+impl TreeItems {
+    pub fn note(id: &str) -> Self {
+        Self { notes: vec![id.to_owned()], folders: Vec::new() }
+    }
+
+    pub fn folder(id: &str) -> Self {
+        Self { notes: Vec::new(), folders: vec![id.to_owned()] }
+    }
+
+    pub fn count(&self) -> usize {
+        self.notes.len() + self.folders.len()
+    }
+
+    /// Such as “3 notes and 1 folder”.
+    pub fn describe(&self) -> String {
+        let count = |items: &[String], name| match items.len() {
+            0 => None,
+            1 => Some(format!("1 {name}")),
+            count => Some(format!("{count} {name}s")),
+        };
+        let all = [count(&self.notes, "note"), count(&self.folders, "folder")];
+        all.into_iter().flatten().collect::<Vec<_>>().join(" and ")
+    }
+}
+
+impl Tree {
+    /// These items without those in a folder that is one of them.
+    pub fn outermost(&self, mut items: TreeItems) -> TreeItems {
+        let folders = items.folders.clone();
+        let inside = |folder: Option<&str>| self.path(folder).iter().any(|f| folders.contains(&f.id));
+        items.notes.retain(|id| !inside(self.note(id).and_then(|note| note.folder.as_deref())));
+        items.folders.retain(|id| !inside(self.folder(id).and_then(|folder| folder.parent.as_deref())));
+        items
+    }
+
+    /// Whether they can go in this folder, or the top level for `None`. A folder cannot go in itself or
+    /// in a folder of its own.
+    pub fn can_take(&self, folder: Option<&str>, items: &TreeItems) -> bool {
+        !self.path(folder).iter().any(|around| items.folders.contains(&around.id))
+    }
+}
+
 /// The id of a Local Vault folder, by its path in the vault.
 pub fn vault_folder_id(relative_path: &str) -> String {
     format!("local-folder:{relative_path}")
@@ -552,5 +601,29 @@ mod tests {
         let names: Vec<_> = tree.path(Some("b1")).iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["b", "b1"]);
         assert!(tree.path(None).is_empty());
+    }
+
+    #[test]
+    fn items_in_a_folder_go_with_it() {
+        let folder = |id: &str, parent: Option<&str>| Folder {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            ..Folder::default()
+        };
+        let note = |id: &str, folder: Option<&str>| Note {
+            id: id.into(),
+            folder: folder.map(Into::into),
+            ..Note::default()
+        };
+        let tree = Tree {
+            folders: vec![folder("a", None), folder("b", Some("a")), folder("c", None)],
+            notes: vec![note("1", Some("b")), note("2", None)],
+        };
+        let ids = |ids: &str| ids.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let items = tree.outermost(TreeItems { notes: ids("1 2"), folders: ids("a b") });
+        assert_eq!(items, TreeItems { notes: ids("2"), folders: ids("a") });
+        assert_eq!(items.describe(), "1 note and 1 folder");
+        assert!(tree.can_take(Some("c"), &items) && tree.can_take(None, &items));
+        assert!(!tree.can_take(Some("a"), &items) && !tree.can_take(Some("b"), &items));
     }
 }

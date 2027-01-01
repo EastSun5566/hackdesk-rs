@@ -1,8 +1,8 @@
 //! A headless GPUI app with real text shaping and, where available, a GPU renderer.
 
 use gpui::{
-    AppContext, Focusable, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
+    AppContext, ExternalPaths, FileDropEvent, Focusable, HeadlessAppContext, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
 };
 use hackdesk_rs::assets::Assets;
 use hackdesk_rs::editor::Editor;
@@ -129,6 +129,34 @@ pub fn release<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>,
     let event = MouseUpEvent { position: point(px(x), px(y)), click_count: 1, ..Default::default() };
     cx.update_window(window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(event), cx))
         .unwrap();
+    redraw(cx, window);
+}
+
+/// Holds files from another app at a point, as the system does for a drag. [`drop_files`] lets go.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use files")]
+pub fn hold_files<V: 'static>(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<V>,
+    files: &[std::path::PathBuf],
+    (x, y): (f32, f32),
+) {
+    let (position, paths) = (point(px(x), px(y)), ExternalPaths(files.iter().cloned().collect()));
+    for event in [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }] {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::FileDrop(event), cx)
+        })
+        .unwrap();
+        redraw(cx, window);
+    }
+}
+
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use files")]
+pub fn drop_files<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, (x, y): (f32, f32)) {
+    let event = FileDropEvent::Submit { position: point(px(x), px(y)) };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(PlatformInput::FileDrop(event), cx)
+    })
+    .unwrap();
     redraw(cx, window);
 }
 

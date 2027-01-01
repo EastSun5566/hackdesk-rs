@@ -18,7 +18,8 @@ other line hides its Markdown punctuation (`**`, `# `, `](url)`), as HackDesk do
 and organizes notes with tabs, panes, Quick Open, the command palette, full-text search, an outline,
 backlinks and HackDesk's themes. Text that is not saved yet is kept on disk. Slides play in a
 note's tab or in a window of their own. The editor also takes the keys of Vim, Emacs, Helix and
-Kakoune. AI and more than one window are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
+Kakoune. Files and folders go in and out of the sidebar
+as in Finder: dragged, copied or pasted, one or several, and moves can be undone. AI and more than one window are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
 
 ## Run
 

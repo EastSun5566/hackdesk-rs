@@ -57,6 +57,8 @@ pub fn tab_inside(panel: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
 pub enum DialogEvent {
     /// The action was chosen, with the text box's text (empty without one).
     Confirmed(String),
+    /// The other action was chosen.
+    Alternative,
     Cancelled,
 }
 
@@ -80,6 +82,10 @@ pub struct Dialog {
     /// More about a folder, under its name.
     details: Option<Entity<FolderDetails>>,
     action: SharedString,
+    /// Another action, before the main one.
+    alternative: Option<SharedString>,
+    /// The action loses nothing, so its button is not red.
+    harmless: bool,
     icon: Option<Icon>,
     cancel: SharedString,
     width: f32,
@@ -125,6 +131,8 @@ impl Dialog {
             prompt: None,
             details: None,
             action: action.into(),
+            alternative: None,
+            harmless: false,
             icon: None,
             cancel: "Cancel".into(),
             width: 400.,
@@ -182,6 +190,18 @@ impl Dialog {
         self
     }
 
+    /// The action loses nothing.
+    pub fn harmless(mut self) -> Self {
+        self.harmless = true;
+        self
+    }
+
+    /// Offers another action too.
+    pub fn alternative(mut self, label: impl Into<SharedString>) -> Self {
+        self.alternative = Some(label.into());
+        self
+    }
+
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self
@@ -232,6 +252,7 @@ impl Render for Dialog {
         let kind = match self.prompt {
             Some(_) if ready => ButtonKind::Primary,
             Some(_) => ButtonKind::PrimaryDisabled,
+            None if self.harmless => ButtonKind::Primary,
             None => ButtonKind::Danger,
         };
         let action =
@@ -241,6 +262,11 @@ impl Render for Dialog {
                     this.confirm_now(cx);
                 }))
             });
+        let alternative = self.alternative.clone().map(|label| {
+            ui::dialog_button("dialog-alternative", None, label, ButtonKind::Default, cx)
+                .tab_index(0)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Alternative)))
+        });
         let cancel = ui::dialog_button("dialog-cancel", None, self.cancel.clone(), ButtonKind::Default, cx)
             .track_focus(&self.cancel_focus)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancelled)));
@@ -309,6 +335,7 @@ impl Render for Dialog {
                     .justify_end()
                     .gap(px(8.))
                     .child(cancel)
+                    .children(alternative)
                     .child(action),
             )
             .children(close)

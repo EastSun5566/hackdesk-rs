@@ -21,6 +21,8 @@ tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 
 [dependencies]
+# Files on the clipboard, which GPUI does not write.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 futures = "0.3"
 gpui = "0.3.0"
 # `font-kit` is how macOS draws text; without it GPUI draws none there.

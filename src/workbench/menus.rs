@@ -8,6 +8,7 @@ use crate::dialog::Dialog;
 use crate::menu::{Entry, Item};
 use crate::palette::Mode;
 use crate::settings_dialog::Page;
+use crate::tree::TreeItems;
 use gpui::{App, AppContext, Context, Pixels, Point, SharedString, Window};
 use hackdesk_workspace::{PaneId, TabId};
 
@@ -41,6 +42,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open_selection_menu(&Row::Note(id.to_owned()), at, window, cx) {
+            return;
+        }
         type Act = fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>);
         let item = |icon, label: &'static str, act: Act, cx: &mut Context<Self>| {
             let id = id.to_owned();
@@ -67,6 +71,13 @@ impl Workbench {
         }
         let copy: Act = |this, id, window, cx| on_open("copy-note-content")(this, id, window, cx);
         entries.push(item(Icon::ClipboardCopy, "Copy Content", copy, cx).into());
+        if !hackmd {
+            let id = id.to_owned();
+            let copy = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.copy_as_files(&TreeItems::note(&id), cx)
+            };
+            entries.push(self.copy_item("Copy File", copy, cx).into());
+        }
         entries.push(Entry::Separator);
         if !hackmd {
             let reveal: Act = |this, id, _, cx| this.reveal_note_file(id, cx);
@@ -94,7 +105,7 @@ impl Workbench {
         };
         entries.push(item(Icon::FolderPen, "Rename", rename, cx).into());
         let move_to: Act =
-            |this, id, window, cx| this.open_palette(Mode::MoveNote(id.to_owned()), window, cx);
+            |this, id, window, cx| this.open_palette(Mode::Move(TreeItems::note(id)), window, cx);
         entries.push(item(Icon::FolderOpen, "Move to…", move_to, cx).into());
         entries.push(Entry::Separator);
         if history {
@@ -115,6 +126,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open_selection_menu(&Row::Folder(id.to_owned()), at, window, cx) {
+            return;
+        }
         type Act = fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>);
         let item = |icon, label: &'static str, act: Act, cx: &mut Context<Self>| {
             let id = id.to_owned();
@@ -125,7 +139,7 @@ impl Workbench {
         let rename: Act = |this, id, window, cx| this.start_rename(Row::Folder(id.to_owned()), window, cx);
         let edit: Act = |this, id, window, cx| this.ask_rename_folder(id, window, cx);
         let move_to: Act =
-            |this, id, window, cx| this.open_palette(Mode::MoveFolder(id.to_owned()), window, cx);
+            |this, id, window, cx| this.open_palette(Mode::Move(TreeItems::folder(id)), window, cx);
         let reveal: Act = |this, id, _, cx| this.reveal_folder_file(id, cx);
         let delete: Act = |this, id, window, cx| this.ask_delete_folder(id, window, cx);
         let hackmd = self.workspace.is_hackmd();
@@ -140,6 +154,11 @@ impl Workbench {
         }
         entries.push(item(Icon::FolderOpen, "Move to…", move_to, cx).into());
         if !hackmd {
+            let id = id.to_owned();
+            let copy = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.copy_as_files(&TreeItems::folder(&id), cx)
+            };
+            entries.push(self.copy_item("Copy Folder", copy, cx).into());
             entries.push(item(Icon::FolderOpen, reveal_label(cx), reveal, cx).into());
         }
         entries.push(item(Icon::Trash2, self.delete_label(), delete, cx).destructive().into());

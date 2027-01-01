@@ -134,6 +134,9 @@ light and dark mode (`tests/parity.rs`).
     `~/.hackdesk/native/`.
 - **Keyboard**
   - Pinned teams and rows of the sidebar move with the pointer only.
+  - Undo in the sidebar's tree knows the moves of this window only, as in HackDesk, but not those of a
+    workspace's other windows: there are none yet. On X11, files cannot be dragged out of the window;
+    copy and paste them.
   - Kakoune mode is Kakoune itself, so its keys do what they do in Kakoune, not in the JavaScript copy
     that HackDesk uses. For example, `w` selects up to the space before the next word. Shell commands
     and commands about files and buffers are off; `:w` saves the note.

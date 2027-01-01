@@ -3,18 +3,18 @@
 //! In a HackMD workspace, [`super::hackmd_notes`] does it. In a Local Vault, each goes through `VaultService`, then the workbench takes the folder's new state and shows the
 //! change in the note's tabs. As in HackDesk, renaming and moving a note name the revision it was
 //! last read or saved at, so a file changed outside the app is not renamed under its new text.
-//! Moving to the trash asks first.
+//! Moving to the trash asks first. [`super::moving`] moves them.
 
 use super::{ToastKind, Workbench};
 use crate::assets::Icon;
 use crate::dialog::Dialog;
 use crate::folder_details::FolderDetails;
-use crate::hackmd::{CreateFolder, CreateNote, UpdateFolder, Workspace};
+use crate::hackmd::{CreateFolder, UpdateFolder, Workspace};
 use crate::menu::Menu;
 use crate::text_field::TextField;
-use crate::tree::{vault_folder_id, vault_folder_path};
+use crate::tree::{TreeItems, vault_folder_id, vault_folder_path};
 use crate::vault::{Changed, Document as VaultDocument, NewNote, Revision, VaultError};
-use gpui::{AppContext, Context, Entity, Focusable, PathPromptOptions, Window};
+use gpui::{AppContext, Context, Entity, Focusable, Window};
 use hackdesk_workspace::Note;
 use std::path::Path;
 
@@ -24,6 +24,15 @@ pub type Trash = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 /// The system trash.
 pub(super) fn system_trash() -> Trash {
     Box::new(|path| trash::delete(path).map_err(std::io::Error::other))
+}
+
+/// What a notification says is gone.
+pub(super) fn deleted(items: &TreeItems) -> String {
+    match (items.count(), items.notes.is_empty()) {
+        (1, false) => "Note deleted.".into(),
+        (1, true) => "Folder deleted.".into(),
+        _ => format!("{} deleted.", items.describe()),
+    }
 }
 
 /// A row of the sidebar whose name is being edited.
@@ -78,56 +87,6 @@ impl Workbench {
         self.create_note(&format!("Copy of {}", note.note.title), &note.content, window, cx);
     }
 
-    /// Copies a Markdown file the user chooses into the selected folder.
-    pub(super) fn import_markdown(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.first() else { return };
-            let read = std::fs::read_to_string(path);
-            let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            this.update(cx, |this, cx| {
-                let content = match read {
-                    Ok(content) => content,
-                    Err(e) => return this.error(format!("Failed to import note. {e}"), cx),
-                };
-                if this.hackmd_place().is_some() {
-                    let note = CreateNote {
-                        title: Some(title),
-                        content: Some(content),
-                        parent_folder_id: this.desk.selected_folder.clone(),
-                        ..Default::default()
-                    };
-                    let done = Some("Markdown note imported.");
-                    let note = async move { Ok(note) };
-                    return this.create_hackmd_note("Failed to import note.", note, done, cx);
-                }
-                let folder = this.selected_vault_path();
-                let input = NewNote {
-                    title: Some(&title),
-                    parent_path: folder.as_deref(),
-                    content: &content,
-                    ..Default::default()
-                };
-                match this.vault.create_note(input) {
-                    Ok(changed) => {
-                        this.take_snapshot(changed.snapshot, cx);
-                        this.preview_note(&changed.value.note.id, cx);
-                        this.notice(ToastKind::Success, "Markdown note imported.", cx);
-                    }
-                    Err(e) => this.fail("Failed to import note.", &e, cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Asks for a new title for a note.
     pub fn ask_rename(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.find_note(note_id) else { return };
@@ -153,25 +112,6 @@ impl Workbench {
         match self.vault.rename_note(note_id, title, self.open_revision(note_id).as_ref()) {
             Ok(changed) => self.relocated(changed, cx),
             Err(e) => self.fail("Failed to rename note.", &e, cx),
-        }
-    }
-
-    /// Moves a note into a folder, by id (`None`: the root), keeping its name if free.
-    pub fn move_note(&mut self, note_id: &str, folder: Option<&str>, cx: &mut Context<Self>) {
-        if self.find_note(note_id).is_some_and(|n| n.folder.as_deref() == folder) {
-            return;
-        }
-        if let Some(place) = self.hackmd_place_of(note_id) {
-            return self.move_hackmd_note(place, note_id, folder, cx);
-        }
-        let parent = folder.and_then(vault_folder_path);
-        match self.vault.move_note(note_id, parent, self.open_revision(note_id).as_ref()) {
-            Ok(changed) => {
-                self.relocated(changed, cx);
-                self.reveal_folder(folder);
-                self.desk.selected_folder = folder.map(str::to_owned);
-            }
-            Err(e) => self.fail("Failed to move note.", &e, cx),
         }
     }
 
@@ -202,24 +142,93 @@ impl Workbench {
 
     /// Moves a note to the trash and closes its tabs, with any unsaved text.
     pub fn delete_note(&mut self, note_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(place) = self.hackmd_place_of(note_id) {
-            return self.delete_hackmd_note(place, note_id, window, cx);
+        self.delete_items(TreeItems::note(note_id), window, cx);
+    }
+
+    /// Asks before deleting notes and folders: one question, however many they are.
+    pub(super) fn ask_delete_items(&mut self, items: TreeItems, window: &mut Window, cx: &mut Context<Self>) {
+        match (&items.notes[..], &items.folders[..]) {
+            ([], []) => return,
+            ([note], []) => return self.ask_delete(note, window, cx),
+            ([], [folder]) => return self.ask_delete_folder(folder, window, cx),
+            _ => {}
         }
-        let next = self.row_after(note_id);
-        match self.vault.trash_note(note_id, |path| (self.trash)(path)) {
-            Ok(snapshot) => {
-                let note = self.identity(note_id);
-                self.desk.tabs.close_note(&note);
-                self.take_snapshot(snapshot, cx);
-                self.focus_row(next, window, cx);
-                self.notice(ToastKind::Success, "Note deleted.", cx);
+        let what = items.describe();
+        let (title, detail, action) = match &self.workspace {
+            Workspace::Local => (
+                format!("Move {what} to Trash?"),
+                "Moves the files, and folders with everything inside, to the system trash.",
+                "Move to Trash",
+            ),
+            Workspace::Hackmd { team: None, .. } if items.folders.is_empty() => (
+                format!("Delete {what}?"),
+                "Moves the notes to HackMD trash. You can undo this right after deleting. Local files stay unchanged.",
+                "Delete",
+            ),
+            Workspace::Hackmd { .. } => (
+                format!("Delete {what}?"),
+                "Deletes them from HackMD. You cannot undo this in HackDesk.",
+                "Delete",
+            ),
+        };
+        let dialog = cx.new(|cx| Dialog::confirm(title, detail, action, cx));
+        let delete = move |this: &mut Self, _: String, window: &mut Window, cx: &mut Context<Self>| {
+            this.delete_items(items.clone(), window, cx)
+        };
+        self.open_dialog(dialog, delete, window, cx);
+    }
+
+    /// Deletes notes and folders, closes their tabs, with any unsaved text, and says once what is gone.
+    pub(super) fn delete_items(&mut self, items: TreeItems, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.is_hackmd() {
+            return self.delete_on_hackmd(items, window, cx);
+        }
+        let next = self.row_after(&items);
+        let (mut gone, mut failed) = (TreeItems::default(), None);
+        for id in items.folders {
+            match self.trash_folder(&id, cx) {
+                Ok(()) => gone.folders.push(id),
+                Err(e) => failed = failed.or(Some(("Failed to delete folder.", e))),
             }
-            Err(e) => self.fail("Failed to delete note.", &e, cx),
+        }
+        for id in items.notes {
+            match self.vault.trash_note(&id, |path| (self.trash)(path)) {
+                Ok(snapshot) => {
+                    let note = self.identity(&id);
+                    self.desk.tabs.close_note(&note);
+                    self.take_snapshot(snapshot, cx);
+                    gone.notes.push(id);
+                }
+                Err(e) => failed = failed.or(Some(("Failed to delete note.", e))),
+            }
+        }
+        if gone.count() > 0 {
+            self.focus_row(next, window, cx);
+            self.notice(ToastKind::Success, deleted(&gone), cx);
+        }
+        if let Some((what, e)) = failed {
+            self.fail(what, &e, cx);
         }
     }
 
+    fn trash_folder(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), VaultError> {
+        let path = vault_folder_path(id).unwrap_or_default();
+        let inside =
+            |note: &&crate::tree::Note| self.tree.path(note.folder.as_deref()).iter().any(|f| f.id == id);
+        let parent = self.tree.folder(id).and_then(|f| f.parent.clone());
+        let gone: Vec<String> = self.tree.notes.iter().filter(inside).map(|n| n.id.clone()).collect();
+        let snapshot =
+            self.vault.trash_folder(self.vault_id().as_deref(), path, |path| (self.trash)(path))?;
+        for note in gone {
+            self.desk.tabs.close_note(&self.identity(&note));
+        }
+        self.desk.selected_folder = parent;
+        self.take_snapshot(snapshot, cx);
+        Ok(())
+    }
+
     /// The revision an open note was last read or saved at.
-    fn open_revision(&self, note_id: &str) -> Option<Revision> {
+    pub(super) fn open_revision(&self, note_id: &str) -> Option<Revision> {
         let tab = self.desk.tabs.tab_of(&self.identity(note_id))?;
         match &self.desk.saved(tab)?.version {
             super::documents::Version::Local(revision) => Some(revision.clone()),
@@ -228,7 +237,7 @@ impl Workbench {
     }
 
     /// Takes a renamed or moved note's new title and place.
-    fn relocated(&mut self, changed: Changed<VaultDocument>, cx: &mut Context<Self>) {
+    pub(super) fn relocated(&mut self, changed: Changed<VaultDocument>, cx: &mut Context<Self>) {
         let note = changed.value.note;
         let identity = self.identity(&note.id);
         self.set_version(&self.scope(), &identity, super::documents::Version::Local(note.revision));
@@ -356,32 +365,8 @@ impl Workbench {
         }
     }
 
-    /// Moves a folder into another (`None`: the root).
-    pub(super) fn move_folder(&mut self, id: &str, parent: Option<&str>, cx: &mut Context<Self>) {
-        let inside_itself = self.tree.path(parent).iter().any(|f| f.id == id);
-        let same = self.tree.folder(id).is_none_or(|f| f.parent.as_deref() == parent);
-        if inside_itself || same {
-            return;
-        }
-        if let Some(place) = self.hackmd_place() {
-            return self.move_hackmd_folder(place, id, parent, None, cx);
-        }
-        let Some(path) = vault_folder_path(id) else { return };
-        let parent = parent.and_then(vault_folder_path);
-        match self.vault.move_folder(self.vault_id().as_deref(), path, parent) {
-            Ok(snapshot) => {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                let moved = parent.map_or_else(|| name.to_owned(), |p| format!("{p}/{name}"));
-                self.folder_moved(path, &moved);
-                self.reveal_folder(parent.map(vault_folder_id).as_deref());
-                self.take_snapshot(snapshot, cx);
-            }
-            Err(e) => self.fail("Failed to move folder.", &e, cx),
-        }
-    }
-
     /// Keeps open folders open and the selected one selected under a folder's new path.
-    fn folder_moved(&mut self, from: &str, to: &str) {
+    pub(super) fn folder_moved(&mut self, from: &str, to: &str) {
         let renamed = |id: &str| -> String {
             match vault_folder_path(id).and_then(|p| p.strip_prefix(from)) {
                 Some(rest) if rest.is_empty() || rest.starts_with('/') => {
@@ -408,29 +393,12 @@ impl Workbench {
             ("Move Folder to Trash", detail, "Move to Trash")
         };
         let dialog = cx.new(|cx| Dialog::confirm(heading, detail, action, cx).icon(Icon::Trash2));
-        self.open_dialog(dialog, move |this, _, _, cx| this.delete_folder(&id, cx), window, cx);
-    }
-
-    fn delete_folder(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(place) = self.hackmd_place() {
-            return self.delete_hackmd_folder(place, id, cx);
-        }
-        let Some(path) = vault_folder_path(id) else { return };
-        let inside =
-            |note: &&crate::tree::Note| self.tree.path(note.folder.as_deref()).iter().any(|f| f.id == id);
-        let parent = self.tree.folder(id).and_then(|f| f.parent.clone());
-        let gone: Vec<String> = self.tree.notes.iter().filter(inside).map(|n| n.id.clone()).collect();
-        match self.vault.trash_folder(self.vault_id().as_deref(), path, |path| (self.trash)(path)) {
-            Ok(snapshot) => {
-                for note in gone {
-                    self.desk.tabs.close_note(&self.identity(&note));
-                }
-                self.desk.selected_folder = parent;
-                self.take_snapshot(snapshot, cx);
-                self.notice(ToastKind::Success, "Folder deleted.", cx);
-            }
-            Err(e) => self.fail("Failed to delete folder.", &e, cx),
-        }
+        self.open_dialog(
+            dialog,
+            move |this, _, window, cx| this.delete_items(TreeItems::folder(&id), window, cx),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn reveal_folder_file(&mut self, id: &str, cx: &mut Context<Self>) {
