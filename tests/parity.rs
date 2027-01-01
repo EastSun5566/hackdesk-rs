@@ -1027,6 +1027,48 @@ fn ai() {
     }
 }
 
+/// Settings › AI, with two providers on and a command.
+#[test]
+fn ai_settings() {
+    const AWAY: (f32, f32) = (700., 890.);
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        Shots::open(home.path(), mode, 900.);
+        let file = home.path().join(".hackdesk/settings.json");
+        let settings = std::fs::read_to_string(&file).unwrap();
+        let ai = common::ai::settings(common::ai::TO_DOS);
+        let ai = ai
+            .replacen(
+                r#""commandPath":null"#,
+                r#""commandPath":"/tmp/hackdesk-fake-claude-TEdreO/claude""#,
+                1,
+            )
+            .replacen(r#""commandPath":null"#, r#""commandPath":"/tmp/hackdesk-fake-codex-JRbzHa/codex""#, 1);
+        std::fs::write(&file, settings.replacen('{', &format!("{{{ai},"), 1)).unwrap();
+        let mut shots = Shots::over(home.path(), mode, 900.);
+        let (cx, window) = (&mut shots.cx, shots.window);
+        let fake = common::ai::FakeAi::in_window(cx, window);
+        fake.state().statuses = common::ai::plans();
+        update(cx, window, |w, window, cx| w.open_settings(Page::Ai, window, cx));
+        let checked = |_: &Workbench, _: &gpui::App| fake.state().checked.len() == 6;
+        common::ai::until(cx, window, "the providers are checked", checked);
+        std::thread::sleep(Duration::from_millis(50));
+        redraw(cx, window);
+        shots.save("41-settings", AWAY);
+        shots.scroll((720., 600.), 3000.);
+        shots.save("41-settings-2", AWAY);
+        // The button for a new command.
+        shots.click((560., 720.), 1);
+        shots.save("41-new-command", AWAY);
+        shots.press("escape");
+        shots.scroll((720., 600.), -3000.);
+        shots.click((1120., 270.), 1);
+        std::thread::sleep(Duration::from_millis(50));
+        shots.click((1120., 270.), 1);
+        shots.save("41-turn-on", AWAY);
+    }
+}
+
 #[test]
 fn asking_and_naming() {
     dialogs("light");

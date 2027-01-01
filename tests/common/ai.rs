@@ -2,7 +2,7 @@
 
 use super::workbench::{read, update};
 use super::{HeadlessAppContext, WindowHandle, Workbench, redraw};
-use hackdesk_rs::ai::{Assistant, Error, Phase, Question, Status};
+use hackdesk_rs::ai::{Assistant, Error, Model, Phase, Question, Status, UsageWindow};
 use hackdesk_rs::settings::{Ai, AiProvider};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +22,10 @@ pub struct State {
     /// The provider and the prompt of each request.
     pub asked: Vec<(AiProvider, String)>,
     pub cancelled: usize,
+    /// How the providers are. The others that are on are ready, with nothing to say.
+    pub statuses: Vec<(AiProvider, Status)>,
+    /// The providers that were checked, in order.
+    pub checked: Vec<AiProvider>,
 }
 
 #[derive(Clone, Default)]
@@ -47,8 +51,14 @@ impl FakeAi {
 }
 
 impl Assistant for FakeAi {
-    fn check(&self, _: &Ai, _: AiProvider) -> Status {
-        Status { phase: Phase::Ready, ..Status::default() }
+    fn check(&self, settings: &Ai, provider: AiProvider) -> Status {
+        let mut state = self.state();
+        state.checked.push(provider);
+        if !settings.providers[provider].enabled {
+            return Status::default();
+        }
+        let status = state.statuses.iter().find(|(known, _)| *known == provider);
+        status.map_or(Status { phase: Phase::Ready, ..Status::default() }, |(_, status)| status.clone())
     }
 
     fn ask(
@@ -77,6 +87,33 @@ impl Assistant for FakeAi {
     fn prepare(&self, _: &Ai, _: AiProvider) {}
 
     fn stop_unused(&self, _: &Ai) {}
+}
+
+/// How the tools are in HackDesk's own pictures.
+pub fn plans() -> Vec<(AiProvider, Status)> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let window = |used_percent, minutes, days: i64| UsageWindow {
+        used_percent,
+        minutes: Some(minutes),
+        resets_at: Some(now + days * 24 * 3600 + if days > 0 { 21 * 3600 + 60 } else { 0 }),
+    };
+    let status = |version: &str, plan: &str, models: usize, usage| Status {
+        phase: Phase::Ready,
+        version: Some(version.into()),
+        plan: Some(plan.into()),
+        models: (0..models)
+            .map(|i| Model { id: format!("model-{i}"), label: format!("Model {i}"), is_default: i == 0 })
+            .collect(),
+        usage,
+        ..Status::default()
+    };
+    vec![
+        (AiProvider::Codex, status("0.200.0", "ChatGPT Plus", 1, vec![window(85., 300, 2328)])),
+        (
+            AiProvider::Claude,
+            status("2.1.0", "Claude Max", 2, vec![window(74., 300, 0), window(46., 10_080, 0)]),
+        ),
+    ]
 }
 
 /// Waits for what the fake says from its thread.

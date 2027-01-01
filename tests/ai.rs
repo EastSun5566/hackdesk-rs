@@ -6,7 +6,10 @@ mod common;
 use common::ai::{FakeAi, TO_DOS, until, until_answered};
 use common::workbench::{close_tabs, is_dirty, notices, open_note, read, text, update};
 use common::{click, open_workbench, press};
-use gpui::{App, HeadlessAppContext, MouseButton, WindowHandle};
+use gpui::{App, Entity, HeadlessAppContext, MouseButton, WindowHandle};
+use hackdesk_rs::note_dialogs::{CommandDialog, CommandForm};
+use hackdesk_rs::settings::{self, AiCommand, AiDelivery, AiProvider};
+use hackdesk_rs::settings_dialog::{AiQuestion, Page, SettingsDialog, SettingsDialogEvent};
 use hackdesk_rs::workbench::{NoteDialog, Workbench};
 use std::fs;
 
@@ -236,4 +239,83 @@ fn without_a_provider_the_menu_stays_closed() {
     update(&mut cx, window, |w, window, cx| w.run("ai-assist", window, cx));
     let says = "Turn on an AI provider in Settings › AI to use AI in the editor.";
     assert_eq!(notices(&mut cx, window), [says]);
+}
+
+/// Opens Settings › AI, once the providers were checked.
+fn open_ai_settings(cx: &mut HeadlessAppContext, window: Window, ai: &FakeAi) -> Entity<SettingsDialog> {
+    ai.state().checked.clear();
+    update(cx, window, |w, window, cx| w.open_settings(Page::Ai, window, cx));
+    until(cx, window, "the providers are checked", |_, _| ai.state().checked.len() == AiProvider::ALL.len());
+    read(cx, window, |w, _| w.settings_dialog().unwrap().clone())
+}
+
+fn saved_ai(cx: &mut HeadlessAppContext, window: Window) -> settings::Ai {
+    read(cx, window, |w, app| w.ai().read(app).settings().clone())
+}
+
+/// Confirms or cancels the question that is open.
+fn answer(cx: &mut HeadlessAppContext, window: Window, yes: bool) {
+    assert!(read(cx, window, |w, _| w.dialog().is_some()), "a question is open");
+    press(cx, window, if yes { "tab space" } else { "space" });
+}
+
+#[test]
+fn a_provider_is_turned_on_only_once_the_user_agrees() {
+    let (_dir, mut cx, window, ai) = draft("");
+    let settings = open_ai_settings(&mut cx, window, &ai);
+    let switch = |cx: &mut HeadlessAppContext, provider, on| {
+        cx.update(|app| settings.update(app, |s, cx| s.switch_ai_provider(provider, on, cx)));
+        common::redraw(cx, window);
+    };
+    switch(&mut cx, AiProvider::Claude, true);
+    answer(&mut cx, window, false);
+    assert!(saved_ai(&mut cx, window).enabled().is_empty());
+
+    ai.state().checked.clear();
+    switch(&mut cx, AiProvider::Claude, true);
+    answer(&mut cx, window, true);
+    assert_eq!(saved_ai(&mut cx, window).enabled(), [AiProvider::Claude]);
+    assert_eq!(saved_ai(&mut cx, window).default_provider, Some(AiProvider::Claude));
+    until(&mut cx, window, "it is checked again", |_, _| ai.state().checked == [AiProvider::Claude]);
+
+    // It is asked at once, and turned off without a question.
+    switch(&mut cx, AiProvider::Codex, true);
+    answer(&mut cx, window, true);
+    switch(&mut cx, AiProvider::Claude, false);
+    let saved = saved_ai(&mut cx, window);
+    assert_eq!((saved.enabled(), saved.default_provider), (vec![AiProvider::Codex], Some(AiProvider::Codex)));
+    press(&mut cx, window, "escape");
+    ask_about_line(&mut cx, window);
+    assert!(menu(&mut cx, window).is_some());
+}
+
+#[test]
+fn commands_are_made_and_deleted_in_the_settings() {
+    let (_dir, mut cx, window, ai) = draft(&common::ai::settings(TO_DOS));
+    let settings = open_ai_settings(&mut cx, window, &ai);
+    let emit = |cx: &mut HeadlessAppContext, event| {
+        cx.update(|app| settings.update(app, |_, cx| cx.emit(event)));
+        common::redraw(cx, window);
+    };
+    let names = |cx: &mut HeadlessAppContext| -> Vec<String> {
+        saved_ai(cx, window).custom_commands.into_iter().map(|command| command.name).collect()
+    };
+    let new = SettingsDialogEvent::EditCommand(CommandForm::New, CommandDialog::blank(AiDelivery::Replace));
+    emit(&mut cx, new);
+    press(&mut cx, window, "N o t e s enter");
+    assert_eq!(names(&mut cx), ["List the to-dos"], "it needs a prompt too");
+    press(&mut cx, window, "tab T i d y space i t");
+    press(&mut cx, window, "tab tab tab tab space"); // Both places, Cancel, Create.
+    assert_eq!(names(&mut cx), ["List the to-dos", "Notes"]);
+    assert!(notices(&mut cx, window).is_empty());
+
+    let first = saved_ai(&mut cx, window).custom_commands.remove(0);
+    let edited = AiCommand { name: "To-dos".into(), ..first.clone() };
+    emit(&mut cx, SettingsDialogEvent::EditCommand(CommandForm::Edit, edited));
+    press(&mut cx, window, "enter");
+    assert_eq!(names(&mut cx), ["To-dos", "Notes"]);
+
+    emit(&mut cx, SettingsDialogEvent::Ask(AiQuestion::Delete(first.id, "To-dos".into())));
+    answer(&mut cx, window, true);
+    assert_eq!(names(&mut cx), ["Notes"]);
 }

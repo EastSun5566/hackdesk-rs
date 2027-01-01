@@ -53,6 +53,11 @@ pub fn reset_question(reset: Reset) -> (&'static str, String, &'static str) {
             "Puts the theme, code colors, sidebar guides, and status line back to defaults.",
             "Reset Appearance",
         ),
+        Some(Page::Ai) => (
+            "Reset AI settings?",
+            "Turns providers off, clears the default, restores editor options, and deletes custom commands.",
+            "Reset AI",
+        ),
         Some(Page::Vault) => (
             "Forget the local vault?",
             "Removes the vault path from Settings. Your files stay where they are.",
@@ -94,6 +99,10 @@ impl SettingsDialog {
             preferences.code_theme = usual.code_theme;
             preferences.tree_guides = usual.tree_guides;
             preferences.status_line = usual.status_line;
+        }
+        // As in HackDesk, a reset of all settings leaves AI alone.
+        if reset.0 == Some(Page::Ai) {
+            update.ai = Some(defaults.ai);
         }
         if reset.0 == Some(Page::Vault) {
             update.vault = Some(VaultChange::ForgetActive);

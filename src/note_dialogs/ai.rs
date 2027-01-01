@@ -137,9 +137,9 @@ impl CommandDialog {
     }
 
     /// For a request that was typed: its words are its name until the user gives it one.
-    pub fn save(prompt: &str, delivery: AiDelivery, cx: &mut Context<Self>) -> Self {
+    pub fn typed(prompt: &str, delivery: AiDelivery) -> AiCommand {
         let name = prompt.chars().take(MAX_AI_COMMAND_NAME).collect();
-        Self::new(CommandForm::Save, AiCommand { name, prompt: prompt.into(), ..Self::blank(delivery) }, cx)
+        AiCommand { name, prompt: prompt.into(), ..Self::blank(delivery) }
     }
 
     /// A command without words yet.

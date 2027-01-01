@@ -584,6 +584,23 @@ pub fn overlay(
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    overlay_in(cx.colors().background_overlay, child, near_top, dismiss)
+}
+
+/// An [`overlay`] over another one, which is not dimmed.
+pub fn second_overlay(
+    child: impl IntoElement,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    overlay_in(gpui::transparent_black(), child, false, dismiss)
+}
+
+fn overlay_in(
+    backdrop: Hsla,
+    child: impl IntoElement,
+    near_top: bool,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     deferred(
         div()
             .absolute()
@@ -592,7 +609,7 @@ pub fn overlay(
             .justify_center()
             .when(near_top, |d| d.items_start().pt(px(108.)))
             .when(!near_top, |d| d.items_center())
-            .bg(cx.colors().background_overlay)
+            .bg(backdrop)
             .child(child)
             .on_mouse_down(MouseButton::Left, dismiss),
     )

@@ -7,6 +7,7 @@
 //!
 //! Tab moves between the controls, and Up and Down between the pages and the choices of a list.
 
+mod ai;
 mod appearance;
 mod fonts;
 mod pages;
@@ -14,16 +15,19 @@ mod parts;
 mod search;
 mod shortcuts;
 
+use crate::ai::Ai;
 use crate::assets::Icon;
 use crate::dialog::{CloseDialog, tab_inside};
 use crate::hackmd::TokenOrigin;
 use crate::menu::Menu;
+use crate::note_dialogs::CommandForm;
 use crate::preferences::Preferences;
 use crate::scrollbar::{gutter, scrollbar};
-use crate::settings::{EditorMode, SafeSettings, ThemeMode, Update, VaultChange};
+use crate::settings::{AiCommand, EditorMode, SafeSettings, ThemeMode, Update, VaultChange};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
+pub use ai::AiQuestion;
 pub use appearance::FontOf;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -128,6 +132,10 @@ pub enum SettingsDialogEvent {
     Prefer(Box<Preferences>),
     /// Ask first, then call [`SettingsDialog::reset`].
     AskReset(Reset),
+    /// Ask first, then call [`SettingsDialog::agree`].
+    Ask(AiQuestion),
+    /// Show the form of an AI command, and save what was filled in.
+    EditCommand(CommandForm, AiCommand),
     /// Read the open folder again.
     Refresh,
     Close,
@@ -150,6 +158,7 @@ pub struct SettingsDialog {
     title: Entity<TextField>,
     shortcuts: shortcuts::Shortcuts,
     appearance: appearance::Fields,
+    ai: ai::AiPage,
     /// The open list to choose from, by the name of its box.
     menu: Option<(&'static str, Entity<Menu>, Subscription)>,
     hackmd: Option<HackmdAccount>,
@@ -169,7 +178,12 @@ pub struct HackmdAccount {
 impl EventEmitter<SettingsDialogEvent> for SettingsDialog {}
 
 impl SettingsDialog {
-    pub fn new(settings: SafeSettings, preferences: Preferences, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        settings: SafeSettings,
+        preferences: Preferences,
+        ai: Entity<Ai>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| TextField::new("", "Search settings", cx).form_field());
         let title = cx.new(|cx| TextField::new(settings.title.clone(), "", cx).form_field());
         let mut events = vec![
@@ -197,6 +211,7 @@ impl SettingsDialog {
             title,
             shortcuts,
             appearance,
+            ai: ai::AiPage::new(ai),
             menu: None,
             hackmd: None,
             note_count: None,
@@ -207,6 +222,7 @@ impl SettingsDialog {
     /// The settings as saved, after a change.
     pub fn set_settings(&mut self, settings: SafeSettings, cx: &mut Context<Self>) {
         self.settings = settings;
+        self.follow_ai_settings(cx);
         cx.notify();
     }
 
@@ -345,7 +361,7 @@ impl SettingsDialog {
             Page::Appearance => self.appearance(window, cx),
             Page::Vault => self.vault(cx),
             Page::Hackmd => self.hackmd_page(cx),
-            Page::Ai => self.not_ported("Providers", "AI is not in this version yet.", cx),
+            Page::Ai => self.ai_page(window, cx),
             Page::Dictation => self.not_ported("Speech to text", "Dictation is not in this version yet.", cx),
             Page::Plugins => self.plugins(cx),
             Page::Advanced => self.advanced(cx),
@@ -458,8 +474,7 @@ impl SettingsDialog {
         let colors = cx.colors().clone();
         let page = self.page;
         // Pages with nothing to reset yet have no button for it.
-        let resets =
-            !matches!(page, Page::Plugins | Page::Ai | Page::Dictation | Page::Hackmd | Page::Advanced);
+        let resets = !matches!(page, Page::Plugins | Page::Dictation | Page::Hackmd | Page::Advanced);
         let reset = resets.then(|| {
             ui::button_with_icon("reset-page", Icon::RotateCcw, "Reset", ButtonKind::Ghost, cx)
                 .tab_index(0)

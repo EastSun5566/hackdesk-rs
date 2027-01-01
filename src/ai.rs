@@ -8,6 +8,7 @@ pub use hackdesk_ai::{Assistant, Error, Model, Phase, Question, Status, UsageWin
 
 use crate::settings::{self, AiCommand, AiDelivery, AiProvider};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::oneshot;
 use gpui::Context;
 use hackdesk_ai::Cancel;
 use std::sync::Arc;
@@ -129,6 +130,14 @@ impl Ai {
         if let Some(provider) = self.provider() {
             self.on_a_thread(move |service, settings| service.prepare(settings, provider));
         }
+    }
+
+    /// Finds out how a provider is. One that is on is started for it.
+    pub fn check(&self, provider: AiProvider) -> oneshot::Receiver<Status> {
+        let (say, status) = oneshot::channel();
+        // No one may be waiting for it any more.
+        self.on_a_thread(move |service, settings| drop(say.send(service.check(settings, provider))));
+        status
     }
 
     pub fn ask(&self, question: Question) -> Answer {

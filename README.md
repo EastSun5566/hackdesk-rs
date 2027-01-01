@@ -19,7 +19,7 @@ and organizes notes with tabs, panes, Quick Open, the command palette, full-text
 backlinks and HackDesk's themes. Text that is not saved yet is kept on disk. Slides play in a
 note's tab or in a window of their own. The editor also takes the keys of Vim, Emacs, Helix and
 Kakoune. Files and folders go in and out of the sidebar
-as in Finder: dragged, copied or pasted, one or several, and moves can be undone. AI and more than one window are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
+as in Finder: dragged, copied or pasted, one or several, and moves can be undone. Cmd-K on a selection asks an AI tool that is set up on this computer, such as Claude or Codex, and its answer shows in the text until you accept it. Dictation and more than one window are not ported yet. [MIGRATION.md](MIGRATION.md) tracks every HackDesk test and the known differences.
 
 ## Run
 
@@ -77,6 +77,7 @@ each module starts with a comment that explains it.
 | `crates/settings` | HackDesk's settings file, its defaults and recovery from a damaged file. |
 | `crates/vault` | Local Vault notes and folders on disk. |
 | `crates/hackmd` | The HackMD API client and its offline cache. |
+| `crates/ai` | Asks the AI tools on this computer: Claude, Codex, and agents that speak the [Agent Client Protocol](https://agentclientprotocol.com). |
 | `crates/search` | Fuzzy ranking, the full-text note index (SQLite FTS5) and links between notes. |
 | `crates/modes` | The editor's key modes: Vim, Emacs, Helix on its own `helix-core`, and Kakoune with its own engine. |
 | `crates/kakoune` | [Kakoune](https://kakoune.org) itself as a library: its source, a small patch, and an interface for Rust. |

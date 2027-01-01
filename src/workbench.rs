@@ -863,17 +863,20 @@ impl Workbench {
         let Some(settings) = &self.settings else { return };
         let saved = settings.saved().clone();
         let preferences = self.preferences.clone();
-        let dialog = cx.new(|cx| SettingsDialog::new(saved, preferences, cx));
+        let dialog = cx.new(|cx| SettingsDialog::new(saved, preferences, self.ai.clone(), cx));
         dialog.update(cx, |dialog, cx| dialog.show(page, cx));
         self.count_notes(&dialog, cx);
         let hackmd = self.hackmd_account();
         dialog.update(cx, |dialog, cx| dialog.set_hackmd(hackmd, cx));
         let events = cx.subscribe_in(&dialog, window, |this, dialog, event, window, cx| match event {
             SettingsDialogEvent::Update(update) => {
-                if let Some(saved) = this.save_settings((**update).clone(), cx) {
-                    dialog.update(cx, |dialog, cx| dialog.set_settings(saved, cx));
+                if this.save_settings((**update).clone(), cx).is_some() {
                     this.count_notes(dialog, cx);
                 }
+            }
+            SettingsDialogEvent::Ask(question) => this.ask_about_ai(question, dialog.clone(), window, cx),
+            SettingsDialogEvent::EditCommand(form, command) => {
+                this.open_command_form(*form, command.clone(), window, cx)
             }
             SettingsDialogEvent::Prefer(preferences) => this.prefer((**preferences).clone(), cx),
             SettingsDialogEvent::AskReset(reset) => {
@@ -998,6 +1001,9 @@ impl Workbench {
             if root != self.root {
                 self.open_vault(root, cx);
             }
+        }
+        if let Some(dialog) = self.settings_dialog().cloned() {
+            dialog.update(cx, |dialog, cx| dialog.set_settings(saved.clone(), cx));
         }
         cx.notify();
         Some(saved)
@@ -1185,12 +1191,11 @@ impl Render for Workbench {
                 ))
             })
             .when_some(self.note_dialog().map(NoteDialog::element), |d, dialog| {
-                d.child(ui::overlay(
-                    dialog,
-                    false,
-                    cx.listener(|this, _, window, cx| this.close_note_dialog(window, cx)),
-                    cx,
-                ))
+                let close = cx.listener(|this, _, window, cx| this.close_note_dialog(window, cx));
+                d.child(match self.settings_dialog() {
+                    Some(_) => ui::second_overlay(dialog, close),
+                    None => ui::overlay(dialog, false, close, cx),
+                })
             })
             .when_some(self.dialog().cloned(), |d, dialog| {
                 d.child(ui::overlay(

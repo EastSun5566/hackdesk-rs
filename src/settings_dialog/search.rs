@@ -52,7 +52,7 @@ const SETTINGS: &[(Page, &[&[&str]])] = &[
     ),
     (Page::Vault, &[&["Add Folder"]]),
     (Page::Hackmd, &[&[]]),
-    (Page::Ai, &[&[]]),
+    (Page::Ai, &[&["Codex", "Claude"], &["New command"]]),
     (Page::Dictation, &[&[]]),
     (Page::Plugins, &[&[]]),
     (Page::Advanced, &[&["View Releases"], &["Reset All Settings"]]),

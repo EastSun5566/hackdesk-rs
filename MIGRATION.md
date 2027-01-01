@@ -85,7 +85,7 @@ so most behaviour can be ported and tested before there is any UI for it.
 | `vault` | Local Vault notes and folders on disk, drafts and their recovery | local-vault, saving-and-recovery, note-actions, trash-and-versions, links-templates-comments |
 | `hackmd` | The HackMD API, accounts, token storage, offline cache, conflict checks | hackmd-account-and-api, saving-and-recovery |
 | `search` | The note index, text search, links between notes, the HackMD disk cache, fuzzy matching | search, links-templates-comments (note links) |
-| `ai` | AI providers (Claude CLI, Codex) and inline edits | editor-ai |
+| `ai` | The AI tools on this computer (Claude, Codex, ACP agents) and the prompts for them | editor-ai |
 | `agent-bridge` | The local server agents use to read notes and propose edits | agent-bridge |
 | `workspace` | Tabs, panes, open documents, unsaved text on disk, the save queue | tabs-panes-windows, saving-and-recovery |
 | `theme` | Colour tokens and the theme presets | settings-and-appearance |
@@ -115,15 +115,18 @@ Checked against HackDesk `cc9cf25` (2.0.0-beta.16) by drawing the same screens i
 light and dark mode (`tests/parity.rs`).
 
 - **Not ported yet**
-  - Books, note templates, quick capture, AI, dictation and the agent bridge.
+  - Quick capture, dictation, Apple Intelligence, and what lets coding agents use HackDesk.
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
-  - Helix and Emacs modes. Settings keep the chosen mode, but the editor stays in the standard one.
   - The tray, open at login, opening Markdown files from the file manager, and updates.
   - Settings with nothing behind them are left out: app icon, offline copies, quick capture,
     startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
 - **Plugins**
   - What HackDesk's built-in plugins do, such as HackMD and AI, is part of the app here. User plugins
     are not supported: they are TypeScript and React, which this app cannot run.
+- **AI**
+  - The AI settings are in `settings.json`, where HackDesk kept them before AI became a plugin. What
+    was changed in HackDesk since (`~/.hackdesk/plugin-data/hackdesk.ai.json`) is not read.
+  - Only stand-ins for the tools were tested here, not the tools themselves.
 - **Tokens**
   - The HackMD token comes from `HACKMD_API_TOKEN` or hackmd-cli's `~/.hackmd/config.json`. It is
     read at start and never saved. HackDesk's own token is encrypted with the system keyring, which

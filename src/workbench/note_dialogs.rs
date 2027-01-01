@@ -192,7 +192,7 @@ impl Workbench {
                     this.open_draft(title, content, window, cx)
                 }
                 NoteDialogEvent::UseTemplate(id) => this.use_template(id, window, cx),
-                NoteDialogEvent::SaveCommand(command) => this.save_typed_command(command, window, cx),
+                NoteDialogEvent::SaveCommand(command) => this.save_ai_command(command, window, cx),
             });
         self.close_popups();
         window.focus(&view.focus_handle(cx), cx);
@@ -202,7 +202,11 @@ impl Workbench {
 
     pub(super) fn close_note_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_dialog = None;
-        self.focus_content(window, cx);
+        // The form of an AI command can lie over the settings.
+        match self.settings_dialog() {
+            Some(settings) => window.focus(&settings.focus_handle(cx), cx),
+            None => self.focus_content(window, cx),
+        }
         cx.notify();
     }
 
