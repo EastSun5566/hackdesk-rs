@@ -163,19 +163,14 @@ fn mark_words(hunk: &mut Hunk) {
     }
 }
 
-/// The parts of two lines that differ. Changes with only a space between them are one.
+/// The parts of two lines that differ.
 fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     if old.len().max(new.len()) > MAX_WORDS_LINE {
         return Default::default();
     }
-    fn add(ranges: &mut Vec<Range<usize>>, text: &str, range: Range<usize>) {
+    fn add(ranges: &mut Vec<Range<usize>>, range: Range<usize>) {
         match ranges.last_mut() {
-            Some(last)
-                if text[last.end..range.start].chars().count() <= 1
-                    && text[last.end..range.start].trim().is_empty() =>
-            {
-                last.end = range.end
-            }
+            Some(last) if last.end == range.start => last.end = range.end,
             _ => ranges.push(range),
         }
     }
@@ -185,13 +180,13 @@ fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
         let length = change.value().len();
         if change.tag() != ChangeTag::Insert {
             if change.tag() == ChangeTag::Delete {
-                add(&mut from, old, old_at..old_at + length);
+                add(&mut from, old_at..old_at + length);
             }
             old_at += length;
         }
         if change.tag() != ChangeTag::Delete {
             if change.tag() == ChangeTag::Insert {
-                add(&mut to, new, new_at..new_at + length);
+                add(&mut to, new_at..new_at + length);
             }
             new_at += length;
         }
@@ -263,9 +258,9 @@ mod tests {
     }
 
     #[test]
-    fn joins_changed_words_with_a_space_between_them() {
+    fn marks_each_changed_word() {
         let lines = shown(&from_texts("a b c d\n", "a x y d\n"));
-        assert_eq!(lines, ["1-a {b c} d", "1+a {x y} d"]);
+        assert_eq!(lines, ["1-a {b} {c} d", "1+a {x} {y} d"]);
     }
 
     #[test]

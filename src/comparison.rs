@@ -4,13 +4,12 @@
 //! [`crate::document::comparison`] finds the changes; this draws them.
 
 use crate::document::comparison::{Hunk, Line, LineKind, from_patch, from_texts, too_large};
-use crate::markdown::source::{Mark, marks};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Div, EventEmitter, FontStyle, FontWeight,
-    HighlightStyle, Hsla, IntoElement, Pixels, Render, SharedString, StyledText, TextLayout, UnderlineStyle,
-    Window, canvas, combine_highlights, div, fill, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, EventEmitter, FontWeight, Hsla, IntoElement,
+    Pixels, Render, SharedString, StyledText, TextLayout, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 use std::ops::Range;
 
@@ -122,51 +121,26 @@ impl Comparison {
             div().flex().mb(px(8.)).child(toggle)
         });
         let split = wide && self.split;
-        let highest = hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| line.number.max(line.old_number));
-        let digits = highest.max().unwrap_or(1).to_string().len();
-        let hunks = hunks.iter().map(|hunk| {
-            let space = (hunk.skipped > 0).then(|| separator(hunk.skipped, split, cx));
-            let rows: Vec<AnyElement> = match split {
+        let hunks = hunks.iter().enumerate().map(|(i, hunk)| {
+            let space = (hunk.skipped > 0).then(|| separator(hunk.skipped, i == 0, cx));
+            let rows: Vec<_> = match split {
                 true => pairs(&hunk.lines)
                     .into_iter()
                     .map(|(old, new)| {
-                        let side = |line: Option<&Line>, old| {
-                            let line = match line {
-                                Some(line) => {
-                                    let number = if old { line.old_number } else { line.number };
-                                    render_line(line, number, digits, cx)
-                                }
-                                // Only its column of numbers shows, in dark mode.
-                                None => div().w(number_width(digits, cx)).bg(gpui::white().opacity(0.03)),
-                            };
-                            div().flex_1().min_w_0().flex().child(line)
-                        };
-                        div()
-                            .flex()
-                            .gap(px(2.))
-                            .child(side(old, true))
-                            .child(side(new, false))
-                            .into_any_element()
+                        let old = old.map(|line| render_line(line, line.old_number, cx));
+                        let new = new.map(|line| render_line(line, line.number, cx));
+                        let side = |line: Option<Div>| div().w_1_2().flex_none().children(line);
+                        div().flex().child(side(old)).child(side(new))
                     })
                     .collect(),
-                false => hunk
-                    .lines
-                    .iter()
-                    .flat_map(|line| {
-                        let end = line.unfinished.then(|| line_end(line.kind, digits, cx));
-                        std::iter::once(render_line(line, line.number, digits, cx)).chain(end)
-                    })
-                    .map(IntoElement::into_any_element)
-                    .collect(),
+                false => hunk.lines.iter().map(|line| render_line(line, line.number, cx)).collect(),
             };
-            div().children(space).children(rows).children(line_ends(&hunk.lines, split, digits, cx))
+            div().children(space).children(rows)
         });
         let hunks: Vec<_> = hunks.collect();
-        let first_is_line = self.hunks.as_ref().and_then(|h| h.first()).is_some_and(|h| h.skipped == 0);
         let font = cx.theme();
         let changes = div()
-            .pb(px(8.))
-            .when(first_is_line, |d| d.pt(px(8.)))
+            .py(px(8.))
             .border_1()
             .border_color(colors.border_default)
             .rounded(px(Theme::RADIUS))
@@ -263,100 +237,48 @@ fn pairs(lines: &[Line]) -> Vec<(Option<&Line>, Option<&Line>)> {
 }
 
 /// Says how many unchanged lines are left out.
-fn separator(count: usize, split: bool, cx: &App) -> Div {
-    let says = format!("{count} unmodified {}", if count == 1 { "line" } else { "lines" });
-    let bar = || div().flex_1().h(px(32.)).flex().items_center().bg(cx.colors().background_muted);
-    let text = ui::subtle(says, cx).pl(px(9.));
-    let radius = px(Theme::RADIUS);
-    let bars = match split {
-        true => {
-            div().flex().gap(px(2.)).child(bar().rounded_l(radius).child(text)).child(bar().rounded_r(radius))
-        }
-        false => div().flex().child(bar().rounded(radius).child(text)),
-    };
-    bars.m(px(8.))
-}
-
-/// How wide the column of line numbers is: the numbers, with two digits' space before and one after.
-fn number_width(digits: usize, cx: &App) -> Pixels {
-    px(cx.theme().editor_size * 0.633 * (digits + 3) as f32)
-}
-
-/// The sign, ink and fill of a line.
-fn look(kind: LineKind, cx: &App) -> (&'static str, Hsla, Hsla) {
-    let colors = cx.colors();
-    match kind {
-        LineKind::Same => (" ", colors.text_subtle, gpui::transparent_black()),
-        LineKind::Removed => ("-", colors.destructive_default, colors.destructive_soft),
-        LineKind::Added => ("+", colors.success_default, colors.success_soft),
-    }
-}
-
-/// Says that a line is the end of its text and has no newline.
-fn line_end(kind: LineKind, digits: usize, cx: &App) -> Div {
-    let (sign, ink, soft) = look(kind, cx);
-    let sign = div().flex_none().w(px(cx.theme().editor_size * 0.633)).text_color(ink).child(sign);
-    let says = div().opacity(0.6).child("No newline at end of file");
-    div()
-        .w_full()
-        .flex()
-        .gap(px(2.))
-        .child(div().flex_none().w(number_width(digits, cx)).bg(soft.opacity(0.15)))
-        .child(div().flex_1().min_w_0().flex().bg(soft.opacity(0.2)).child(sign).child(says))
-}
-
-/// The [`line_end`]s after the lines in two columns. In one column each follows its own line.
-fn line_ends(lines: &[Line], split: bool, digits: usize, cx: &App) -> Option<Div> {
-    let end = |other| lines.iter().find(|line| line.unfinished && line.kind != other);
-    let (old, new) = (end(LineKind::Added), end(LineKind::Removed));
-    let side = |line: Option<&Line>| {
-        let end = line.map(|line| line_end(line.kind, digits, cx));
-        div().flex_1().min_w_0().flex().children(end)
-    };
-    (split && (old.is_some() || new.is_some()))
-        .then(|| div().flex().gap(px(2.)).child(side(old)).child(side(new)))
+fn separator(count: usize, first: bool, cx: &App) -> Div {
+    ui::subtle(format!("{count} unchanged {}", if count == 1 { "line" } else { "lines" }), cx)
+        .mb(px(8.))
+        .when(!first, |d| d.mt(px(8.)))
+        .px(px(12.))
+        .py(px(4.))
+        .bg(cx.colors().background_muted)
+        .text_size(cx.theme().xs())
+        .line_height(px(16.))
 }
 
 /// A line with its number and what happened to it.
-fn render_line(line: &Line, number: usize, digits: usize, cx: &App) -> Div {
+fn render_line(line: &Line, number: usize, cx: &App) -> Div {
+    let colors = cx.colors();
+    let none = gpui::transparent_black();
+    let (sign, ink, ground, words) = match line.kind {
+        LineKind::Same => ("", colors.text_subtle, none, none),
+        LineKind::Removed => {
+            ("−", colors.destructive_default, colors.destructive_soft, colors.destructive_default)
+        }
+        LineKind::Added => ("+", colors.success_default, colors.success_soft, colors.success_default),
+    };
     let size = cx.theme().editor_size;
-    let (sign, ink, soft) = look(line.kind, cx);
-    let number = div()
-        .flex_none()
-        .w(number_width(digits, cx))
-        .pr(px(size * 0.633))
-        .text_right()
-        .text_color(ink)
-        .bg(soft.opacity(0.15))
-        .child(number.to_string());
-    let sign = div().flex_none().w(px(size * 1.266)).text_color(ink).child(sign);
-    let text = div().flex_1().min_w_0().child(line_text(line, soft, cx));
+    let column = |width: f32| div().flex_none().w(px(size * width)).text_color(ink);
+    let end = line
+        .unfinished
+        .then(|| ui::subtle("No line break at the end", cx).ml(px(8.)).text_size(cx.theme().xs()));
+    let text = line_text(line, words.opacity(0.2)).min_w_0();
     div()
-        .w_full()
         .flex()
-        .gap(px(2.))
-        .child(number)
-        .child(div().flex_1().min_w_0().flex().bg(soft.opacity(0.2)).child(sign).child(text))
+        .bg(ground.opacity(0.5))
+        .child(column(3.).text_right().child(number.to_string()))
+        .child(column(1.5).text_center().child(sign))
+        .child(div().flex_1().min_w_0().pr(px(8.)).flex().flex_wrap().child(text).children(end))
 }
 
-/// The text of a line: coloured as Markdown, with the changed words in rounded boxes.
-fn line_text(line: &Line, soft: Hsla, cx: &App) -> Div {
+/// The text of a line, with the changed words in rounded boxes.
+fn line_text(line: &Line, ground: Hsla) -> Div {
     if line.text.is_empty() {
         return div().child(" ");
     }
-    let colors = cx.colors();
-    let style = |mark| match mark {
-        Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
-        Mark::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() },
-        Mark::Code => HighlightStyle { color: Some(colors.code_string), ..Default::default() },
-        Mark::LinkText => HighlightStyle { color: Some(colors.code_keyword), ..Default::default() },
-        Mark::Url => {
-            let underline = UnderlineStyle { thickness: px(1.), ..Default::default() };
-            HighlightStyle { underline: Some(underline), ..Default::default() }
-        }
-    };
-    let styles: Vec<_> = marks(&line.text).into_iter().map(|(range, mark)| (range, style(mark))).collect();
-    let text = StyledText::new(line.text.clone()).with_highlights(combine_highlights(styles, []));
+    let text = StyledText::new(line.text.clone());
     let (layout, words, shown) = (text.layout().clone(), line.words.clone(), line.text.clone());
     // Drawn before the text, once the text knows its place.
     let boxes = canvas(
@@ -364,7 +286,7 @@ fn line_text(line: &Line, soft: Hsla, cx: &App) -> Div {
         move |_, _, window, _| {
             for word in &words {
                 for bounds in word_bounds(&layout, &shown, word) {
-                    window.paint_quad(fill(bounds, soft).corner_radii(px(3.)));
+                    window.paint_quad(fill(bounds, ground).corner_radii(px(Theme::RADIUS_SMALL)));
                 }
             }
         },
