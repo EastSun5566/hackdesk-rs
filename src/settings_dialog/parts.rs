@@ -2,6 +2,7 @@
 //! the card's rows hold a label and a control.
 
 use crate::assets::Icon;
+use crate::hints::{Control, tab_stop};
 use crate::text_field::TextField;
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui;
@@ -71,7 +72,7 @@ impl Section {
         let colors = cx.colors().clone();
         let revert = self.revert.map(|(says, run)| {
             ui::icon_button(("revert", hash(self.title)), Icon::RotateCcw, 20., 14, true, cx)
-                .tab_index(0)
+                .control(cx)
                 .focus_visible(ui::ringed(cx))
                 .tooltip(ui::tooltip(says, None))
                 .on_click(run)
@@ -155,7 +156,7 @@ pub fn switch(
     set: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
-    let control = ui::switch(name, on, cx).tab_index(0).on_click(move |_, window, cx| set(!on, window, cx));
+    let control = ui::switch(name, on, cx).control(cx).on_click(move |_, window, cx| set(!on, window, cx));
     beside(name, about, control, cx)
 }
 
@@ -197,6 +198,7 @@ pub fn radio_list<T: Copy + PartialEq + 'static>(
     div()
         .id(id)
         .track_focus(&focus)
+        .children(tab_stop(0., cx))
         .children(rows.collect::<Vec<_>>())
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let next = match event.keystroke.key.as_str() {
@@ -266,6 +268,7 @@ pub fn segments<T: Copy + PartialEq + 'static>(
         .border_color(colors.border_default)
         .rounded(px(Theme::RADIUS))
         .bg(colors.background_muted)
+        .children(tab_stop(-1., cx))
         .children(segments)
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let next = match event.keystroke.key.as_str() {
@@ -306,6 +309,7 @@ fn text_box(field: &Entity<TextField>, window: &Window, cx: &App) -> Div {
         .border_1()
         .border_color(if focused { colors.border_primary_subtler } else { colors.border_default })
         .rounded(px(Theme::RADIUS_SMALL))
+        .children(tab_stop(-1., cx))
         // Drawn as a line of its own: a shadow would fill the box, which has no background.
         .when(focused && window.last_input_was_keyboard(), |d| {
             d.child(
@@ -339,7 +343,7 @@ pub fn select_box(
         .border_color(colors.border_default)
         .rounded(px(Theme::RADIUS_SMALL))
         .hover(|d| d.bg(colors.element_bg_hover))
-        .tab_index(0)
+        .control(cx)
         .focus_visible(|d| {
             d.bg(colors.background_default).border_color(colors.border_primary_subtler).shadow(ui::glow(
                 colors.border_primary_subtler,

@@ -7,6 +7,7 @@
 //!   the window.
 //! - [`keys`]: which keys run a command, and how they are written on each platform.
 //! - [`leader`], [`hints`] and [`palette`]: what those three show.
+//! - [`navigation`]: the codes that lead to each thing in the window while ⌘ is held.
 //!
 //! `tests/answers.json` holds what HackDesk answers for random contexts.
 //!
@@ -19,6 +20,7 @@
 pub mod hints;
 pub mod keys;
 pub mod leader;
+pub mod navigation;
 pub mod palette;
 
 use serde::Deserialize;

@@ -3,6 +3,7 @@
 use super::parts::{Section, beside, caption, field, label, radio_list, stacked, switch};
 use super::{Page, Reset, SettingsDialog, SettingsDialogEvent};
 use crate::assets::Icon;
+use crate::hints::Control;
 use crate::preferences::{NewTabOpens, Preferences};
 use crate::settings::{EditorMode, KeyboardNavigation, Offline, SafeSettings, Settings, Update, VaultChange};
 use crate::theme::ActiveTheme;
@@ -105,6 +106,7 @@ impl SettingsDialog {
             update.shortcuts = Some(defaults.shortcuts);
             update.keyboard_navigation = Some(KeyboardNavigation::default());
             preferences.leader_space = usual.leader_space;
+            preferences.hold_hints = usual.hold_hints;
         }
         if is(Page::Appearance) {
             self.appearance.show(&defaults.appearance, cx);
@@ -172,7 +174,7 @@ impl SettingsDialog {
         let clear = ui::button("clear-copies", "Clear Cached Notes", ButtonKind::Default, cx)
             .when(!any, |b| b.opacity(0.5))
             .when(any, |b| {
-                b.tab_index(0).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::ClearCopies)))
+                b.control(cx).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::ClearCopies)))
             });
         let cached = div()
             .flex()
@@ -257,7 +259,7 @@ impl SettingsDialog {
         let SafeSettings { local_vault, .. } = &self.settings;
         let add = |kind, cx: &mut Context<Self>| {
             ui::button_with_icon("add-folder", Icon::FolderPlus, "Add Folder", kind, cx)
-                .tab_index(0)
+                .control(cx)
                 .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx)))
         };
         if local_vault.vaults.is_empty() {
@@ -283,7 +285,7 @@ impl SettingsDialog {
             let (open_id, forget_id, path) = (vault.id.clone(), vault.id.clone(), vault.path.clone());
             let action = |name: &'static str, icon, says: &'static str| {
                 ui::icon_button((name, i), icon, 24., 14, true, cx)
-                    .tab_index(0)
+                    .control(cx)
                     .focus_visible(ui::ringed(cx))
                     .tooltip(ui::tooltip(says, None))
             };
@@ -301,7 +303,7 @@ impl SettingsDialog {
                 cx,
             )
             .mr(px(4.))
-            .tab_index(0)
+            .control(cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_vault(&open_id, cx)));
             let actions = div().flex().flex_none().items_center().gap(px(2.));
             let actions = if open { actions.child(reveal).child(refresh) } else { actions.child(switch) };
@@ -402,7 +404,7 @@ impl SettingsDialog {
             ButtonKind::Default,
             cx,
         )
-        .tab_index(0)
+        .control(cx)
         .on_click(|_, _, cx| cx.open_url(RELEASES));
         let reset = ui::button_with_icon(
             "reset-all",
@@ -411,7 +413,7 @@ impl SettingsDialog {
             ButtonKind::DangerOutline,
             cx,
         )
-        .tab_index(0)
+        .control(cx)
         .on_click(cx.listener(|this, _, _, cx| this.ask_reset(None, cx)));
         let version = format!("HackDesk v{}", env!("CARGO_PKG_VERSION"));
         vec![

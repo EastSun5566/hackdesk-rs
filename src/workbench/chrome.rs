@@ -110,25 +110,28 @@ impl Workbench {
                 )
                 .children(menu.map(|m| Menu::below(&m.menu, false)))
         });
+        let toggle = ui::icon_button("toggle-sidebar", icon, 28., 18, true, cx)
+            .tooltip(ui::tooltip(tip, self.keys("toggle-navigator", cx).map(Into::into)))
+            .on_click(cx.listener(|this, _, window, cx| this.run("toggle-navigator", window, cx)));
         div()
             .flex()
             .flex_none()
             .gap(px(4.))
             .pl(px(left))
             .children(app_menu)
-            .child(
-                ui::icon_button("toggle-sidebar", icon, 28., 18, true, cx)
-                    .tooltip(ui::tooltip(tip, self.keys("toggle-navigator", cx).map(Into::into)))
-                    .on_click(cx.listener(|this, _, window, cx| this.run("toggle-navigator", window, cx))),
-            )
+            .child(self.reachable(toggle, "app:toggle-navigator", Some("toggle-navigator"), cx))
             .occlude()
     }
 
     fn render_back_and_forward(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id: &'static str, icon, tip: &'static str, on: bool, cx: &mut Context<Self>| {
-            ui::icon_button(id, icon, 28., 18, on, cx)
-                .tooltip(ui::tooltip(tip, self.keys(id, cx).map(Into::into)))
-                .when(on, |b| b.on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx))))
+            let button = ui::icon_button(id, icon, 28., 18, on, cx)
+                .tooltip(ui::tooltip(tip, self.keys(id, cx).map(Into::into)));
+            if !on {
+                return button;
+            }
+            let button = button.on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx)));
+            self.reachable(button, format!("app:{id}"), Some(id), cx)
         };
         div()
             .flex()
@@ -295,6 +298,8 @@ impl Workbench {
             Place::Finder
         } else if self.details.values().any(|d| d.focus.contains_focused(window, cx)) {
             Place::Inspector
+        } else if let Some(place) = self.reached_place() {
+            place
         } else {
             Place::Navigator
         }

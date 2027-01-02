@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::workbench::{read, update};
+use common::workbench::{open_note, read, update};
 use common::{click, drag, drop_files, hold_files, hover, press, redraw, release, text_system};
 use gpui::{
     AppContext, Focusable, HeadlessAppContext, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
@@ -809,6 +809,41 @@ fn unreadable_notes() {
         shots.save("43-skipped", AWAY);
         update(&mut shots.cx, shots.window, |w, _, cx| w.switch_workspace(Workspace::personal(), cx));
         shots.save("43-no-access", AWAY);
+    }
+}
+
+/// The codes that show while Command is held.
+#[test]
+fn navigation_hints() {
+    const AWAY: (f32, f32) = (700., 890.);
+    let hold = |shots: &mut Shots, keys: gpui::Modifiers| {
+        // The pointer goes first: it is not a key.
+        common::hover(&mut shots.cx, shots.window, AWAY);
+        common::hold(&mut shots.cx, shots.window, keys);
+        shots.cx.advance_clock(hackdesk_rs::workbench::HINT_DELAY);
+        redraw(&mut shots.cx, shots.window);
+    };
+    let (command, none) = (gpui::Modifiers::command(), gpui::Modifiers::default());
+    for mode in modes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut shots = Shots::open(home.path(), mode, 900.);
+        let account = Account::new(Arc::new(FakeHackmd::default()), "secret".into(), TokenOrigin::Env);
+        update(&mut shots.cx, shots.window, |w, _, cx| w.set_account(Some(account), cx));
+        open_note(&mut shots.cx, shots.window, "Project plan");
+        hold(&mut shots, command);
+        shots.save("44-hints-editor", AWAY);
+        hold(&mut shots, none);
+        update(&mut shots.cx, shots.window, |w, window, cx| window.focus(&w.focus_handle(cx), cx));
+        hold(&mut shots, command);
+        shots.save("44-hints", AWAY);
+        shots.press("cmd-d");
+        shots.save("44-hints-prefix", AWAY);
+        shots.press("cmd-backspace cmd-l cmd-i");
+        hold(&mut shots, none);
+        shots.save("44-hints-focus", AWAY);
+        shots.press("cmd-,");
+        hold(&mut shots, command);
+        shots.save("44-hints-settings", AWAY);
     }
 }
 

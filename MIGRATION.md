@@ -119,7 +119,7 @@ light and dark mode (`tests/parity.rs`).
   - More than one window. So there is no "Open in a new window" and no Cmd-click for it.
   - The tray, open at login, opening Markdown files from the file manager, and updates.
   - Settings with nothing behind them are left out: app icon, quick capture,
-    startup, text smoothing, translucency, workspaces and the hints for a held Cmd key.
+    startup, text smoothing, translucency and workspaces.
 - **Plugins**
   - What HackDesk's built-in plugins do, such as HackMD and AI, is part of the app here. User plugins
     are not supported: they are TypeScript and React, which this app cannot run.
@@ -136,6 +136,8 @@ light and dark mode (`tests/parity.rs`).
     HackDesk keeps in the browser's storage (views, pins, open folders) is in
     `~/.hackdesk/native/`.
 - **Keyboard**
+  - In the settings, a held Cmd key gives one code to a whole list of choices, where HackDesk gives
+    one to each choice. The arrow keys move in it.
   - Pinned teams and rows of the sidebar move with the pointer only.
   - Undo in the sidebar's tree knows the moves of this window only, as in HackDesk, but not those of a
     workspace's other windows: there are none yet. On X11, files cannot be dragged out of the window;

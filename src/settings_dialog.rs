@@ -19,6 +19,7 @@ use crate::ai::Ai;
 use crate::assets::Icon;
 use crate::dialog::{CloseDialog, tab_inside};
 use crate::hackmd::TokenOrigin;
+use crate::hints::{Control, Target, tab_stop_without_code};
 use crate::menu::Menu;
 use crate::note_dialogs::CommandForm;
 use crate::preferences::Preferences;
@@ -258,6 +259,16 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// Whether a menu is open or keys are being recorded.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.menu.is_some() || self.is_recording()
+    }
+
+    /// The dialog's own handle, which comes before its controls.
+    pub(crate) fn panel_focus(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
     pub fn page(&self) -> Page {
         self.page
     }
@@ -432,6 +443,12 @@ impl SettingsDialog {
             let current = page == self.page;
             let ink = if current { colors.text_emphasize } else { colors.text_subtle };
             let group = SharedString::from(page.label());
+            let (this, list) = (cx.weak_entity(), focus.clone());
+            let open = move |window: &mut Window, cx: &mut App| {
+                window.focus(&list, cx);
+                this.update(cx, |this, cx| this.show(page, cx)).ok();
+            };
+            let mark = Target::in_settings(format!("page:{}", page.label()), open).mark(cx);
             div()
                 .id(("page", i))
                 .group(group.clone())
@@ -454,6 +471,7 @@ impl SettingsDialog {
                         .when(!current, |i| i.group_hover(group, |i| i.text_color(colors.text_default))),
                 )
                 .child(page.label())
+                .children(mark)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
         });
         let pages: Vec<_> = pages.collect();
@@ -464,6 +482,7 @@ impl SettingsDialog {
             .flex()
             .flex_col()
             .gap(px(2.))
+            .children(tab_stop_without_code(cx))
             .children(pages)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let count = Page::ALL.len();
@@ -487,7 +506,7 @@ impl SettingsDialog {
         let resets = !matches!(page, Page::Plugins | Page::Dictation | Page::Hackmd | Page::Advanced);
         let reset = resets.then(|| {
             ui::button_with_icon("reset-page", Icon::RotateCcw, "Reset", ButtonKind::Ghost, cx)
-                .tab_index(0)
+                .control(cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.ask_reset(Some(page), cx)))
         });
         // The line under the header shows once the page has scrolled under it.
@@ -514,7 +533,7 @@ impl SettingsDialog {
             .child(
                 div().flex().flex_none().items_center().gap(px(4.)).children(reset).child(
                     ui::icon_button("close-settings", Icon::X, 24., 16, true, cx)
-                        .tab_index(0)
+                        .control(cx)
                         .focus_visible(ui::ringed(cx))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::Close))),
                 ),

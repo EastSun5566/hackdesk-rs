@@ -20,6 +20,8 @@ pub struct Preferences {
     pub new_tab_opens: NewTabOpens,
     /// Space opens the leader menu outside text.
     pub leader_space: bool,
+    /// Holding ⌘ (Ctrl elsewhere) shows codes that lead to things.
+    pub hold_hints: bool,
     /// The lines that show how deep a row of the sidebar's tree is.
     pub tree_guides: bool,
     /// The bar at the bottom of the window.
@@ -54,6 +56,7 @@ impl Default for Preferences {
             focus_editor_on_open: true,
             new_tab_opens: NewTabOpens::Empty,
             leader_space: true,
+            hold_hints: true,
             tree_guides: true,
             status_line: true,
             code_theme: CodeTheme::Theme,

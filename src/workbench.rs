@@ -11,6 +11,7 @@
 //! - [`notes`]: creating, renaming, moving and deleting notes and folders.
 //! - [`hackmd`]: HackMD workspaces, and reading and saving their notes.
 //! - [`menus`]: the menus of notes, folders, tabs and the account.
+//! - [`navigation`]: the codes that show while ⌘ is held.
 //! - [`chrome`]: the title row, the footer, the line of key hints and notifications.
 //!
 //! A window shows one workspace at a time: a Local Vault folder, My Workspace or a team. Each
@@ -33,6 +34,7 @@ mod links;
 mod listing;
 mod menus;
 mod moving;
+mod navigation;
 mod note_dialogs;
 mod notes;
 mod page;
@@ -50,6 +52,7 @@ pub use note_dialogs::NoteDialog;
 
 pub use commands::is_available;
 pub use documents::{CHANGED_ON_DISK, CHANGED_ON_HACKMD, Desk, Status};
+pub use navigation::HINT_DELAY;
 
 use self::switcher::Switcher;
 use crate::ai::Ai;
@@ -199,6 +202,7 @@ pub struct Workbench {
     /// Pictures of the user and teams, by address; none while one is read or if it cannot be.
     pictures: HashMap<String, Option<Arc<gpui::RenderImage>>>,
     leader: Option<chrome::Leader>,
+    navigation: navigation::Navigation,
     /// Set while a note is typed in, which hides the key hints.
     typing: Option<Task<()>>,
     tab_bars: panes::TabBars,
@@ -322,6 +326,7 @@ impl Workbench {
             switcher: None,
             pictures: HashMap::new(),
             leader: None,
+            navigation: Default::default(),
             typing: None,
             tab_bars: Default::default(),
             details: HashMap::new(),
@@ -1162,6 +1167,7 @@ impl Render for Workbench {
         self.focus_awaited(window, cx);
         self.follow_book(cx);
         self.uncover_slides(cx);
+        self.follow_hints(window, cx);
         let colors = cx.colors().clone();
         let hack_mode = self.hack_mode;
         let sidebar = (!self.sidebar.collapsed && !hack_mode).then(|| self.render_sidebar(window, cx));
@@ -1182,6 +1188,10 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, GoToWorkspace(number): &GoToWorkspace, window, cx| {
                 this.go_to_workspace(*number, window, cx)
             }))
+            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                this.modifiers_changed(event.modifiers, window, cx)
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.end_hints(cx)))
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 if this.typing.take().is_some() {
                     cx.notify();
@@ -1254,6 +1264,7 @@ impl Render for Workbench {
                 ))
             })
             .child(self.render_toasts(cx))
+            .children(self.render_hints(cx))
             .children(self.render_resize_edges(window))
     }
 }

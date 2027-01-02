@@ -17,7 +17,7 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px,
 };
-use hackdesk_workspace::{Tab, TabId};
+use hackdesk_workspace::{PaneId, Tab, TabId};
 
 /// The Outline's id: of the view, of the command that shows it, and of its state in a tab.
 pub const OUTLINE: &str = "hackdesk.outline.view";
@@ -233,12 +233,24 @@ impl Workbench {
     /// The buttons in a note's header that show it in its views, and the one that presents slides.
     /// Slides are only for notes that say they are, though the command shows any note as slides;
     /// then the button leads back.
-    pub(super) fn render_view_buttons(&self, tab: &Tab, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_view_buttons(
+        &self,
+        pane: PaneId,
+        tab: &Tab,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let is_slides = tab.note().is_some_and(|n| self.tree.kind(&n.id) == NoteKind::Slides)
             || self.desk.editor(tab).is_some_and(|e| has_slide_type(&e.read(cx).doc.text));
-        let mut buttons = vec![self.render_view_button(OUTLINE, "Outline", Icon::ListTree, tab, cx)];
+        let mut buttons = vec![self.render_view_button(OUTLINE, "Outline", Icon::ListTree, pane, tab, cx)];
         if is_slides || tab.view.as_deref() == Some(SLIDES) {
-            buttons.push(self.render_view_button(SLIDES, "Slides", Icon::GalleryHorizontalEnd, tab, cx));
+            buttons.push(self.render_view_button(
+                SLIDES,
+                "Slides",
+                Icon::GalleryHorizontalEnd,
+                pane,
+                tab,
+                cx,
+            ));
         }
         if is_slides {
             let id = tab.id;
@@ -251,6 +263,8 @@ impl Workbench {
                     this.settle(cx);
                     this.present_note(window, cx);
                 }));
+            let present =
+                self.reachable(present, format!("note:{}:present", pane.0), Some("present-note"), cx);
             buttons.push(present.into_any_element());
         }
         buttons
@@ -261,6 +275,7 @@ impl Workbench {
         view: &'static str,
         title: &str,
         icon: Icon,
+        pane: PaneId,
         tab: &Tab,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -269,7 +284,7 @@ impl Workbench {
         let pressed = tab.view.as_deref() == Some(view);
         let ink = if pressed { colors.text_default } else { colors.text_subtle };
         let tip = if pressed { "Show Editor".to_owned() } else { format!("Show {title}") };
-        div()
+        let button = div()
             .id((gpui::ElementId::from(view), id.0.to_string()))
             .flex()
             .size(px(32.))
@@ -282,7 +297,7 @@ impl Workbench {
             .tooltip(ui::tooltip(tip, self.keys(view, cx).map(Into::into)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.show_view(id, (!pressed).then_some(view), window, cx);
-            }))
-            .into_any_element()
+            }));
+        self.reachable(button, format!("note:{}:{view}", pane.0), Some(view), cx).into_any_element()
     }
 }

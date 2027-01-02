@@ -3,6 +3,7 @@
 use super::SettingsDialog;
 use super::parts::{Section, field, switch};
 use crate::assets::Icon;
+use crate::hints::Control;
 use crate::keymap;
 use crate::settings::{KeyboardNavigation, Update};
 use crate::text_field::{TextField, TextFieldEvent};
@@ -102,6 +103,10 @@ impl SettingsDialog {
         self.shortcuts.filter.update(cx, |field, cx| field.set_text("", cx));
     }
 
+    pub(super) fn is_recording(&self) -> bool {
+        self.shortcuts.recording.is_some()
+    }
+
     pub(super) fn stop_recording(&mut self, cx: &mut Context<Self>) {
         self.shortcuts.recording = None;
         self.shortcuts.problem = None;
@@ -184,12 +189,23 @@ impl SettingsDialog {
             set(|this, on, cx| this.set_navigation(|n| n.character_shortcuts_enabled = on, cx), cx);
         let hints = set(|this, on, cx| this.set_navigation(|n| n.key_hints_visible = on, cx), cx);
         let leader = set(|this, on, cx| this.prefer(|p| p.leader_space = on, cx), cx);
+        let hold = set(|this, on, cx| this.prefer(|p| p.hold_hints = on, cx), cx);
+        let hold_label = match crate::keymap::platform(cx) {
+            crate::keymap::Platform::Mac => "Hold ⌘ to show navigation hints",
+            crate::keymap::Platform::Other => "Hold Ctrl to show navigation hints",
+        };
         let keyboard = Section::new("Keyboard")
             .revert(
                 "Reset keyboard options to defaults",
                 cx.listener(|this, _, _, cx| {
                     this.set_navigation(|n| *n = KeyboardNavigation::default(), cx);
-                    this.prefer(|p| p.leader_space = true, cx);
+                    this.prefer(
+                        |p| {
+                            p.leader_space = true;
+                            p.hold_hints = true;
+                        },
+                        cx,
+                    );
                 }),
             )
             .row(switch(
@@ -200,7 +216,8 @@ impl SettingsDialog {
                 cx,
             ))
             .row(switch("Show key hints", None, navigation.key_hints_visible, hints, cx))
-            .row(switch("Space opens the leader menu", None, self.preferences.leader_space, leader, cx));
+            .row(switch("Space opens the leader menu", None, self.preferences.leader_space, leader, cx))
+            .row(switch(hold_label, None, self.preferences.hold_hints, hold, cx));
 
         let problem = self.shortcuts.problem.clone().map(|problem| {
             div()
@@ -266,12 +283,12 @@ impl SettingsDialog {
         let recorder = ui::button(("record", index_of(id)), shows, ButtonKind::Default, cx)
             .px(px(12.))
             .min_w(px(112.))
-            .tab_index(0)
+            .control(cx)
             .when(recording, |b| b.border_color(colors.focus_ring).bg(colors.background_selected))
             .on_click(cx.listener(move |this, _, _, cx| this.record_shortcut(id, cx)));
         let reset = ui::icon_button(("reset-shortcut", index_of(id)), Icon::RotateCcw, 32., 14, changed, cx)
             .when(changed, |b| {
-                b.tab_index(0)
+                b.control(cx)
                     .focus_visible(ui::ringed(cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_shortcut(id, None, cx)))
             });

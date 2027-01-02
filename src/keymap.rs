@@ -74,7 +74,8 @@ pub fn bind(overrides: &Overrides, navigation: &KeyboardNavigation, leader_space
         cx.bind_keys([KeyBinding::new(
             "space",
             Run("open-leader-menu"),
-            Some("Workbench && !Editor && !TextField && !Menu && !Leader && !Switcher && !Dialog"),
+            // Space presses a button.
+            Some("Workbench && !Button && !Editor && !TextField && !Menu && !Leader && !Switcher && !Dialog"),
         )]);
     }
 }

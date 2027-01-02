@@ -4,6 +4,7 @@ use super::parts::{Section, caption, field, label, select_box, stacked, switch};
 use super::{SettingsDialog, SettingsDialogEvent};
 use crate::ai::{Ai, Phase, Status, UsageWindow};
 use crate::assets::Icon;
+use crate::hints::Control;
 use crate::menu::{Entry, Item};
 use crate::note_dialogs::{CommandDialog, CommandForm};
 use crate::settings::{self, AiDelivery, AiProvider, MAX_AI_COMMANDS, MAX_AI_LANGUAGE, MAX_AI_PATH, Update};
@@ -392,7 +393,7 @@ impl SettingsDialog {
             .children(badge);
         let on = own.enabled;
         let control = ui::switch(provider.id(), on, cx)
-            .tab_index(0)
+            .control(cx)
             .on_click(cx.listener(move |this, _, _, cx| this.switch_ai_provider(provider, !on, cx)));
         let says = caption(self.ai.describe(provider), cx).line_height(px(16.)).truncate();
         let head = div()
@@ -440,7 +441,7 @@ impl SettingsDialog {
             ui::button(("refresh", provider as usize), "Refresh", ButtonKind::Default, cx)
                 .pl(px(28.))
                 .when(!checking, |b| {
-                    b.tab_index(0)
+                    b.control(cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.check_provider(provider, cx)))
                 })
                 .when(checking, |b| b.opacity(0.5)),
@@ -478,7 +479,7 @@ impl SettingsDialog {
         // Only Claude reads the key, and the choice only matters once there is one.
         if provider == AiProvider::Claude && (status.api_key_in_environment || own.ignore_api_key) {
             let on = own.ignore_api_key;
-            let control = ui::switch("ignore-api-key", on, cx).tab_index(0).on_click(cx.listener(
+            let control = ui::switch("ignore-api-key", on, cx).control(cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.change_provider(provider, true, |settings| settings.ignore_api_key = !on, cx)
                 },
@@ -552,7 +553,7 @@ impl SettingsDialog {
             };
             let arrow = |id, icon, to: Option<usize>, cx: &mut Context<Self>| {
                 button(id, icon, to.is_some(), cx).when_some(to, |b, to| {
-                    b.tab_index(0).on_click(cx.listener(move |this, _, _, cx| {
+                    b.control(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.change_ai(|ai| ai.custom_commands.swap(i, to), cx)
                     }))
                 })
@@ -560,13 +561,13 @@ impl SettingsDialog {
             let up = arrow("move-up", Icon::ArrowUp, i.checked_sub(1), cx);
             let down = arrow("move-down", Icon::ArrowDown, (i < last).then_some(i + 1), cx);
             let edited = command.clone();
-            let edit = button("edit", Icon::Pencil, true, cx).tab_index(0).on_click(cx.listener(
+            let edit = button("edit", Icon::Pencil, true, cx).control(cx).on_click(cx.listener(
                 move |_, _, _, cx| {
                     cx.emit(SettingsDialogEvent::EditCommand(CommandForm::Edit, edited.clone()));
                 },
             ));
             let question = AiQuestion::Delete(command.id.clone(), command.name.clone());
-            let delete = button("delete", Icon::Trash2, true, cx).tab_index(0).on_click(
+            let delete = button("delete", Icon::Trash2, true, cx).control(cx).on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(SettingsDialogEvent::Ask(question.clone()))),
             );
             div()
@@ -584,7 +585,7 @@ impl SettingsDialog {
         let new = ui::button_with_icon("new-command", Icon::Plus, "New command", ButtonKind::Default, cx)
             .when(full, |b| b.opacity(0.5))
             .when(!full, |b| {
-                b.tab_index(0).on_click(cx.listener(|_, _, _, cx| {
+                b.control(cx).on_click(cx.listener(|_, _, _, cx| {
                     let command = CommandDialog::blank(AiDelivery::Replace);
                     cx.emit(SettingsDialogEvent::EditCommand(CommandForm::New, command));
                 }))

@@ -7,6 +7,7 @@ use super::views::View;
 use super::{MenuPlace, Workbench};
 use crate::assets::Icon;
 use crate::menu::Menu;
+use crate::scrollbar;
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{self, ButtonKind};
 use gpui::{
@@ -62,6 +63,7 @@ impl Workbench {
                     .min_h_0()
                     .overflow_hidden()
                     .child(content)
+                    .children(self.editor_target(pane, cx))
                     .children(self.render_details(pane, &tab, cx)),
             )
             .children(place.and_then(|place| self.render_chapter_buttons(place, cx)));
@@ -71,6 +73,20 @@ impl Workbench {
             .children(place.and_then(|place| self.render_book_contents(place, cx)))
             .child(note)
             .into_any_element()
+    }
+
+    /// Where a code leads to the note's text, while codes show.
+    fn editor_target(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let write = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.desk.tabs.focus_pane(pane);
+            this.settle(cx);
+            this.focus_content(window, cx);
+        };
+        let mark = self.target(format!("editor:{}", pane.0), write, cx).mark(cx)?;
+        // Its column, with the room beside the text.
+        let column = div().relative().w_full().max_w(px(786.)).child(mark);
+        let room = div().absolute().inset_0().pr(scrollbar::gutter(cx)).flex().justify_center();
+        Some(room.child(column).into_any_element())
     }
 
     /// Where the note is, and what to do with it. The buttons show under the pointer, and while
@@ -156,17 +172,22 @@ impl Workbench {
                     window.focus(&this.details[&pane].focus, cx);
                 }
             }));
+        let more = ui::icon_button(("note-actions", pane.0 as usize), Icon::Ellipsis, 32., 16, true, cx)
+            .when(menu_open, |b| b.bg(colors.element_bg_hover))
+            .tooltip(ui::tooltip("More actions", None))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_note_actions(pane, window, cx)));
         let more = div()
             .relative()
-            .child(
-                ui::icon_button(("note-actions", pane.0 as usize), Icon::Ellipsis, 32., 16, true, cx)
-                    .when(menu_open, |b| b.bg(colors.element_bg_hover))
-                    .tooltip(ui::tooltip("More actions", None))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_note_actions(pane, window, cx)),
-                    ),
-            )
+            .child(self.reachable(more, format!("note:{}:more", pane.0), None, cx))
             .children(menu.map(|m| Menu::below(&m.menu, true)));
+        let group_id = format!("note:{}:", pane.0);
+        let named = |name: &str| format!("{group_id}{name}");
+        let shown = shown || self.shows_hints() || self.reached_in(&group_id);
+        let save = match can_save {
+            true => self.reachable(save, named("save"), Some("save-note"), cx),
+            false => save,
+        };
+        let details = self.reachable(details, named("details"), Some("toggle-inspector"), cx);
         let toolbar = div()
             .flex()
             .flex_none()
@@ -176,7 +197,7 @@ impl Workbench {
             .when(!shown, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
             .children(self.render_status(tab, status, cx))
             .child(save)
-            .children(self.render_view_buttons(tab, cx))
+            .children(self.render_view_buttons(pane, tab, cx))
             .when(!tab.is_draft(), |d| d.child(details).child(more));
         div()
             .group(group)

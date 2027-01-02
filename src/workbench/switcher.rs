@@ -158,6 +158,20 @@ impl Workbench {
         self.focus_content(window, cx);
     }
 
+    /// The pictures and names of the workspaces that [`Self::go_to_workspace`] opens, in order.
+    pub(super) fn numbered_workspaces(&self, cx: &App) -> Vec<(AnyElement, SharedString)> {
+        let personal = match &self.user {
+            Some(user) => self.user_avatar(user).show(24., cx).into_any_element(),
+            None => ui::icon(Icon::Folder, 18, cx.colors().icon_default).into_any_element(),
+        };
+        let teams = split_pinned(&self.teams, &self.pinned_ids()).0;
+        let teams = teams
+            .into_iter()
+            .take(8)
+            .map(|team| (self.team_avatar(team).show(24., cx).into_any_element(), team.name.clone().into()));
+        std::iter::once((personal, "My Workspace".into())).chain(teams).collect()
+    }
+
     /// The Local Vault folders: those in the settings, and the one this run was started with.
     fn folders(&self) -> Vec<(Option<String>, PathBuf)> {
         let saved = self.settings.iter().flat_map(|s| &s.saved().local_vault.vaults);
@@ -338,6 +352,8 @@ impl Workbench {
                 ui::icon(icon, side, colors.text_subtle).into_any_element()
             }
         };
+        let open =
+            |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.open_switcher(window, cx);
         div()
             .id("workspace-switcher")
             .flex()
@@ -356,7 +372,8 @@ impl Workbench {
                     .child(SharedString::from(self.workspace_name())),
             )
             .child(ui::icon(Icon::ChevronsUpDown, 14, colors.text_subtle))
-            .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)))
+            .children(self.target("workspace", open, cx).mark(cx))
+            .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
     }
 
     pub(super) fn render_switcher(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -125,7 +125,16 @@ impl ShortcutsDialog {
         };
         let workspaces =
             (here && "go to workspace my workspace pinned teams".contains(&query)).then_some(workspaces);
-        commands.chain(widgets).chain(workspaces).collect()
+        let hold =
+            if platform == keymap::Platform::Mac { "Hold Cmd for hints" } else { "Hold Ctrl for hints" };
+        let hold = Row {
+            label: hold.into(),
+            note: "Type a code. Enter activates focused buttons; Esc cancels.".into(),
+            keys: "".into(),
+            plain: true,
+        };
+        let hold = "hold keyboard navigation hints cmd ctrl".contains(&query).then_some(hold);
+        commands.chain(widgets).chain(hold).chain(workspaces).collect()
     }
 
     /// Whether the list has a command, by the part of the window it belongs to.

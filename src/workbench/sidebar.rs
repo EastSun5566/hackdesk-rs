@@ -606,7 +606,8 @@ impl Workbench {
         };
         let search = ui::icon_button("search-notes", Icon::Search, 32., 16, true, cx)
             .tooltip(ui::tooltip("Search notes", self.keys("search-notes", cx).map(Into::into)))
-            .on_click(cx.listener(|this, _, window, cx| this.search_notes(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.search_notes(window, cx)))
+            .children(self.target("finder", Self::search_notes, cx).inset(1., 1.).mark(cx));
         header
             .child(
                 div()
@@ -618,6 +619,7 @@ impl Workbench {
                     .child(search),
             )
             .children(self.render_switcher(window, cx))
+            .children(self.render_workspace_numbers(cx).filter(|_| self.switcher.is_none()))
     }
 
     /// The list of notes: the tree, results, or what says why there are none.
@@ -882,12 +884,53 @@ impl Workbench {
                     this.open_root_menu(event.position, window, cx)
                 }),
             )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.sidebar.selection.clear();
-                this.desk.selected_folder = None;
-                this.sidebar.root_closed = false;
-                this.clicked(Item::Root, window, cx);
-            }))
+            .children(self.row_target(&Item::Root, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.choose_row(&Item::Root, window, cx)))
+    }
+
+    /// Opens a note, or opens or closes a folder or a tag, as a click on its row does.
+    fn choose_row(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        match item {
+            Item::Root => {
+                self.sidebar.selection.clear();
+                self.desk.selected_folder = None;
+                self.sidebar.root_closed = false;
+            }
+            Item::Folder(id) => {
+                let empty = self
+                    .rows()
+                    .iter()
+                    .any(|row| matches!(&row.kind, RowKind::Folder { id: of, empty: true, .. } if of == id));
+                if !empty || !self.desk.open_folders.contains(id) {
+                    self.toggle_folder(id, cx);
+                }
+                self.desk.selected_folder = Some(id.clone());
+            }
+            Item::Tag(tag) => {
+                self.sidebar.selection.clear();
+                self.toggle_tag(tag, cx);
+            }
+            Item::Note(id) => self.preview_note(id, cx),
+        }
+        self.clicked(item.clone(), window, cx);
+    }
+
+    /// Where a code leads to a row, beside its buttons or its date.
+    fn row_target(&self, item: &Item, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, inset) = match item {
+            Item::Root => ("tree".into(), (8., 126.)),
+            Item::Folder(id) => (format!("folder:{id}"), (6., 86.)),
+            Item::Tag(tag) => (format!("tag:{tag}"), (6., 8.)),
+            Item::Note(id) => (format!("note-row:{id}"), (6., 8.)),
+        };
+        let item = item.clone();
+        let choose = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.choose_row(&item, window, cx);
+            if matches!(item, Item::Note(_)) {
+                this.focus_opened(window, cx);
+            }
+        };
+        self.target(id, choose, cx).inset(inset.0, inset.1).mark(cx)
     }
 
     /// After a click in the tree: the keyboard goes there, without showing the cursor.
@@ -1031,6 +1074,7 @@ impl Workbench {
             }
             RowKind::Note { id, updated_at } => self.note_row(pill, id, *updated_at, &row.label, label, cx),
         };
+        let mark = self.row_target(&item, cx);
         div()
             .group(group)
             .relative()
@@ -1040,6 +1084,7 @@ impl Workbench {
             .when(self.preferences.tree_guides && !flat, |d| d.children(guides))
             .when(self.is_dragged(&item, cx), |d| d.opacity(0.4))
             .child(pill.children((!named && self.cursor_ring(&item, window)).then(|| cursor_ring(cx))))
+            .children(mark)
             .children(line)
             .into_any_element()
     }
@@ -1123,11 +1168,7 @@ impl Workbench {
                 if this.select_row(Item::Folder(click.clone()), event.modifiers(), window, cx) {
                     return;
                 }
-                if !empty || !this.desk.open_folders.contains(&click) {
-                    this.toggle_folder(&click, cx);
-                }
-                this.desk.selected_folder = Some(click.clone());
-                this.clicked(Item::Folder(click.clone()), window, cx);
+                this.choose_row(&Item::Folder(click.clone()), window, cx);
             }))
     }
 
@@ -1154,9 +1195,7 @@ impl Workbench {
         .child(label)
         .child(small.font_features(ui::even_digits()).child(count.to_string()))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.sidebar.selection.clear();
-            this.toggle_tag(&click, cx);
-            this.clicked(Item::Tag(click.clone()), window, cx);
+            this.choose_row(&Item::Tag(click.clone()), window, cx);
         }))
     }
 
@@ -1206,8 +1245,7 @@ impl Workbench {
                 if this.select_row(Item::Note(click.clone()), event.modifiers(), window, cx) {
                     return;
                 }
-                this.preview_note(&click, cx);
-                this.clicked(Item::Note(click.clone()), window, cx);
+                this.choose_row(&Item::Note(click.clone()), window, cx);
                 if event.click_count() == 2
                     && let Some(tab) = this.active_tab_id()
                 {

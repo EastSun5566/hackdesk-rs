@@ -29,7 +29,7 @@ use std::collections::HashMap;
 actions!(tabs, [TabNext, TabPrevious, TabFirst, TabLast, TabChoose]);
 
 pub(super) fn bind_keys(cx: &mut App) {
-    let tabs = Some("Tabs");
+    let tabs = Some("Tabs && !Button");
     cx.bind_keys([
         KeyBinding::new("right", TabNext, tabs),
         KeyBinding::new("left", TabPrevious, tabs),
@@ -513,13 +513,12 @@ impl Workbench {
                 cx.notify();
             }));
         let menu = self.menu.as_ref().filter(|m| m.place == MenuPlace::Pane(pane));
+        let actions = ui::icon_button(("pane-actions", pane.0 as usize), Icon::Ellipsis, 28., 14, true, cx)
+            .tooltip(ui::tooltip("Pane actions", None))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_pane_menu(pane, window, cx)));
         let actions = div()
             .relative()
-            .child(
-                ui::icon_button(("pane-actions", pane.0 as usize), Icon::Ellipsis, 28., 14, true, cx)
-                    .tooltip(ui::tooltip("Pane actions", None))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_pane_menu(pane, window, cx))),
-            )
+            .child(self.reachable(actions, format!("pane:{}:actions", pane.0), None, cx))
             .children(menu.map(|m| Menu::below(&m.menu, true)));
         let (first, end) = (is_top && top.first() == Some(&pane), is_top && top.last() == Some(&pane));
         let leading = (first && self.sidebar.collapsed).then(|| self.render_navigation(window, cx));
@@ -579,8 +578,12 @@ impl Workbench {
                     .pl(px(4.))
                     .pr(px(4.))
                     .occlude()
-                    .when(panes > 1, |d| d.child(zoom))
-                    .when(panes > 1 && last && !zoomed, |d| d.child(equal))
+                    .when(panes > 1, |d| {
+                        d.child(self.reachable(zoom, format!("pane:{}:zoom", pane.0), None, cx))
+                    })
+                    .when(panes > 1 && last && !zoomed, |d| {
+                        d.child(self.reachable(equal, format!("pane:{}:equalize", pane.0), None, cx))
+                    })
                     .child(actions),
             )
             .children(controls);
@@ -619,6 +622,10 @@ impl Workbench {
             let title = div().max_w(px(96.)).truncate().text_color(colors.text_subtle);
             title.child(SharedString::from(format!("{} ›", book.title)))
         });
+        let choose = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.select_tab(pane, id, window, cx)
+        };
+        let mark = self.target(format!("tab:{key}"), choose, cx).inset(5., 39.5).mark(cx);
         let (min, max) = if split { (112., 208.) } else { (160., 224.) };
         div()
             .id(("tab", key))
@@ -658,6 +665,7 @@ impl Workbench {
             ))
             .child(status_mark(self.desk.status(tab), cx))
             .child(close)
+            .children(mark)
             .tooltip(ui::tooltip(title.clone(), None))
             .on_drag(DraggedTab { id, title }, |tab, _, _, cx| DragLabel::show(tab.title.clone(), cx))
             .on_drag_move::<DraggedTab>(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {

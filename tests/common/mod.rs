@@ -60,6 +60,17 @@ pub fn press<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, k
     }
 }
 
+/// Change which keys like Command are down.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them hold keys")]
+pub fn hold<V: 'static>(cx: &mut HeadlessAppContext, window: WindowHandle<V>, modifiers: Modifiers) {
+    let event = gpui::ModifiersChangedEvent { modifiers, ..Default::default() };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(PlatformInput::ModifiersChanged(event), cx)
+    })
+    .unwrap();
+    redraw(cx, window);
+}
+
 /// Click `count` times at a point in the window.
 #[allow(dead_code, reason = "each test binary compiles this module; not all of them use the mouse")]
 pub fn click<V: 'static>(
@@ -185,11 +196,24 @@ pub fn open_workbench_with(
     home: &std::path::Path,
     folder: Option<&std::path::Path>,
 ) -> (HeadlessAppContext, WindowHandle<Workbench>) {
+    open_workbench_on(None, home, folder)
+}
+
+/// [`open_workbench_with`] the keys and window frame of a platform.
+#[allow(dead_code, reason = "each test binary compiles this module; not all of them use it")]
+pub fn open_workbench_on(
+    platform: Option<hackdesk_rs::keymap::Platform>,
+    home: &std::path::Path,
+    folder: Option<&std::path::Path>,
+) -> (HeadlessAppContext, WindowHandle<Workbench>) {
     let mut cx = HeadlessAppContext::with_platform(
         text_system(),
         Arc::new(Assets),
         gpui_platform::current_headless_renderer,
     );
+    if let Some(platform) = platform {
+        cx.update(|cx| hackdesk_rs::keymap::set_platform(platform, cx));
+    }
     cx.update(hackdesk_rs::init);
     let (home, folder) = (home.to_path_buf(), folder.map(|f| f.to_path_buf()));
     let window = cx

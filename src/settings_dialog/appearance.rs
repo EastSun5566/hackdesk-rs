@@ -4,6 +4,7 @@ use super::SettingsDialog;
 use super::fonts::{FontPicker, FontPickerEvent, first_font};
 use super::parts::{Section, caption, field, label, segments, select_box, stacked, switch};
 use crate::assets::Icon;
+use crate::hints::Control;
 use crate::menu::Item;
 use crate::settings::{
     Appearance, DEFAULT_EDITOR_FONT_STACK, DEFAULT_UI_FONT_STACK, ThemeMode, ThemePreset, Typography, Update,
@@ -339,7 +340,7 @@ impl SettingsDialog {
         let button = |id: &'static str, icon, step: i64, limit: i64| {
             let enabled = current != Some(limit);
             ui::icon_button((id, of as usize), icon, 28., 14, enabled, cx).when(enabled, |b| {
-                b.tab_index(0)
+                b.control(cx)
                     .focus_visible(ui::ringed(cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.step_font_size(of, step, cx)))
             })
@@ -392,7 +393,7 @@ impl SettingsDialog {
             .rounded(px(Theme::RADIUS_SMALL))
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|d| d.bg(colors.background_hover))
-            .tab_index(0)
+            .control(cx)
             .focus_visible(ui::ringed(cx))
             .child(ui::icon(
                 if open { Icon::ChevronDown } else { Icon::ChevronRight },

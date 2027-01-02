@@ -53,6 +53,7 @@ pub mod editor;
 pub mod finder;
 pub mod folder_details;
 pub mod hackmd;
+pub mod hints;
 pub mod keymap;
 pub mod menu;
 pub mod note_dialogs;

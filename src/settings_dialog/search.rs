@@ -27,7 +27,12 @@ const SETTINGS: &[(Page, &[&[&str]])] = &[
     (
         Page::Shortcuts,
         &[
-            &["Enable ?, / and Space outside text editing", "Show key hints", "Space opens the leader menu"],
+            &[
+                "Enable ?, / and Space outside text editing",
+                "Show key hints",
+                "Space opens the leader menu",
+                "Hold ⌘ or Ctrl to show navigation hints",
+            ],
             &["Search shortcuts"],
         ],
     ),
